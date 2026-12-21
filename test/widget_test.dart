@@ -270,6 +270,31 @@ void main() {
     expect(client.body?['system'], contains('喜欢夜间写代码'));
     expect(find.text('测试回复'), findsOneWidget);
   });
+
+  testWidgets('chat restores the draft after a failed request', (tester) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('model.protocol', 'openai');
+    await prefs.setString('model.endpoint', 'https://api.example/v1');
+    await prefs.setString('model.name', 'test-model');
+    final keyStore = _MemoryApiKeyStore()..value = 'chat-secret';
+    final client = _FailingChatClient();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(keyStore: keyStore, client: client),
+      ),
+    );
+
+    await tester.enterText(find.byType(TextField), '请重试这句话');
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('请重试这句话'), findsOneWidget);
+    expect(find.text('请求失败（测试）'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller?.text,
+      '请重试这句话',
+    );
+  });
 }
 
 class _MemoryApiKeyStore implements ApiKeyStore {
@@ -312,4 +337,10 @@ class _MemoryChatClient implements ChatClient {
     this.body = body;
     return '测试回复';
   }
+}
+
+class _FailingChatClient implements ChatClient {
+  @override
+  Future<String> complete(Uri uri, String apiKey, Map<String, Object> body) =>
+      throw const ChatRequestException('请求失败（测试）');
 }

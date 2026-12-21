@@ -196,9 +196,14 @@ class _ChatScreenState extends State<ChatScreen> {
         'images': List<ChatImage>.of(_pendingImages),
       },
     ];
+    final outgoingMessage = _ChatMessage(
+      text,
+      true,
+      List<ChatImage>.of(_pendingImages),
+    );
     setState(() {
       _sending = true;
-      _messages.add(_ChatMessage(text, true, List.of(_pendingImages)));
+      _messages.add(outgoingMessage);
       _input.clear();
       _pendingImages.clear();
     });
@@ -213,13 +218,29 @@ class _ChatScreenState extends State<ChatScreen> {
       setState(() => _messages.add(_ChatMessage(answer, false)));
     } on ChatRequestException catch (error) {
       if (!mounted) return;
+      _restoreFailedTurn(outgoingMessage);
       _notice(error.message);
     } catch (_) {
       if (!mounted) return;
+      _restoreFailedTurn(outgoingMessage);
       _notice('请求未完成，请检查网络和模型服务设置');
     } finally {
       if (mounted) setState(() => _sending = false);
     }
+  }
+
+  void _restoreFailedTurn(_ChatMessage message) {
+    setState(() {
+      if (_messages.isNotEmpty && identical(_messages.last, message)) {
+        _messages.removeLast();
+      }
+      if (_input.text.isEmpty) {
+        _input.text = message.text;
+      } else if (message.text.isNotEmpty) {
+        _input.text = '${message.text}\n${_input.text}';
+      }
+      _pendingImages.insertAll(0, message.images);
+    });
   }
 
   Future<void> _pickImages() async {
@@ -368,6 +389,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     Expanded(
                       child: TextField(
                         controller: _input,
+                        readOnly: _sending,
                         minLines: 1,
                         maxLines: 4,
                         textInputAction: TextInputAction.send,
