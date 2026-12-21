@@ -1,6 +1,6 @@
 # 龙骨 · Dragonbone
 
-面向 Android ARM64 Root 手机的独立 AI 桌宠，由 Flutter 和 Kotlin 构建。当前包含龙骨首页、桌宠预览、在线模型协议配置、临时对话、人格与记忆设置，以及 Android 悬浮窗授权/拖动最小实现。
+面向 Android ARM64 Root 手机的独立 AI 桌宠，由 Flutter 和 Kotlin 构建。当前包含龙骨首页、自定义图片外观、悬浮桌宠自由活动与本地互动、在线模型协议配置、临时对话、人格与记忆设置。
 
 ## 架构
 
@@ -34,7 +34,15 @@ flutter build apk --release
 
 ## 数据、权限与恢复
 
-模型渠道地址、型号和名称、人格名字/性格/称呼/长期记忆保存在本机偏好。每个渠道的 API Key 独立保存在 Android 安全存储；Android 备份已关闭，避免恢复加密偏好后缺少原 Keystore 密钥。对话和图片暂存于当前页面，关闭后不保留。Android 悬浮窗当前使用“龙骨”文字占位；后续再制作自定义桌宠素材。关闭 App 服务会移除悬浮窗。系统授权页由 Android 管理，可在系统“特殊应用权限”中撤销。尚未实现 Linux rootfs、挂载项和数据导出。
+模型渠道地址、型号和名称、人格名字/性格/称呼/长期记忆保存在本机偏好。每个渠道的 API Key 独立保存在 Android 安全存储；Android 备份已关闭，避免恢复加密偏好后缺少原 Keystore 密钥。聊天中的文字和附件暂存于当前页面，关闭后不保留。自定义宠物图片单独保存在 App 私有文件 `pet_custom.png`，外观、位置和互动计数保存在独立的 `pet_appearance` 偏好；更换图片或恢复默认不删除人格、渠道与长期记忆。关闭 App 服务会移除悬浮窗。系统授权页由 Android 管理，可在系统“特殊应用权限”中撤销。尚未实现 Linux rootfs、挂载项和数据导出。
+
+## 宠物与悬浮互动
+
+首页“外观与互动”可从系统相册选择 PNG/JPEG/WebP/GIF 图片，在本地预览确认后导入；GIF 当前只导入静态帧。文件上限 10 MB，原生层校验解码并规范化为最长边 512 像素的 PNG；无效图片保留旧外观。可恢复默认图片、调节 48–128 dp 大小、选择完整显示或填满裁切。
+
+悬浮宠物使用自有轻量行为引擎，在可用屏幕内自主停留、走动、跳跃和短暂飞行，碰到边界转向或落地；不做边缘吸附。拖动期间暂停自主动作，松手可轻抛。关闭“自由活动”后仍可拖动和互动。单击摸摸、双击玩耍；长按菜单默认关闭，开启后提供摸摸、喂食、进入聊天和关闭。摸摸/喂食反馈为本机预设互动，并非自动向模型发送的 AI 回复。
+
+该阶段以单张图片为外观，不解析 Shimeji XML、动作帧角色包或外部脚本；完整角色动画引擎和角色包导入后续实现。悬浮活动、手势、旋转/多窗口、系统权限撤销以及后台驻留需要 Android 真机验证。服务没有永久驻留保证，系统停止后由用户重新启用，不循环重启。当前快捷聊天进入独立聊天页，悬浮气泡流式模型回复、语音唤醒与朗读尚未接入。
 
 ## 在线模型协议
 
@@ -59,7 +67,7 @@ flutter build apk --release
 
 每次 CI 构建的测试版本名为 `1.0.0-test.<run_number>.<run_attempt>`，Beta 为 `1.0.0-beta.<run_number>.<run_attempt>`；Android `versionCode = run_number * 1000 + run_attempt`。重试同一次构建也递增；后续更新始终使用较新运行号的产物，不重新发布旧运行号的包。同包名、同签名的较新版可覆盖更新，保留模型渠道、密钥、人格和长期记忆。固定签名之前的临时调试包签名不同，不能直接覆盖，本流程不会卸载应用或清空其数据。当前对话与图片仍只存于页面内存，不属于持久化更新数据。
 
-本地生成可分发包需设置 `DRAGONBONE_KEYSTORE_PATH` 和 `DRAGONBONE_KEYSTORE_PASSWORD`，同时显式传入递增的 `--build-name` / `--build-number`。不带签名环境变量的本地 debug 包仅用于开发，不能替代 CI 固定签名包；release 构建缺少固定签名时会报错。
+本地生成可分发包需设置 `DRAGONBONE_KEYSTORE_PATH` 和 `DRAGONBONE_KEYSTORE_PASSWORD`，同时显式传入递增的 `--build-name` / `--build-number` 及同值的 `--dart-define=DRAGONBONE_VERSION_NAME=...`、`--dart-define=DRAGONBONE_BUILD_NUMBER=...`，供“关于”页显示。CI 已自动同步这些值。不带签名环境变量的本地 debug 包仅用于开发，不能替代 CI 固定签名包；release 构建缺少固定签名时会报错。
 
 ```sh
 flutter doctor -v

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:dragonbone/main.dart';
 import 'package:dragonbone/model_profile_store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -69,6 +70,46 @@ void main() {
     await tester.scrollUntilVisible(find.text('关于'), 220);
     expect(find.text('关于'), findsOneWidget);
   });
+
+  testWidgets(
+    'home pet interactions refresh native counters and open settings',
+    (tester) async {
+      const channel = MethodChannel('com.longu.ll/pet');
+      var petCount = 2;
+      final calls = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call.method);
+            if (call.method == 'consumePendingPetAction') return null;
+            if (call.method == 'interactWithPet') petCount++;
+            return <String, Object>{
+              'enabled': false,
+              'size': 80,
+              'fit': 'contain',
+              'longPressMenu': false,
+              'freeMovement': true,
+              'petCount': petCount,
+              'feedCount': 1,
+              'message': '摸摸收到啦',
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+      await tester.pumpWidget(const DragonboneApp());
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('摸摸 2'), 160);
+      await tester.tap(find.text('摸摸 2'));
+      await tester.pumpAndSettle();
+      expect(find.text('摸摸 3'), findsOneWidget);
+      expect(find.text('摸摸收到啦'), findsOneWidget);
+      expect(calls, contains('interactWithPet'));
+      await tester.tap(find.text('外观与互动'));
+      await tester.pumpAndSettle();
+      expect(find.text('自由活动'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'model connection fields persist and keep the key in secure store',

@@ -74,15 +74,15 @@ jobs:
         if: github.event_name == 'push'
         env:
           DRAGONBONE_KEYSTORE_PASSWORD: ${{ secrets.DRAGONBONE_KEYSTORE_PASSWORD }}
-        run: flutter build apk --debug --build-name="$DRAGONBONE_VERSION_NAME" --build-number="$DRAGONBONE_BUILD_NUMBER"
+        run: flutter build apk --debug --build-name="$DRAGONBONE_VERSION_NAME" --build-number="$DRAGONBONE_BUILD_NUMBER" --dart-define="DRAGONBONE_VERSION_NAME=$DRAGONBONE_VERSION_NAME" --dart-define="DRAGONBONE_BUILD_NUMBER=$DRAGONBONE_BUILD_NUMBER"
       - name: Validate PR debug build without distribution key
         if: github.event_name == 'pull_request'
-        run: flutter build apk --debug --build-name="$DRAGONBONE_VERSION_NAME" --build-number="$DRAGONBONE_BUILD_NUMBER"
+        run: flutter build apk --debug --build-name="$DRAGONBONE_VERSION_NAME" --build-number="$DRAGONBONE_BUILD_NUMBER" --dart-define="DRAGONBONE_VERSION_NAME=$DRAGONBONE_VERSION_NAME" --dart-define="DRAGONBONE_BUILD_NUMBER=$DRAGONBONE_BUILD_NUMBER"
       - name: Build weekly beta APK
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
           DRAGONBONE_KEYSTORE_PASSWORD: ${{ secrets.DRAGONBONE_KEYSTORE_PASSWORD }}
-        run: flutter build apk --release --build-name="$DRAGONBONE_VERSION_NAME" --build-number="$DRAGONBONE_BUILD_NUMBER"
+        run: flutter build apk --release --build-name="$DRAGONBONE_VERSION_NAME" --build-number="$DRAGONBONE_BUILD_NUMBER" --dart-define="DRAGONBONE_VERSION_NAME=$DRAGONBONE_VERSION_NAME" --dart-define="DRAGONBONE_BUILD_NUMBER=$DRAGONBONE_BUILD_NUMBER"
       - name: Verify distribution APK identity
         if: github.event_name != 'pull_request'
         shell: bash

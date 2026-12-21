@@ -11,6 +11,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'model_catalog.dart';
 import 'model_profile_store.dart';
 import 'model_request_payload.dart';
+import 'pet_settings.dart';
+
+const _appVersion = String.fromEnvironment(
+  'DRAGONBONE_VERSION_NAME',
+  defaultValue: '1.0.0-dev',
+);
+const _appBuildNumber = String.fromEnvironment(
+  'DRAGONBONE_BUILD_NUMBER',
+  defaultValue: 'local',
+);
 
 void main() => runApp(const DragonboneApp());
 
@@ -706,11 +716,106 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   static const _petChannel = MethodChannel('com.longu.ll/pet');
   bool _petEnabled = false;
   bool _busy = false;
   String? _status;
+  Uint8List? _petImage;
+  String _petMessage = '今天也想和你一起玩。';
+  int _petCount = 0;
+  int _feedCount = 0;
+  bool _openingChat = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _petChannel.setMethodCallHandler((call) async {
+      if (call.method == 'openChat') await _consumePetAction();
+    });
+    _refreshPet();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _consumePetAction());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshPet();
+      _consumePetAction();
+    }
+  }
+
+  Future<void> _consumePetAction() async {
+    try {
+      final action = await _petChannel.invokeMethod<String>(
+        'consumePendingPetAction',
+      );
+      if (action == 'chat' && mounted && !_openingChat) {
+        _openingChat = true;
+        try {
+          await Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(builder: (_) => const ChatScreen()),
+          );
+        } finally {
+          _openingChat = false;
+        }
+      }
+    } on MissingPluginException {
+      // The Web preview has no Android overlay service.
+    } on PlatformException {
+      // A pending shortcut must not prevent the home screen from opening.
+    }
+  }
+
+  void _applyPetState(Map<dynamic, dynamic> state) {
+    if (!mounted) return;
+    setState(() {
+      _petEnabled = state['enabled'] == true;
+      _petImage = state['imageBytes'] as Uint8List?;
+      _petMessage = state['message'] as String? ?? '今天也想和你一起玩。';
+      _petCount = state['petCount'] as int? ?? 0;
+      _feedCount = state['feedCount'] as int? ?? 0;
+    });
+  }
+
+  Future<void> _refreshPet() async {
+    try {
+      final state = await _petChannel.invokeMapMethod<dynamic, dynamic>(
+        'getPetState',
+      );
+      if (state != null) _applyPetState(state);
+    } on MissingPluginException {
+      // Keep the default avatar in non-Android previews.
+    } on PlatformException catch (error) {
+      if (mounted) setState(() => _status = error.message ?? '暂时无法读取桌宠状态');
+    }
+  }
+
+  Future<void> _interactWithPet(String action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final state = await _petChannel.invokeMapMethod<dynamic, dynamic>(
+        'interactWithPet',
+        {'action': action},
+      );
+      if (state != null) _applyPetState(state);
+    } on MissingPluginException {
+      if (mounted) setState(() => _status = '互动需要在 Android 应用中运行。');
+    } on PlatformException catch (error) {
+      if (mounted) setState(() => _status = error.message ?? '互动未完成，请重试');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _petChannel.setMethodCallHandler(null);
+    super.dispose();
+  }
 
   Future<void> _togglePet() async {
     if (_busy) return;
@@ -856,7 +961,18 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                           ),
                           const SizedBox(width: 10),
-                          const _DragonboneAvatar(size: 112),
+                          Semantics(
+                            label: '宠物预览，单击摸摸，双击玩耍',
+                            button: true,
+                            child: GestureDetector(
+                              onTap: () => _interactWithPet('pet'),
+                              onDoubleTap: () => _interactWithPet('play'),
+                              child: _DragonboneAvatar(
+                                size: 112,
+                                imageBytes: _petImage,
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                       const SizedBox(height: 20),
@@ -885,6 +1001,41 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                           ),
                         ),
+                      ),
+                      const SizedBox(height: 14),
+                      Text(_petMessage, style: theme.textTheme.bodyMedium),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          TextButton.icon(
+                            onPressed: _busy
+                                ? null
+                                : () => _interactWithPet('pet'),
+                            icon: const Icon(Icons.favorite_outline_rounded),
+                            label: Text('摸摸 $_petCount'),
+                          ),
+                          TextButton.icon(
+                            onPressed: _busy
+                                ? null
+                                : () => _interactWithPet('feed'),
+                            icon: const Icon(Icons.restaurant_rounded),
+                            label: Text('喂食 $_feedCount'),
+                          ),
+                          TextButton.icon(
+                            onPressed: () async {
+                              await Navigator.of(context).push<void>(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => const PetSettingsScreen(),
+                                ),
+                              );
+                              if (mounted) await _refreshPet();
+                            },
+                            icon: const Icon(Icons.palette_outlined),
+                            label: const Text('外观与互动'),
+                          ),
+                        ],
                       ),
                       if (_status != null) ...[
                         const SizedBox(height: 12),
@@ -1143,7 +1294,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     icon: Icons.info_outline_rounded,
                     title: '关于',
                     subtitle: '版本、许可与项目信息',
-                    status: '1.0.0',
+                    status: _appVersion,
                     onTap: () => _openDetail(context, '关于'),
                   ),
                 ],
@@ -1413,7 +1564,7 @@ class SettingsDetailScreen extends StatelessWidget {
             const _InfoCard(
               icon: Icons.tag_rounded,
               title: '版本',
-              detail: '1.0.0 · Android ARM64',
+              detail: '$_appVersion ($_appBuildNumber) · Android ARM64',
               tag: '阶段 A',
             ),
             const SizedBox(height: 10),
@@ -2338,9 +2489,10 @@ class _FormIntro extends StatelessWidget {
 }
 
 class _DragonboneAvatar extends StatelessWidget {
-  const _DragonboneAvatar({required this.size});
+  const _DragonboneAvatar({required this.size, this.imageBytes});
 
   final double size;
+  final Uint8List? imageBytes;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -2358,7 +2510,14 @@ class _DragonboneAvatar extends StatelessWidget {
       ],
     ),
     clipBehavior: Clip.antiAlias,
-    child: Image.asset('assets/images/dragonbone_icon.jpg', fit: BoxFit.cover),
+    child: imageBytes == null
+        ? Image.asset('assets/images/dragonbone_icon.jpg', fit: BoxFit.contain)
+        : Image.memory(
+            imageBytes!,
+            fit: BoxFit.contain,
+            errorBuilder: (_, error, stack) =>
+                Image.asset('assets/images/dragonbone_icon.jpg'),
+          ),
   );
 }
 

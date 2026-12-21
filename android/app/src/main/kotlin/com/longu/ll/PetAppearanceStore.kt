@@ -1,0 +1,163 @@
+package com.longu.ll
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.File
+import java.io.FileOutputStream
+
+/** Persists the pet's appearance and counters in the app's private storage. */
+object PetAppearanceStore {
+    private const val PREFS = "pet_appearance"
+    private const val IMAGE_FILE = "pet_custom.png"
+    private const val DEFAULT_SIZE = 80
+    private const val MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
+    private val lock = Any()
+
+    fun state(context: Context, enabled: Boolean): Map<String, Any?> = synchronized(lock) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        mapOf(
+            "enabled" to enabled,
+            "imageBytes" to loadImageBytes(context),
+            "size" to prefs.getInt("size", DEFAULT_SIZE).coerceIn(48, 128),
+            "fit" to normalizeFit(prefs.getString("fit", "contain")),
+            "longPressMenu" to prefs.getBoolean("longPressMenu", false),
+            "freeMovement" to prefs.getBoolean("freeMovement", true),
+            "positionX" to prefs.getInt("positionX", 24),
+            "positionY" to prefs.getInt("positionY", 180),
+            "petCount" to prefs.getInt("petCount", 0).coerceAtLeast(0),
+            "feedCount" to prefs.getInt("feedCount", 0).coerceAtLeast(0),
+            "message" to (prefs.getString("message", "") ?: "")
+        )
+    }
+
+    fun saveAppearance(
+        context: Context,
+        imageBytes: ByteArray?,
+        resetImage: Boolean,
+        size: Int,
+        fit: String?,
+        longPressMenu: Boolean,
+        freeMovement: Boolean
+    ) = synchronized(lock) {
+        val normalizedFit = normalizeFitOrThrow(fit)
+        val normalizedSize = size.coerceIn(48, 128)
+        if (imageBytes != null) {
+            if (imageBytes.size > MAX_IMAGE_BYTES) {
+                throw IllegalArgumentException("Pet image must be at most 10 MB")
+            }
+            writeNormalizedImage(context, imageBytes)
+        } else if (resetImage) {
+            val image = customImageFile(context)
+            if (image.exists() && !image.delete()) throw IllegalStateException("Could not reset pet image")
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt("size", normalizedSize)
+            .putString("fit", normalizedFit)
+            .putBoolean("longPressMenu", longPressMenu)
+            .putBoolean("freeMovement", freeMovement)
+            .apply()
+    }
+
+    fun savePosition(context: Context, x: Int, y: Int) = synchronized(lock) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt("positionX", x.coerceAtLeast(0))
+            .putInt("positionY", y.coerceAtLeast(0))
+            .apply()
+    }
+
+    fun interact(context: Context, action: String): Map<String, Any?> = synchronized(lock) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        val message = when (action) {
+            "pet" -> {
+                editor.putInt("petCount", (prefs.getInt("petCount", 0).toLong() + 1L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
+                "摸摸我啦，今天也要开心呀"
+            }
+            "feed" -> {
+                editor.putInt("feedCount", (prefs.getInt("feedCount", 0).toLong() + 1L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
+                "吃饱啦，谢谢你！"
+            }
+            "play" -> "和我一起玩吧！"
+            else -> throw IllegalArgumentException("Unknown pet action")
+        }
+        editor.putString("message", message).apply()
+        state(context, FloatingPetService.isRunning)
+    }
+
+    private fun normalizeFit(fit: String?): String = if (fit == "cover") "cover" else "contain"
+
+    private fun normalizeFitOrThrow(fit: String?): String = when (fit) {
+        "contain", "cover" -> fit
+        else -> throw IllegalArgumentException("fit must be contain or cover")
+    }
+
+    private fun customImageFile(context: Context): File = File(context.filesDir, IMAGE_FILE)
+
+    private fun loadImageBytes(context: Context): ByteArray? {
+        val custom = customImageFile(context)
+        if (custom.isFile) {
+            try {
+                val bytes = if (custom.length() <= MAX_IMAGE_BYTES) custom.readBytes() else ByteArray(0)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth in 1..512 && bounds.outHeight in 1..512) {
+                    return bytes
+                }
+            } catch (_: Exception) {
+                // A damaged custom image falls back to the bundled image.
+            }
+        }
+        return try {
+            context.assets.open("flutter_assets/assets/images/dragonbone_icon.jpg").use { it.readBytes() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun writeNormalizedImage(context: Context, source: ByteArray) {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(source, 0, source.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IllegalArgumentException("Invalid pet image")
+        }
+        var sample = 1
+        while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) sample *= 2
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = try {
+            BitmapFactory.decodeByteArray(source, 0, source.size, options)
+        } catch (error: OutOfMemoryError) {
+            throw IllegalArgumentException("Pet image is too large to decode", error)
+        } ?: throw IllegalArgumentException("Invalid pet image")
+        val bitmap = if (decoded.width > 512 || decoded.height > 512) {
+            val scale = minOf(512f / decoded.width, 512f / decoded.height)
+            Bitmap.createScaledBitmap(
+                decoded,
+                (decoded.width * scale).toInt().coerceAtLeast(1),
+                (decoded.height * scale).toInt().coerceAtLeast(1),
+                true
+            ).also { if (it !== decoded) decoded.recycle() }
+        } else {
+            decoded
+        }
+        val target = customImageFile(context)
+        val temp = File.createTempFile("pet_custom", ".tmp", context.filesDir)
+        try {
+            FileOutputStream(temp).use { output ->
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                    throw IllegalArgumentException("Could not encode pet image")
+                }
+                output.flush()
+                output.fd.sync()
+            }
+            if (!temp.renameTo(target)) throw IllegalStateException("Could not save pet image")
+        } finally {
+            bitmap.recycle()
+            if (temp.exists()) temp.delete()
+        }
+    }
+}
