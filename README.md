@@ -1,18 +1,21 @@
 # 龙骨 · Dragonbone
 
-面向 Android ARM64 Root 手机的独立语音 AI 桌宠，由 Flutter 和 Kotlin 构建。当前仓库完成了阶段 A 的起步实现：龙骨首页、桌宠预览和 Android 悬浮窗授权/拖动最小实现。
+面向 Android ARM64 Root 手机的独立 AI 桌宠，由 Flutter 和 Kotlin 构建。当前包含龙骨首页、桌宠预览、在线模型协议配置、临时对话、人格与记忆设置，以及 Android 悬浮窗授权/拖动最小实现。
 
 ## 架构
 
-- Flutter：桌宠首页及后续人格、模型、记忆、Linux 环境和权限界面。
+- Flutter：桌宠首页、在线模型设置与对话、人格和记忆设置、Linux 环境和权限界面。
 - Kotlin：Android 悬浮窗入口和生命周期；后续承接前台麦克风服务及 Root/Sui 桥接。
-- 本地数据和在线模型尚未接入。没有 API Key、Root shell、chroot 或自动文件挂载。
+- API Key 使用 Android Keystore 支持的安全存储；模型地址、型号和人格资料保存在本机偏好中。对话暂存于当前页面，不写入聊天历史。
+- 已接入 OpenAI Chat Completions 兼容、Anthropic Messages、Google Gemini generateContent 和 Ollama 原生 `/api/chat` 协议，并支持多渠道保存和切换。OpenAI 兼容协议可用于实现兼容 API 的 DeepSeek、Qwen 等服务；具体参数支持仍由服务商决定。
+- 聊天可附带图片；支持的视觉模型由服务端型号决定。图片只在当前会话内存中保留，并随请求发送至用户配置的服务端。
+- 尚未实现语音唤醒、Root shell、chroot 或自动文件挂载。
 - Android 悬浮窗由用户点击后请求系统“显示在其他应用上层”授权；网页预览不提供该能力。
 
 ## 分阶段计划
 
 1. **A · 当前**：独立 Android 工程、龙骨首页、悬浮桌宠基础入口。
-2. **B**：OpenAI 兼容 Provider、语音唤醒、独立会话/人格/记忆与加密凭据。
+2. **B**：扩充模型供应商能力、流式输出、语音唤醒和独立会话管理。
 3. **C**：KernelSU 检测、权限界面和最小 Root broker。
 4. **D**：ARM64 Linux rootfs 校验安装、受控 chroot、Git 和终端任务。
 5. **E–G**：手动挂载边界、可选 Sui/Shizuku 手机工具、角色包导入。
@@ -20,7 +23,7 @@
 
 ## 开发运行
 
-需要 Flutter 3.13+、Android SDK、Java 和 Android ARM64 设备。Android 安装包：
+需要 Flutter 3.47.7、Android SDK、Java 17 和 Android ARM64 设备。Android 安装包：
 
 ```sh
 flutter run -d <android-device-id>
@@ -31,9 +34,20 @@ flutter build apk --release
 
 ## 数据、权限与恢复
 
-当前阶段不保存人格、对话、记忆或凭据。Android 悬浮窗只显示一个可拖动的本机标签；关闭 App 服务会移除窗口。系统授权页由 Android 管理，可在系统“特殊应用权限”中撤销。尚未实现 Linux rootfs、挂载项和数据导出。
+模型渠道地址、型号和名称、人格名字/性格/称呼/长期记忆保存在本机偏好。每个渠道的 API Key 独立保存在 Android 安全存储；Android 备份已关闭，避免恢复加密偏好后缺少原 Keystore 密钥。对话和图片暂存于当前页面，关闭后不保留。Android 悬浮窗仍使用当前临时图标资源；后续再制作自定义桌宠素材。关闭 App 服务会移除悬浮窗。系统授权页由 Android 管理，可在系统“特殊应用权限”中撤销。尚未实现 Linux rootfs、挂载项和数据导出。
 
-每个阶段应先增加针对性测试，再运行静态检查与构建，并在交付记录命令和结果。KernelSU、Root chroot、后台唤醒、悬浮窗与 Sui 能力需要在对应真机上验证；模拟器/网页预览不能代替真机结论。
+## 在线模型协议
+
+设置 → 在线模型中选择协议并填写 Base URL、模型名称和密钥。已支持：
+
+- **OpenAI 兼容**：`/chat/completions` 与 `/models`，Bearer Key；可连接 OpenAI 及兼容服务（例如 DeepSeek、Qwen、Moonshot，具体以服务商 API 兼容范围为准）。
+- **Anthropic Messages**：`/v1/messages` 与 `/v1/models`，`x-api-key` 和 `anthropic-version`。
+- **Google Gemini**：`/models/{model}:generateContent` 与 `/models`，`x-goog-api-key`。
+- **Ollama**：`/api/chat` 与 `/api/tags`，本地服务可不填 Key，Ollama Cloud 可填 Bearer Key。
+
+各协议请求均为非流式对话，图片按各自格式传入；实际看图能力取决于用户选择的模型。工具调用、服务端流式响应和模型列表自动发现尚未接入。Ollama 运行在手机本机时填写 `127.0.0.1:11434`；远端 Ollama 应填写手机可访问的局域网地址，并自行配置服务端网络访问。
+
+每个阶段应先增加针对性测试，再运行静态检查与构建，并在交付记录命令和结果。KernelSU、Root chroot、后台唤醒、悬浮窗与 Sui 能力需要在对应真机上验证；模拟器/网页预览不能代替真机结论。模型协议请求已做本地 UI/适配测试，真实服务商凭据、网络和具体模型仍需用户自行配置后验证。
 
 ## 构建环境
 

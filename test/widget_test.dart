@@ -1,12 +1,40 @@
 import 'package:flutter/material.dart';
 import 'package:dragonbone/main.dart';
+import 'package:dragonbone/model_profile_store.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({'onboardingComplete': true});
+  });
+
+  testWidgets('first launch onboarding explains permissions step by step', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const DragonboneApp());
+    await tester.pumpAndSettle();
+    await tester.pumpAndSettle();
+
+    expect(find.text('先认识龙骨'), findsOneWidget);
+    expect(find.text('权限在需要时再开启'), findsNothing);
+    await tester.tap(find.text('继续'));
+    await tester.pumpAndSettle();
+    expect(find.text('再设置陪伴方式'), findsOneWidget);
+    await tester.tap(find.text('继续'));
+    await tester.pumpAndSettle();
+    expect(find.text('权限在需要时再开启'), findsOneWidget);
+    await tester.tap(find.text('进入龙骨'));
+    await tester.pumpAndSettle();
+    expect(find.text('启用悬浮桌宠'), findsOneWidget);
+  });
+
   testWidgets('home screen presents the pet and honest capability states', (
     tester,
   ) async {
     await tester.pumpWidget(const DragonboneApp());
+    await tester.pumpAndSettle();
 
     expect(find.text('龙骨'), findsWidgets);
     expect(find.text('启用悬浮桌宠'), findsOneWidget);
@@ -19,6 +47,7 @@ void main() {
 
   testWidgets('glass settings button opens grouped settings', (tester) async {
     await tester.pumpWidget(const DragonboneApp());
+    await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
@@ -40,4 +69,226 @@ void main() {
     await tester.scrollUntilVisible(find.text('关于'), 220);
     expect(find.text('关于'), findsOneWidget);
   });
+
+  testWidgets(
+    'model connection fields persist and keep the key in secure store',
+    (tester) async {
+      final keyStore = _MemoryApiKeyStore();
+      Uri? checkedUri;
+      String? checkedKey;
+      String? checkedProtocol;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ModelSettingsScreen(
+            keyStore: keyStore,
+            connectionProbe: (uri, key, {required protocol}) async {
+              checkedUri = uri;
+              checkedKey = key;
+              checkedProtocol = protocol;
+              return 200;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final fields = find.byType(TextField);
+      await tester.enterText(fields.at(0), 'https://example.com/v1');
+      await tester.enterText(fields.at(1), 'dragon-model');
+      await tester.enterText(fields.at(2), 'secret-test-key');
+      await tester.ensureVisible(find.text('保存配置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存配置'));
+      await tester.pumpAndSettle();
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('model.endpoint'), 'https://example.com/v1');
+      expect(prefs.getString('model.name'), 'dragon-model');
+      expect(keyStore.value, 'secret-test-key');
+      expect(find.text('配置已保存在本机'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('测试连接'));
+      await tester.pumpAndSettle();
+      expect(checkedUri?.toString(), 'https://example.com/v1/models');
+      expect(checkedKey, 'secret-test-key');
+      expect(checkedProtocol, 'openai');
+      expect(find.text('服务已连接；请确认服务端支持模型 dragon-model'), findsOneWidget);
+    },
+  );
+
+  testWidgets('persona details persist locally', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: PersonaSettingsScreen()));
+    await tester.pumpAndSettle();
+
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), '小龙');
+    await tester.enterText(fields.at(1), '安静但有主见');
+    await tester.enterText(fields.at(2), '伙伴');
+    await tester.enterText(fields.at(3), '喜欢夜间写代码');
+    await tester.tap(find.text('保存人格与记忆'));
+    await tester.pumpAndSettle();
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('persona.name'), '小龙');
+    expect(prefs.getString('persona.personality'), '安静但有主见');
+    expect(prefs.getString('persona.address'), '伙伴');
+    expect(prefs.getString('persona.memory'), '喜欢夜间写代码');
+  });
+
+  testWidgets('Gemini selection uses its models endpoint', (tester) async {
+    Uri? checkedUri;
+    String? checkedProtocol;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ModelSettingsScreen(
+          keyStore: _MemoryApiKeyStore(),
+          connectionProbe: (uri, key, {required protocol}) async {
+            checkedUri = uri;
+            checkedProtocol = protocol;
+            return 200;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButtonFormField<String>).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Google Gemini'));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    await tester.enterText(
+      fields.at(0),
+      'https://generativelanguage.googleapis.com/v1beta',
+    );
+    await tester.enterText(fields.at(1), 'gemini-test');
+    await tester.enterText(fields.at(2), 'gemini-key');
+    await tester.tap(find.text('测试连接'));
+    await tester.pumpAndSettle();
+
+    expect(
+      checkedUri?.toString(),
+      'https://generativelanguage.googleapis.com/v1beta/models',
+    );
+    expect(checkedProtocol, 'gemini');
+  });
+
+  testWidgets('model settings switch between isolated saved channels', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final profileStore = await ModelProfileStore.open();
+    await profileStore.saveProfile(
+      const ModelProfile(
+        id: 'first',
+        label: '第一渠道',
+        protocol: 'openai',
+        endpoint: 'https://first.example/v1',
+        model: 'first-model',
+      ),
+    );
+    await profileStore.saveProfile(
+      const ModelProfile(
+        id: 'second',
+        label: '第二渠道',
+        protocol: 'anthropic',
+        endpoint: 'https://second.example',
+        model: 'second-model',
+      ),
+    );
+    final keyStore = _MemoryApiKeyStore()
+      ..values['first'] = 'key-first'
+      ..values['second'] = 'key-second';
+
+    await tester.pumpWidget(
+      MaterialApp(home: ModelSettingsScreen(keyStore: keyStore)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('第一渠道'), findsOneWidget);
+    final channelDropdown = find.byType(DropdownButtonFormField<String>).first;
+    await tester.tap(channelDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('第二渠道').last);
+    await tester.pumpAndSettle();
+
+    expect(profileStore.loadActiveId(), completion('second'));
+    expect(find.text('第二渠道'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField).first).controller?.text,
+      'https://second.example',
+    );
+    expect(find.text('已安全保存；留空则保持不变'), findsOneWidget);
+  });
+
+  testWidgets('chat forwards the selected protocol and persona context', (
+    tester,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('model.protocol', 'anthropic');
+    await prefs.setString('model.endpoint', 'https://api.anthropic.com');
+    await prefs.setString('model.name', 'claude-test');
+    await prefs.setString('persona.name', '小龙');
+    await prefs.setString('persona.memory', '喜欢夜间写代码');
+    final keyStore = _MemoryApiKeyStore()..value = 'chat-secret';
+    final client = _MemoryChatClient();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(keyStore: keyStore, client: client),
+      ),
+    );
+
+    await tester.enterText(find.byType(TextField), '你好');
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+
+    expect(client.uri.toString(), 'https://api.anthropic.com/v1/messages');
+    expect(client.apiKey, 'chat-secret');
+    expect(client.body?['protocol'], 'anthropic');
+    expect(client.body?['system'], contains('你是小龙'));
+    expect(client.body?['system'], contains('喜欢夜间写代码'));
+    expect(find.text('测试回复'), findsOneWidget);
+  });
+}
+
+class _MemoryApiKeyStore implements ApiKeyStore {
+  final values = <String, String>{};
+  String? get value => values['default'];
+  set value(String? value) {
+    if (value == null) {
+      values.remove('default');
+    } else {
+      values['default'] = value;
+    }
+  }
+
+  @override
+  Future<String?> read({String profileId = 'default'}) async =>
+      values[profileId];
+
+  @override
+  Future<void> write(String value, {String profileId = 'default'}) async =>
+      values[profileId] = value;
+
+  @override
+  Future<void> delete({String profileId = 'default'}) async =>
+      values.remove(profileId);
+}
+
+class _MemoryChatClient implements ChatClient {
+  Uri? uri;
+  String? apiKey;
+  Map<String, Object>? body;
+
+  @override
+  Future<String> complete(
+    Uri uri,
+    String apiKey,
+    Map<String, Object> body,
+  ) async {
+    this.uri = uri;
+    this.apiKey = apiKey;
+    this.body = body;
+    return '测试回复';
+  }
 }

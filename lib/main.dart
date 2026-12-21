@@ -1,8 +1,15 @@
+import 'dart:convert';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'model_profile_store.dart';
+import 'model_request_payload.dart';
 
 void main() => runApp(const DragonboneApp());
 
@@ -15,6 +22,8 @@ class DragonboneApp extends StatefulWidget {
 
 class _DragonboneAppState extends State<DragonboneApp> {
   ThemeMode _themeMode = ThemeMode.system;
+  bool _ready = false;
+  bool _onboardingComplete = false;
 
   @override
   void initState() {
@@ -25,12 +34,16 @@ class _DragonboneAppState extends State<DragonboneApp> {
   Future<void> _restoreThemeMode() async {
     final preferences = await SharedPreferences.getInstance();
     final saved = preferences.getString('themeMode');
-    if (!mounted || saved == null) return;
+    if (!mounted) return;
     setState(() {
-      _themeMode = ThemeMode.values.firstWhere(
-        (mode) => mode.name == saved,
-        orElse: () => ThemeMode.system,
-      );
+      if (saved != null) {
+        _themeMode = ThemeMode.values.firstWhere(
+          (mode) => mode.name == saved,
+          orElse: () => ThemeMode.system,
+        );
+      }
+      _onboardingComplete = preferences.getBool('onboardingComplete') ?? false;
+      _ready = true;
     });
   }
 
@@ -38,6 +51,12 @@ class _DragonboneAppState extends State<DragonboneApp> {
     setState(() => _themeMode = mode);
     final preferences = await SharedPreferences.getInstance();
     await preferences.setString('themeMode', mode.name);
+  }
+
+  Future<void> _completeOnboarding() async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setBool('onboardingComplete', true);
+    if (mounted) setState(() => _onboardingComplete = true);
   }
 
   ThemeData _buildTheme(Brightness brightness) {
@@ -68,8 +87,586 @@ class _DragonboneAppState extends State<DragonboneApp> {
     themeMode: _themeMode,
     theme: _buildTheme(Brightness.light),
     darkTheme: _buildTheme(Brightness.dark),
-    home: HomeScreen(themeMode: _themeMode, onThemeModeChanged: _setThemeMode),
+    home: !_ready
+        ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+        : _onboardingComplete
+        ? HomeScreen(themeMode: _themeMode, onThemeModeChanged: _setThemeMode)
+        : OnboardingScreen(onComplete: _completeOnboarding),
   );
+}
+
+class OnboardingScreen extends StatefulWidget {
+  const OnboardingScreen({super.key, required this.onComplete});
+
+  final Future<void> Function() onComplete;
+
+  @override
+  State<OnboardingScreen> createState() => _OnboardingScreenState();
+}
+
+class ChatScreen extends StatefulWidget {
+  const ChatScreen({
+    super.key,
+    this.client = const _DefaultChatClient(),
+    this.keyStore = const SecureApiKeyStore(),
+  });
+
+  final ChatClient client;
+  final ApiKeyStore keyStore;
+
+  @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<ChatScreen> {
+  final _input = TextEditingController();
+  final _messages = <_ChatMessage>[];
+  final _picker = ImagePicker();
+  final _pendingImages = <ChatImage>[];
+  bool _sending = false;
+
+  @override
+  void dispose() {
+    _input.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    final text = _input.text.trim();
+    if ((text.isEmpty && _pendingImages.isEmpty) || _sending) return;
+    final prefs = await SharedPreferences.getInstance();
+    final profileStore = await ModelProfileStore.open();
+    final profile = await profileStore.loadActiveProfile();
+    final activeId = profile?.id ?? 'default';
+    final endpoint =
+        profile?.endpoint ?? prefs.getString('model.endpoint') ?? '';
+    final model = profile?.model ?? prefs.getString('model.name') ?? '';
+    final protocol =
+        profile?.protocol ?? prefs.getString('model.protocol') ?? 'openai';
+    var key = '';
+    try {
+      key = await widget.keyStore.read(profileId: activeId) ?? '';
+    } catch (_) {
+      if (protocol != 'ollama') {
+        _notice('无法读取当前渠道的 API Key，请回到模型设置检查');
+        return;
+      }
+    }
+    if (endpoint.isEmpty ||
+        model.isEmpty ||
+        (protocol != 'ollama' && key.isEmpty)) {
+      _notice('请先到设置 → 在线模型填写服务地址、模型名和 API Key');
+      return;
+    }
+    final uri = Uri.tryParse(endpoint);
+    if (uri == null ||
+        !uri.hasAuthority ||
+        !{'http', 'https'}.contains(uri.scheme)) {
+      _notice('在线模型服务地址无效，请回到设置检查');
+      return;
+    }
+    final root = uri.path.replaceFirst(RegExp(r'/$'), '');
+    final requestUri = switch (protocol) {
+      'anthropic' => uri.replace(path: '$root/v1/messages'),
+      'gemini' => uri.replace(path: '$root/models/$model:generateContent'),
+      'ollama' => uri.replace(path: '$root/api/chat'),
+      _ => uri.replace(path: '$root/chat/completions'),
+    };
+    final name = prefs.getString('persona.name') ?? '龙骨';
+    final personality = prefs.getString('persona.personality') ?? '';
+    final address = prefs.getString('persona.address') ?? '';
+    final memory = prefs.getString('persona.memory') ?? '';
+    final systemPrompt = [
+      '你是$name。',
+      if (address.isNotEmpty) '你称呼用户为：$address。',
+      if (personality.isNotEmpty) '你的性格与表达方式：$personality',
+      if (memory.isNotEmpty) '需要记住的用户背景：$memory',
+    ].join('\n');
+    final conversation = [
+      for (final message in _messages)
+        {
+          'role': message.isUser ? 'user' : 'assistant',
+          'content': message.text,
+          'images': message.images,
+        },
+      {
+        'role': 'user',
+        'content': text,
+        'images': List<ChatImage>.of(_pendingImages),
+      },
+    ];
+    setState(() {
+      _sending = true;
+      _messages.add(_ChatMessage(text, true, List.of(_pendingImages)));
+      _input.clear();
+      _pendingImages.clear();
+    });
+    try {
+      final answer = await widget.client.complete(requestUri, key, {
+        'model': model,
+        'messages': conversation,
+        'system': systemPrompt,
+        'protocol': protocol,
+      });
+      if (!mounted) return;
+      setState(() => _messages.add(_ChatMessage(answer, false)));
+    } on ChatRequestException catch (error) {
+      if (!mounted) return;
+      _notice(error.message);
+    } catch (_) {
+      if (!mounted) return;
+      _notice('请求未完成，请检查网络和模型服务设置');
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _pickImages() async {
+    if (_sending) return;
+    try {
+      final files = await _picker.pickMultiImage(
+        imageQuality: 82,
+        maxWidth: 1600,
+        maxHeight: 1600,
+      );
+      for (final file in files) {
+        final bytes = await file.readAsBytes();
+        if (bytes.isEmpty) continue;
+        final mimeType = file.mimeType ?? _mimeFromName(file.name);
+        if (!mimeType.startsWith('image/')) continue;
+        if (mounted) {
+          setState(
+            () => _pendingImages.add(
+              ChatImage(mimeType: mimeType, base64Data: base64Encode(bytes)),
+            ),
+          );
+        }
+      }
+    } catch (_) {
+      _notice('无法打开图片选择器，请稍后重试');
+    }
+  }
+
+  String _mimeFromName(String name) {
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    return 'image/jpeg';
+  }
+
+  void _notice(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('和龙骨聊聊')),
+    body: Column(
+      children: [
+        Expanded(
+          child: _messages.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(28),
+                    child: Text(
+                      '对话使用你配置的在线模型。\n聊天内容只保留在当前页面，关闭后不会写入历史记录。',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        height: 1.5,
+                      ),
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.all(16),
+                  itemCount: _messages.length,
+                  itemBuilder: (context, index) {
+                    final message = _messages[index];
+                    final scheme = Theme.of(context).colorScheme;
+                    return Align(
+                      alignment: message.isUser
+                          ? Alignment.centerRight
+                          : Alignment.centerLeft,
+                      child: Container(
+                        constraints: const BoxConstraints(maxWidth: 340),
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 15,
+                          vertical: 11,
+                        ),
+                        decoration: BoxDecoration(
+                          color: message.isUser
+                              ? scheme.primaryContainer
+                              : scheme.surface,
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (message.images.isNotEmpty)
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  for (final image in message.images)
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: Image.memory(
+                                        base64Decode(image.base64Data),
+                                        width: 88,
+                                        height: 88,
+                                        fit: BoxFit.cover,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            if (message.text.isNotEmpty) ...[
+                              if (message.images.isNotEmpty)
+                                const SizedBox(height: 7),
+                              Text(message.text),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_pendingImages.isNotEmpty)
+                  SizedBox(
+                    height: 72,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: _pendingImages.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      itemBuilder: (context, index) => InputChip(
+                        avatar: const Icon(Icons.image_outlined, size: 18),
+                        label: Text('图片 ${index + 1}'),
+                        onDeleted: () =>
+                            setState(() => _pendingImages.removeAt(index)),
+                      ),
+                    ),
+                  ),
+                Row(
+                  children: [
+                    IconButton(
+                      onPressed: _sending ? null : _pickImages,
+                      tooltip: '添加图片',
+                      icon: const Icon(Icons.add_photo_alternate_outlined),
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: _input,
+                        minLines: 1,
+                        maxLines: 4,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) => _send(),
+                        decoration: const InputDecoration(
+                          hintText: '发消息给龙骨',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton.filled(
+                      onPressed: _sending ? null : _send,
+                      icon: _sending
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.send_rounded),
+                      tooltip: '发送',
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _ChatMessage {
+  const _ChatMessage(this.text, this.isUser, [this.images = const []]);
+
+  final String text;
+  final bool isUser;
+  final List<ChatImage> images;
+}
+
+class ChatImage {
+  const ChatImage({required this.mimeType, required this.base64Data});
+
+  final String mimeType;
+  final String base64Data;
+}
+
+class ChatRequestException implements Exception {
+  const ChatRequestException(this.message);
+
+  final String message;
+}
+
+abstract interface class ChatClient {
+  Future<String> complete(Uri uri, String apiKey, Map<String, Object> body);
+}
+
+class _DefaultChatClient implements ChatClient {
+  const _DefaultChatClient();
+
+  @override
+  Future<String> complete(
+    Uri uri,
+    String apiKey,
+    Map<String, Object> body,
+  ) async {
+    final protocol = body['protocol'] as String? ?? 'openai';
+    final model = body['model'] as String;
+    final system = body['system'] as String;
+    final turns = (body['messages'] as List).map((turn) {
+      final message = turn as Map<String, Object>;
+      final images = (message['images'] as List? ?? const <ChatImage>[])
+          .cast<ChatImage>()
+          .map(
+            (image) => ModelImage(
+              mimeType: image.mimeType,
+              base64Data: image.base64Data,
+            ),
+          )
+          .toList();
+      return ModelRequestMessage(
+        role: message['role'] as String,
+        text: message['content'] as String,
+        images: images,
+      );
+    }).toList();
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    };
+    late final Map<String, Object?> requestBody;
+    switch (protocol) {
+      case 'anthropic':
+        headers['x-api-key'] = apiKey;
+        headers['anthropic-version'] = '2023-06-01';
+        requestBody = buildAnthropicRequest(
+          model: model,
+          messages: turns,
+          system: system,
+        );
+      case 'gemini':
+        headers['x-goog-api-key'] = apiKey;
+        requestBody = buildGeminiRequest(messages: turns, system: system);
+      case 'ollama':
+        if (apiKey.isNotEmpty) headers['Authorization'] = 'Bearer $apiKey';
+        requestBody = buildOllamaRequest(
+          model: model,
+          messages: [
+            ModelRequestMessage(role: 'system', text: system),
+            ...turns,
+          ],
+        );
+      default:
+        headers['Authorization'] = 'Bearer $apiKey';
+        requestBody = buildOpenAiCompatibleRequest(
+          model: model,
+          messages: turns,
+          system: system,
+        );
+    }
+    final response = await http
+        .post(uri, headers: headers, body: jsonEncode(requestBody))
+        .timeout(const Duration(seconds: 45));
+    if (response.statusCode == 401 || response.statusCode == 403) {
+      throw const ChatRequestException('模型服务拒绝了 API Key，请检查密钥和权限');
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw ChatRequestException('模型服务返回 HTTP ${response.statusCode}');
+    }
+    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    if (decoded is! Map<String, dynamic>) {
+      throw const ChatRequestException('模型服务返回了无法识别的响应');
+    }
+    final content = switch (protocol) {
+      'anthropic' => _anthropicText(decoded),
+      'gemini' => _geminiText(decoded),
+      'ollama' => (decoded['message'] as Map?)?['content'],
+      _ => _openAiText(decoded),
+    };
+    if (content is! String || content.trim().isEmpty) {
+      throw const ChatRequestException('模型服务没有返回文字内容');
+    }
+    return content.trim();
+  }
+
+  String? _openAiText(Map<String, dynamic> decoded) {
+    final choices = decoded['choices'];
+    if (choices is! List || choices.isEmpty) return null;
+    final message = choices.first is Map ? choices.first['message'] : null;
+    final content = message is Map ? message['content'] : null;
+    return content is String ? content : null;
+  }
+
+  String? _anthropicText(Map<String, dynamic> decoded) {
+    final content = decoded['content'];
+    if (content is! List) return null;
+    return content
+        .whereType<Map>()
+        .where((part) => part['type'] == 'text' && part['text'] is String)
+        .map((part) => part['text'] as String)
+        .join('\n');
+  }
+
+  String? _geminiText(Map<String, dynamic> decoded) {
+    final candidates = decoded['candidates'];
+    if (candidates is! List || candidates.isEmpty) return null;
+    final content = candidates.first is Map
+        ? candidates.first['content']
+        : null;
+    final parts = content is Map ? content['parts'] : null;
+    if (parts is! List) return null;
+    return parts
+        .whereType<Map>()
+        .map((part) => part['text'])
+        .whereType<String>()
+        .join('\n');
+  }
+}
+
+class _OnboardingScreenState extends State<OnboardingScreen> {
+  int _page = 0;
+
+  static const _items = [
+    (
+      Icons.auto_awesome_rounded,
+      '先认识龙骨',
+      '龙骨的基础页面和设置都能离线打开。在线对话需要你自行填写模型服务地址、模型名和 API Key。',
+    ),
+    (
+      Icons.face_6_outlined,
+      '再设置陪伴方式',
+      '你可以编辑龙骨的名字、性格、称呼和长期记忆。这些资料保存在本机，可随时修改或清空。',
+    ),
+    (
+      Icons.shield_outlined,
+      '权限在需要时再开启',
+      '首次启动不会集中索取权限。只有你点“启用悬浮桌宠”时，Android 才会打开悬浮窗授权页；语音等尚未接入的能力不会申请权限。',
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final item = _items[_page];
+    final last = _page == _items.length - 1;
+    final colors = Theme.of(context).colorScheme;
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: Padding(
+              padding: const EdgeInsets.all(26),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Spacer(),
+                  Container(
+                    width: 66,
+                    height: 66,
+                    decoration: BoxDecoration(
+                      color: colors.primaryContainer,
+                      borderRadius: BorderRadius.circular(22),
+                    ),
+                    child: Icon(
+                      item.$1,
+                      color: colors.onPrimaryContainer,
+                      size: 31,
+                    ),
+                  ),
+                  const SizedBox(height: 28),
+                  Text(
+                    '龙骨 · 初次设置',
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      color: colors.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    item.$2,
+                    style: Theme.of(context).textTheme.headlineSmall
+                        ?.copyWith(fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    item.$3,
+                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                      height: 1.55,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 26),
+                  Row(
+                    children: List.generate(
+                      _items.length,
+                      (index) => AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        width: index == _page ? 24 : 8,
+                        height: 8,
+                        margin: const EdgeInsets.only(right: 6),
+                        decoration: BoxDecoration(
+                          color: index == _page
+                              ? colors.primary
+                              : colors.outlineVariant,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: () async {
+                        if (last) {
+                          await widget.onComplete();
+                        } else {
+                          setState(() => _page++);
+                        }
+                      },
+                      child: Text(last ? '进入龙骨' : '继续'),
+                    ),
+                  ),
+                  if (!last)
+                    Align(
+                      alignment: Alignment.center,
+                      child: TextButton(
+                        onPressed: widget.onComplete,
+                        child: const Text('稍后再看'),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class HomeScreen extends StatefulWidget {
@@ -177,6 +774,14 @@ class _HomeScreenState extends State<HomeScreen> {
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(builder: (_) => const ChatScreen()),
+                  ),
+                  icon: const Icon(Icons.chat_bubble_outline_rounded),
+                  label: const Text('和龙骨聊聊'),
                 ),
                 const SizedBox(height: 20),
                 Container(
@@ -367,7 +972,7 @@ class _GlassSettingsButton extends StatelessWidget {
                 border: Border.all(color: Colors.white.withValues(alpha: 0.8)),
                 borderRadius: BorderRadius.circular(16),
               ),
-              child: const Icon(
+              child: Icon(
                 Icons.tune_rounded,
                 color: Color(0xFF4F66A8),
                 size: 21,
@@ -380,7 +985,7 @@ class _GlassSettingsButton extends StatelessWidget {
   );
 }
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
     required this.themeMode,
@@ -389,6 +994,37 @@ class SettingsScreen extends StatelessWidget {
 
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  String _modelStatus = '读取中';
+  String _personaStatus = '读取中';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadStatuses();
+  }
+
+  Future<void> _loadStatuses() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _modelStatus =
+          (prefs.getString('model.endpoint')?.isNotEmpty ?? false) &&
+              (prefs.getString('model.name')?.isNotEmpty ?? false)
+          ? '已保存'
+          : '未配置';
+      _personaStatus =
+          (prefs.getString('persona.name')?.isNotEmpty ?? false) ||
+              (prefs.getString('persona.memory')?.isNotEmpty ?? false)
+          ? '已设置'
+          : '尚未设置';
+    });
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -413,8 +1049,8 @@ class SettingsScreen extends StatelessWidget {
               ),
               const SizedBox(height: 20),
               _ThemeModeCard(
-                themeMode: themeMode,
-                onChanged: onThemeModeChanged,
+                themeMode: widget.themeMode,
+                onChanged: widget.onThemeModeChanged,
               ),
               const SizedBox(height: 20),
               _SettingsSection(
@@ -424,14 +1060,14 @@ class SettingsScreen extends StatelessWidget {
                     icon: Icons.auto_awesome_rounded,
                     title: '在线模型',
                     subtitle: '服务地址、模型名称与密钥',
-                    status: '未配置',
+                    status: _modelStatus,
                     onTap: () => _openDetail(context, '在线模型'),
                   ),
                   _SettingsEntry(
                     icon: Icons.face_6_outlined,
                     title: '人格与记忆',
                     subtitle: '名字、性格、称呼与长期记忆',
-                    status: '尚未设置',
+                    status: _personaStatus,
                     onTap: () => _openDetail(context, '人格与记忆'),
                   ),
                 ],
@@ -496,12 +1132,13 @@ class SettingsScreen extends StatelessWidget {
     ),
   );
 
-  void _openDetail(BuildContext context, String title) {
-    Navigator.of(context).push<void>(
+  Future<void> _openDetail(BuildContext context, String title) async {
+    await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => SettingsDetailScreen(title: title),
       ),
     );
+    await _loadStatuses();
   }
 }
 
@@ -540,12 +1177,12 @@ class _ThemeModeCardState extends State<_ThemeModeCard> {
               width: 38,
               height: 38,
               decoration: BoxDecoration(
-                color: const Color(0xFFEEF1FF),
+                color: Theme.of(context).colorScheme.primaryContainer,
                 borderRadius: BorderRadius.circular(13),
               ),
-              child: const Icon(
+              child: Icon(
                 Icons.brightness_6_rounded,
-                color: Color(0xFF5577E8),
+                color: Theme.of(context).colorScheme.onPrimaryContainer,
                 size: 20,
               ),
             ),
@@ -614,7 +1251,7 @@ class _SettingsSection extends StatelessWidget {
         child: Text(
           title,
           style: Theme.of(context).textTheme.labelLarge?.copyWith(
-            color: const Color(0xFF778093),
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
             fontWeight: FontWeight.w700,
           ),
         ),
@@ -629,9 +1266,12 @@ class _SettingsSection extends StatelessWidget {
             for (var i = 0; i < rows.length; i++) ...[
               rows[i],
               if (i != rows.length - 1)
-                const Padding(
+                Padding(
                   padding: EdgeInsets.only(left: 58),
-                  child: Divider(height: 1, color: Color(0xFFF0F1F5)),
+                  child: Divider(
+                    height: 1,
+                    color: Theme.of(context).colorScheme.outlineVariant,
+                  ),
                 ),
             ],
           ],
@@ -666,10 +1306,14 @@ class _SettingsEntry extends StatelessWidget {
         width: 38,
         height: 38,
         decoration: BoxDecoration(
-          color: const Color(0xFFEEF1FF),
+          color: Theme.of(context).colorScheme.primaryContainer,
           borderRadius: BorderRadius.circular(13),
         ),
-        child: Icon(icon, color: const Color(0xFF5577E8), size: 20),
+        child: Icon(
+          icon,
+          color: Theme.of(context).colorScheme.onPrimaryContainer,
+          size: 20,
+        ),
       ),
       title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
       subtitle: Text(subtitle),
@@ -683,7 +1327,10 @@ class _SettingsEntry extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 5),
-          const Icon(Icons.chevron_right_rounded, color: Color(0xFFA0A6B2)),
+          Icon(
+            Icons.chevron_right_rounded,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
         ],
       ),
     ),
@@ -697,110 +1344,728 @@ class SettingsDetailScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isModel = title == '在线模型';
+    if (title == '在线模型') return const ModelSettingsScreen();
+    if (title == '人格与记忆') return const PersonaSettingsScreen();
     final isAbout = title == '关于';
     final dark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
-      appBar: AppBar(
-        title: Text(title),
-        backgroundColor: Colors.transparent,
-        surfaceTintColor: Colors.transparent,
-      ),
-      body: SafeArea(
-        top: false,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-          children: [
-            Container(
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: dark
-                      ? const [Color(0xFF292D48), Color(0xFF202B3A)]
-                      : const [Color(0xFFEDEBFF), Color(0xFFEAF3FF)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(26),
+      appBar: AppBar(title: Text(title), backgroundColor: Colors.transparent),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: dark
+                    ? const [Color(0xFF292D48), Color(0xFF202B3A)]
+                    : const [Color(0xFFEDEBFF), Color(0xFFEAF3FF)],
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    isModel
-                        ? Icons.auto_awesome_rounded
-                        : isAbout
-                        ? Icons.info_outline_rounded
-                        : Icons.tune_rounded,
-                    color: const Color(0xFF5577E8),
-                    size: 25,
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    isModel
-                        ? '在线模型尚未配置'
-                        : isAbout
-                        ? '龙骨 · Dragonbone'
-                        : '$title尚未接入',
-                    style: Theme.of(context).textTheme.titleLarge
-                        ?.copyWith(fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    isModel
-                        ? '后续可设置 OpenAI 兼容服务地址和模型名称。API Key 会单独加密保存，不写入普通设置。'
-                        : isAbout
-                        ? '独立的 Android 桌宠与语音 AI 助手。'
-                        : '这是首阶段的界面占位；对应功能尚未启用。',
-                    style: Theme.of(context).textTheme.bodyMedium
-                        ?.copyWith(color: const Color(0xFF697286), height: 1.5),
-                  ),
-                ],
-              ),
+              borderRadius: BorderRadius.circular(26),
             ),
-            if (isModel) ...[
-              const SizedBox(height: 18),
-              const _InfoCard(
-                icon: Icons.link_rounded,
-                title: '服务地址',
-                detail: '尚未配置',
-                tag: '未配置',
-              ),
-              const SizedBox(height: 10),
-              const _InfoCard(
-                icon: Icons.model_training_outlined,
-                title: '模型名称',
-                detail: '尚未配置',
-                tag: '未配置',
-              ),
-              const SizedBox(height: 10),
-              const _InfoCard(
-                icon: Icons.key_outlined,
-                title: 'API Key',
-                detail: '安全存储尚未接入；当前不会收集密钥。',
-                tag: '未保存',
-              ),
-            ] else if (isAbout) ...[
-              const SizedBox(height: 18),
-              const _InfoCard(
-                icon: Icons.tag_rounded,
-                title: '版本',
-                detail: '1.0.0 · Android ARM64',
-                tag: '阶段 A',
-              ),
-              const SizedBox(height: 10),
-              const _InfoCard(
-                icon: Icons.shield_outlined,
-                title: '权限原则',
-                detail: 'Root 与系统操作逐次展示并确认。',
-                tag: '本机控制',
-              ),
-            ],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  isAbout ? Icons.info_outline_rounded : Icons.tune_rounded,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  isAbout ? '龙骨 · Dragonbone' : '$title尚未接入',
+                  style: Theme.of(context).textTheme.titleLarge
+                      ?.copyWith(fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  isAbout ? '独立的 Android 桌宠与 AI 助手。' : '该功能尚未启用；不会在后台索取相关权限。',
+                  style: Theme.of(context).textTheme.bodyMedium
+                      ?.copyWith(height: 1.5),
+                ),
+              ],
+            ),
+          ),
+          if (isAbout) ...[
+            const SizedBox(height: 18),
+            const _InfoCard(
+              icon: Icons.tag_rounded,
+              title: '版本',
+              detail: '1.0.0 · Android ARM64',
+              tag: '阶段 A',
+            ),
+            const SizedBox(height: 10),
+            const _InfoCard(
+              icon: Icons.shield_outlined,
+              title: '权限原则',
+              detail: '只在启用悬浮桌宠时打开对应的系统授权页。',
+              tag: '按需授权',
+            ),
           ],
-        ),
+        ],
       ),
     );
   }
+}
+
+class ModelSettingsScreen extends StatefulWidget {
+  const ModelSettingsScreen({
+    super.key,
+    this.keyStore = const SecureApiKeyStore(),
+    this.connectionProbe = _defaultModelConnectionProbe,
+  });
+
+  final ApiKeyStore keyStore;
+  final ModelConnectionProbe connectionProbe;
+
+  @override
+  State<ModelSettingsScreen> createState() => _ModelSettingsScreenState();
+}
+
+class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
+  final _provider = TextEditingController(text: 'OpenAI 兼容');
+  final _endpoint = TextEditingController();
+  final _model = TextEditingController();
+  final _apiKey = TextEditingController();
+  bool _hasSavedKey = false;
+  bool _saving = false;
+  bool _checking = false;
+  String? _storageWarning;
+  String _protocol = 'openai';
+  String _activeProfileId = 'default';
+  List<ModelProfile> _profiles = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final store = await ModelProfileStore.open();
+    final profiles = await store.loadProfiles();
+    final profile = await store.loadActiveProfile();
+    final activeId = profile?.id ?? 'default';
+    String? key;
+    try {
+      key = await widget.keyStore.read(profileId: activeId);
+    } catch (_) {
+      key = null;
+      _storageWarning = '安全存储暂不可用；已有 API Key 未被更改。';
+    }
+    if (!mounted) return;
+    setState(() {
+      _profiles = profiles;
+      _activeProfileId = activeId;
+      _provider.text =
+          profile?.label ?? prefs.getString('model.provider') ?? '默认渠道';
+      _protocol =
+          profile?.protocol ?? prefs.getString('model.protocol') ?? 'openai';
+      _endpoint.text =
+          profile?.endpoint ?? prefs.getString('model.endpoint') ?? '';
+      _model.text = profile?.model ?? prefs.getString('model.name') ?? '';
+      _hasSavedKey = key?.isNotEmpty ?? false;
+    });
+  }
+
+  Future<void> _selectProfile(String id) async {
+    final profile = _profiles.where((item) => item.id == id).firstOrNull;
+    if (profile == null) return;
+    final store = await ModelProfileStore.open();
+    final key = await widget.keyStore.read(profileId: id);
+    await store.selectProfile(id);
+    if (!mounted) return;
+    setState(() {
+      _activeProfileId = id;
+      _provider.text = profile.label;
+      _protocol = profile.protocol;
+      _endpoint.text = profile.endpoint;
+      _model.text = profile.model;
+      _apiKey.clear();
+      _hasSavedKey = key?.isNotEmpty ?? false;
+    });
+  }
+
+  Future<void> _createProfile() async {
+    final name = TextEditingController();
+    final label = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('新建模型渠道'),
+        content: TextField(
+          controller: name,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '渠道名称',
+            hintText: '例如：工作用 DeepSeek',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, name.text.trim()),
+            child: const Text('创建'),
+          ),
+        ],
+      ),
+    );
+    name.dispose();
+    if (label == null || label.isEmpty || !mounted) return;
+    final id = 'channel-${DateTime.now().microsecondsSinceEpoch}';
+    final profile = ModelProfile(
+      id: id,
+      label: label,
+      protocol: 'openai',
+      endpoint: '',
+      model: '',
+    );
+    final store = await ModelProfileStore.open();
+    await store.saveProfile(profile);
+    await store.selectProfile(id);
+    setState(() {
+      _profiles = [..._profiles, profile];
+      _activeProfileId = id;
+      _provider.text = label;
+      _protocol = 'openai';
+      _endpoint.clear();
+      _model.clear();
+      _apiKey.clear();
+      _hasSavedKey = false;
+    });
+  }
+
+  Future<void> _deleteProfile() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('删除这个渠道？'),
+        content: Text('“${_provider.text}”的配置和安全存储密钥都会删除。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton.tonal(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await widget.keyStore.delete(profileId: _activeProfileId);
+    final store = await ModelProfileStore.open();
+    await store.deleteProfile(_activeProfileId);
+    final remaining = await store.loadProfiles();
+    if (remaining.isEmpty) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('model.provider');
+      await prefs.remove('model.protocol');
+      await prefs.remove('model.endpoint');
+      await prefs.remove('model.name');
+    }
+    await _load();
+  }
+
+  Future<void> _save() async {
+    final endpoint = _endpoint.text.trim();
+    final model = _model.text.trim();
+    final uri = Uri.tryParse(endpoint);
+    if (uri == null ||
+        !uri.hasAuthority ||
+        !{'http', 'https'}.contains(uri.scheme)) {
+      _notice('请输入完整的 HTTP 或 HTTPS 服务地址');
+      return;
+    }
+    if (model.isEmpty) {
+      _notice('请填写模型名称');
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('model.provider', _provider.text.trim());
+      await prefs.setString('model.protocol', _protocol);
+      await prefs.setString('model.endpoint', endpoint);
+      await prefs.setString('model.name', model);
+      final store = await ModelProfileStore.open();
+      final profile = ModelProfile(
+        id: _activeProfileId,
+        label: _provider.text.trim().isEmpty ? '模型渠道' : _provider.text.trim(),
+        protocol: _protocol,
+        endpoint: endpoint,
+        model: model,
+      );
+      await store.saveProfile(profile);
+      await store.selectProfile(_activeProfileId);
+      _profiles = await store.loadProfiles();
+      if (_apiKey.text.trim().isNotEmpty) {
+        await widget.keyStore.write(
+          _apiKey.text.trim(),
+          profileId: _activeProfileId,
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _hasSavedKey = _hasSavedKey || _apiKey.text.trim().isNotEmpty;
+        _apiKey.clear();
+      });
+      _notice('配置已保存在本机');
+    } catch (_) {
+      _notice('保存失败，请检查设备安全存储状态后重试');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _checkConnection() async {
+    final endpoint = _endpoint.text.trim();
+    final uri = Uri.tryParse(endpoint);
+    if (uri == null ||
+        !uri.hasAuthority ||
+        !{'http', 'https'}.contains(uri.scheme)) {
+      _notice('请先填写完整的 HTTP 或 HTTPS 服务地址');
+      return;
+    }
+    if (_model.text.trim().isEmpty) {
+      _notice('请先填写模型名称');
+      return;
+    }
+    setState(() => _checking = true);
+    try {
+      final key = _apiKey.text.trim().isNotEmpty
+          ? _apiKey.text.trim()
+          : _protocol == 'ollama'
+          ? ''
+          : (await widget.keyStore.read(profileId: _activeProfileId) ?? '');
+      if (_protocol != 'ollama' && key.isEmpty) {
+        _notice('请填写 API Key');
+        return;
+      }
+      final root = uri.path.replaceFirst(RegExp(r'/$'), '');
+      final checkUri = switch (_protocol) {
+        'anthropic' => uri.replace(path: '$root/v1/models'),
+        'gemini' => uri.replace(path: '$root/models'),
+        'ollama' => uri.replace(path: '$root/api/tags'),
+        _ => uri.replace(path: '$root/models'),
+      };
+      final statusCode = await widget.connectionProbe(
+        checkUri,
+        key,
+        protocol: _protocol,
+      );
+      if (statusCode >= 200 && statusCode < 300) {
+        _notice('服务已连接；请确认服务端支持模型 ${_model.text.trim()}');
+      } else if (statusCode == 401 || statusCode == 403) {
+        _notice('服务已响应，但 API Key 无效或没有访问权限');
+      } else {
+        _notice('服务返回 HTTP $statusCode；请检查地址和服务商文档');
+      }
+    } on http.ClientException {
+      _notice('无法连接服务；请检查网络、地址和 HTTPS 证书');
+    } catch (_) {
+      _notice('连接失败或安全存储暂不可用，请检查地址、网络或重新输入 API Key');
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+  }
+
+  void _notice(String text) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    }
+  }
+
+  @override
+  void dispose() {
+    _provider.dispose();
+    _endpoint.dispose();
+    _model.dispose();
+    _apiKey.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const Text('在线模型'),
+      backgroundColor: Colors.transparent,
+    ),
+    body: ListView(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+      children: [
+        const _FormIntro(
+          icon: Icons.auto_awesome_rounded,
+          title: '连接在线或本地模型',
+          detail: '支持 OpenAI 兼容、Anthropic Messages、Google Gemini 和 Ollama。API Key 使用系统安全存储。',
+        ),
+        const SizedBox(height: 18),
+        Row(
+          children: [
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                initialValue: _profiles.any((p) => p.id == _activeProfileId)
+                    ? _activeProfileId
+                    : null,
+                decoration: const InputDecoration(
+                  labelText: '当前模型渠道',
+                  border: OutlineInputBorder(),
+                ),
+                hint: const Text('新建或选择渠道'),
+                items: [
+                  for (final profile in _profiles)
+                    DropdownMenuItem(
+                      value: profile.id,
+                      child: Text(profile.label),
+                    ),
+                ],
+                onChanged: (id) {
+                  if (id != null) _selectProfile(id);
+                },
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton.filledTonal(
+              onPressed: _createProfile,
+              tooltip: '新建渠道',
+              icon: const Icon(Icons.add_rounded),
+            ),
+            IconButton(
+              onPressed: _profiles.any((p) => p.id == _activeProfileId)
+                  ? _deleteProfile
+                  : null,
+              tooltip: '删除当前渠道',
+              icon: const Icon(Icons.delete_outline_rounded),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String>(
+          initialValue: _protocol,
+          decoration: const InputDecoration(
+            labelText: '模型协议',
+            border: OutlineInputBorder(),
+          ),
+          items: const [
+            DropdownMenuItem(
+              value: 'openai',
+              child: Text('OpenAI 兼容（DeepSeek、Qwen 等）'),
+            ),
+            DropdownMenuItem(
+              value: 'anthropic',
+              child: Text('Anthropic Messages'),
+            ),
+            DropdownMenuItem(value: 'gemini', child: Text('Google Gemini')),
+            DropdownMenuItem(value: 'ollama', child: Text('Ollama 本地服务')),
+          ],
+          onChanged: (value) {
+            if (value == null) return;
+            setState(() {
+              _protocol = value;
+              _provider.text = switch (value) {
+                'anthropic' => 'Anthropic',
+                'gemini' => 'Google Gemini',
+                'ollama' => 'Ollama',
+                _ => 'OpenAI 兼容',
+              };
+            });
+          },
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _endpoint,
+          keyboardType: TextInputType.url,
+          autocorrect: false,
+          decoration: InputDecoration(
+            labelText: 'API Base URL',
+            hintText: switch (_protocol) {
+              'anthropic' => 'https://api.anthropic.com',
+              'gemini' => 'https://generativelanguage.googleapis.com/v1beta',
+              'ollama' => 'http://127.0.0.1:11434',
+              _ => 'https://api.openai.com/v1',
+            },
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _model,
+          autocorrect: false,
+          decoration: const InputDecoration(
+            labelText: '模型名称',
+            hintText: '例如 gpt-4o-mini',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _apiKey,
+          obscureText: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: InputDecoration(
+            labelText: _protocol == 'ollama' ? 'API Key（可选）' : 'API Key',
+            hintText: _hasSavedKey
+                ? '已安全保存；留空则保持不变'
+                : _protocol == 'ollama'
+                ? '本地服务留空；Ollama Cloud 填写 Key'
+                : '粘贴服务商提供的 Key',
+            border: const OutlineInputBorder(),
+            prefixIcon: const Icon(Icons.key_rounded),
+          ),
+        ),
+        const SizedBox(height: 18),
+        OutlinedButton.icon(
+          onPressed: _checking ? null : _checkConnection,
+          icon: const Icon(Icons.wifi_tethering_rounded),
+          label: Text(_checking ? '正在检查连接…' : '测试连接'),
+        ),
+        const SizedBox(height: 8),
+        FilledButton.icon(
+          onPressed: _saving ? null : _save,
+          icon: const Icon(Icons.save_outlined),
+          label: Text(_saving ? '正在保存…' : '保存配置'),
+        ),
+        const SizedBox(height: 12),
+        if (_storageWarning != null) ...[
+          Text(
+            _storageWarning!,
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: Theme.of(context).colorScheme.error),
+          ),
+          const SizedBox(height: 8),
+        ],
+        Text(
+          '连接检查会使用对应协议的模型列表接口。Ollama 默认不需要 API Key；其他协议的 Key 不写入普通设置。',
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+            height: 1.4,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+typedef ModelConnectionProbe = Future<int> Function(
+  Uri uri,
+  String apiKey, {
+  required String protocol,
+});
+
+Future<int> _defaultModelConnectionProbe(
+  Uri uri,
+  String apiKey, {
+  required String protocol,
+}) async {
+  final headers = <String, String>{'Accept': 'application/json'};
+  if (protocol == 'anthropic') {
+    headers['x-api-key'] = apiKey;
+    headers['anthropic-version'] = '2023-06-01';
+  } else if (protocol == 'gemini') {
+    headers['x-goog-api-key'] = apiKey;
+  } else if (protocol != 'ollama' || apiKey.isNotEmpty) {
+    headers['Authorization'] = 'Bearer $apiKey';
+  }
+  final response = await http
+      .get(uri, headers: headers)
+      .timeout(const Duration(seconds: 15));
+  return response.statusCode;
+}
+
+abstract interface class ApiKeyStore {
+  Future<String?> read({String profileId = 'default'});
+  Future<void> write(String value, {String profileId = 'default'});
+  Future<void> delete({String profileId = 'default'});
+}
+
+class SecureApiKeyStore implements ApiKeyStore {
+  const SecureApiKeyStore();
+
+  static const _storage = FlutterSecureStorage();
+
+  @override
+  Future<String?> read({String profileId = 'default'}) async {
+    final key = await _storage.read(key: 'model.apiKey.$profileId');
+    if (key != null || profileId != 'default') return key;
+    return _storage.read(key: 'model.apiKey');
+  }
+
+  @override
+  Future<void> write(String value, {String profileId = 'default'}) =>
+      _storage.write(key: 'model.apiKey.$profileId', value: value);
+
+  @override
+  Future<void> delete({String profileId = 'default'}) async {
+    await _storage.delete(key: 'model.apiKey.$profileId');
+    if (profileId == 'default') {
+      await _storage.delete(key: 'model.apiKey');
+    }
+  }
+}
+
+class PersonaSettingsScreen extends StatefulWidget {
+  const PersonaSettingsScreen({super.key});
+
+  @override
+  State<PersonaSettingsScreen> createState() => _PersonaSettingsScreenState();
+}
+
+class _PersonaSettingsScreenState extends State<PersonaSettingsScreen> {
+  final _name = TextEditingController();
+  final _personality = TextEditingController();
+  final _address = TextEditingController();
+  final _memory = TextEditingController();
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _name.text = prefs.getString('persona.name') ?? '龙骨';
+      _personality.text = prefs.getString('persona.personality') ?? '';
+      _address.text = prefs.getString('persona.address') ?? '';
+      _memory.text = prefs.getString('persona.memory') ?? '';
+    });
+  }
+
+  Future<void> _save() async {
+    setState(() => _saving = true);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('persona.name', _name.text.trim());
+    await prefs.setString('persona.personality', _personality.text.trim());
+    await prefs.setString('persona.address', _address.text.trim());
+    await prefs.setString('persona.memory', _memory.text.trim());
+    if (mounted) {
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('人格与记忆已保存在本机')));
+    }
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _personality.dispose();
+    _address.dispose();
+    _memory.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const Text('人格与记忆'),
+      backgroundColor: Colors.transparent,
+    ),
+    body: ListView(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+      children: [
+        const _FormIntro(
+          icon: Icons.face_6_outlined,
+          title: '定义你熟悉的龙骨',
+          detail: '以下资料仅保存在这台设备。你可以留空，也可以随时回来修改。',
+        ),
+        const SizedBox(height: 18),
+        TextField(
+          controller: _name,
+          decoration: const InputDecoration(
+            labelText: '名字',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _personality,
+          minLines: 2,
+          maxLines: 4,
+          decoration: const InputDecoration(
+            labelText: '性格与表达方式',
+            hintText: '例如：温柔、直接，喜欢用简短的句子',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _address,
+          decoration: const InputDecoration(
+            labelText: '对你的称呼',
+            hintText: '例如：小伙伴',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _memory,
+          minLines: 3,
+          maxLines: 8,
+          decoration: const InputDecoration(
+            labelText: '长期记忆',
+            hintText: '记录希望龙骨记住的偏好或背景',
+            alignLabelWithHint: true,
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 18),
+        FilledButton.icon(
+          onPressed: _saving ? null : _save,
+          icon: const Icon(Icons.save_outlined),
+          label: Text(_saving ? '正在保存…' : '保存人格与记忆'),
+        ),
+      ],
+    ),
+  );
+}
+
+class _FormIntro extends StatelessWidget {
+  const _FormIntro({
+    required this.icon,
+    required this.title,
+    required this.detail,
+  });
+
+  final IconData icon;
+  final String title;
+  final String detail;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(18),
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.surface,
+      borderRadius: BorderRadius.circular(24),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, color: Theme.of(context).colorScheme.primary),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 5),
+              Text(
+                detail,
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(height: 1.45),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class _DragonboneAvatar extends StatelessWidget {
@@ -845,7 +2110,7 @@ class _InfoCard extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
-      color: Colors.white,
+      color: Theme.of(context).colorScheme.surface,
       borderRadius: BorderRadius.circular(23),
     ),
     child: Row(
@@ -855,10 +2120,14 @@ class _InfoCard extends StatelessWidget {
           width: 38,
           height: 38,
           decoration: BoxDecoration(
-            color: const Color(0xFFEEF1FF),
+            color: Theme.of(context).colorScheme.primaryContainer,
             borderRadius: BorderRadius.circular(13),
           ),
-          child: Icon(icon, color: const Color(0xFF5577E8), size: 21),
+          child: Icon(
+            icon,
+            color: Theme.of(context).colorScheme.onPrimaryContainer,
+            size: 21,
+          ),
         ),
         const SizedBox(width: 12),
         Expanded(
@@ -875,16 +2144,19 @@ class _InfoCard extends StatelessWidget {
                   ),
                   Text(
                     tag,
-                    style: Theme.of(context).textTheme.labelSmall
-                        ?.copyWith(color: const Color(0xFF68746C)),
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ],
               ),
               const SizedBox(height: 5),
               Text(
                 detail,
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(height: 1.4, color: const Color(0xFF68746C)),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  height: 1.4,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             ],
           ),
