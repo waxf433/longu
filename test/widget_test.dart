@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:dragonbone/main.dart';
+import 'package:dragonbone/chat_history_store.dart';
 import 'package:dragonbone/model_profile_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -431,7 +432,11 @@ void main() {
     final client = _MemoryChatClient();
     await tester.pumpWidget(
       MaterialApp(
-        home: ChatScreen(keyStore: keyStore, client: client),
+        home: ChatScreen(
+          keyStore: keyStore,
+          client: client,
+          historyStore: _EmptyChatHistoryStore(),
+        ),
       ),
     );
 
@@ -456,7 +461,11 @@ void main() {
     final client = _FailingChatClient();
     await tester.pumpWidget(
       MaterialApp(
-        home: ChatScreen(keyStore: keyStore, client: client),
+        home: ChatScreen(
+          keyStore: keyStore,
+          client: client,
+          historyStore: _EmptyChatHistoryStore(),
+        ),
       ),
     );
 
@@ -495,6 +504,14 @@ class _MemoryApiKeyStore implements ApiKeyStore {
   @override
   Future<void> delete({String profileId = 'default'}) async =>
       values.remove(profileId);
+}
+
+class _EmptyChatHistoryStore extends ChatHistoryStore {
+  @override
+  Future<ChatHistorySnapshot> load() async => const ChatHistorySnapshot();
+
+  @override
+  Future<void> save(List<ChatHistoryMessage> messages) async {}
 }
 
 class _UnreadableApiKeyStore extends _MemoryApiKeyStore {

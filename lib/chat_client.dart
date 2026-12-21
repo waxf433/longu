@@ -1,0 +1,471 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+
+import 'model_request_payload.dart';
+
+@immutable
+class ChatImage {
+  const ChatImage({required this.mimeType, required this.base64Data});
+
+  final String mimeType;
+  final String base64Data;
+}
+
+class ChatRequestException implements Exception {
+  const ChatRequestException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class ChatRequestCancelled extends ChatRequestException {
+  const ChatRequestCancelled() : super('请求已取消');
+}
+
+/// Cancellation is idempotent and may be observed by multiple consumers.
+class ChatCancellation {
+  final Completer<void> _cancelled = Completer<void>();
+  final Set<void Function()> _listeners = {};
+
+  bool get isCancelled => _cancelled.isCompleted;
+  Future<void> get whenCancelled => _cancelled.future;
+
+  void cancel() {
+    if (isCancelled) return;
+    _cancelled.complete();
+    for (final listener in _listeners.toList()) {
+      listener();
+    }
+    _listeners.clear();
+  }
+}
+
+abstract interface class ChatClient {
+  Future<String> complete(Uri uri, String apiKey, Map<String, Object> body);
+}
+
+abstract interface class StreamingChatClient implements ChatClient {
+  /// Each event is new text, rather than an accumulated response.
+  Stream<String> stream(
+    Uri uri,
+    String apiKey,
+    Map<String, Object> body, {
+    required ChatCancellation cancellation,
+  });
+}
+
+class DefaultChatClient implements StreamingChatClient {
+  const DefaultChatClient({this.clientFactory});
+
+  final http.Client Function()? clientFactory;
+
+  static const _limit = 1024 * 1024;
+  static const _wait = Duration(seconds: 45);
+  static const _total = Duration(minutes: 5);
+
+  @override
+  Future<String> complete(
+    Uri uri,
+    String apiKey,
+    Map<String, Object> body,
+  ) async {
+    final text = StringBuffer();
+    await for (final delta in stream(
+      uri,
+      apiKey,
+      body,
+      cancellation: ChatCancellation(),
+    )) {
+      text.write(delta);
+    }
+    return text.toString().trim();
+  }
+
+  @override
+  Stream<String> stream(
+    Uri uri,
+    String apiKey,
+    Map<String, Object> body, {
+    required ChatCancellation cancellation,
+  }) {
+    late final StreamController<String> output;
+    http.Client? client;
+    StreamIterator<List<int>>? input;
+    ChatRequestException? interrupted;
+    void Function(ChatRequestException)? abortPending;
+    var consumerCancelled = false;
+    var clientClosed = false;
+
+    void closeClient() {
+      if (clientClosed || client == null) return;
+      clientClosed = true;
+      client!.close();
+    }
+
+    void interrupt(ChatRequestException error) {
+      interrupted ??= error;
+      abortPending?.call(error);
+      closeClient();
+    }
+
+    void cancel() => interrupt(const ChatRequestCancelled());
+
+    Future<T> race<T>(Future<T> operation) {
+      final result = Completer<T>();
+      final timer = Timer(_wait, () {
+        if (!result.isCompleted) result.completeError(TimeoutException(''));
+      });
+      void abort(ChatRequestException error) {
+        if (!result.isCompleted) result.completeError(error);
+      }
+
+      abortPending = abort;
+      final error = interrupted;
+      if (error != null) abort(error);
+      operation.then(
+        (value) {
+          if (!result.isCompleted) result.complete(value);
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!result.isCompleted) result.completeError(error, stack);
+        },
+      );
+      return result.future.whenComplete(() {
+        timer.cancel();
+        if (identical(abortPending, abort)) abortPending = null;
+      });
+    }
+
+    Future<void> pump() async {
+      Timer? deadline;
+      try {
+        if (cancellation.isCancelled || consumerCancelled) {
+          throw const ChatRequestCancelled();
+        }
+        cancellation._listeners.add(cancel);
+        deadline = Timer(_total, () {
+          interrupt(const ChatRequestException('模型响应超过总时限，请稍后重试'));
+        });
+        final protocol = body['protocol'] as String? ?? 'openai';
+        final request = _request(uri, apiKey, body, protocol);
+        client = (clientFactory ?? http.Client.new)();
+        final response = await race(client!.send(request));
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          throw const ChatRequestException('模型服务拒绝了 API Key，请检查密钥和权限');
+        }
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          throw ChatRequestException('模型服务返回 HTTP ${response.statusCode}');
+        }
+        input = StreamIterator(response.stream);
+        final parser = _ResponseParser(protocol);
+        var outputBytes = 0;
+        var hasText = false;
+        void publish(Iterable<String> deltas) {
+          for (final delta in deltas) {
+            if (interrupted != null) throw interrupted!;
+            outputBytes += utf8.encode(delta).length;
+            if (outputBytes > _limit) {
+              throw const ChatRequestException('模型返回的文字超过大小限制');
+            }
+            if (delta.trim().isNotEmpty) hasText = true;
+            if (delta.isNotEmpty && !consumerCancelled) output.add(delta);
+          }
+        }
+
+        while (!parser.finished && await race(input!.moveNext())) {
+          if (interrupted != null) throw interrupted!;
+          publish(parser.add(input!.current));
+        }
+        if (interrupted != null) throw interrupted!;
+        if (!parser.finished) publish(parser.end());
+        if (parser.terminalError != null) throw parser.terminalError!;
+        if (!parser.finished) {
+          throw const ChatRequestException('模型响应意外中断，已保留收到的内容');
+        }
+        if (!hasText) {
+          throw const ChatRequestException('模型服务没有返回文字内容');
+        }
+      } catch (error, stack) {
+        if (!consumerCancelled) {
+          final safeError = switch (error) {
+            ChatRequestException() => error,
+            TimeoutException() => const ChatRequestException('模型响应超时，请稍后重试'),
+            FormatException() => const ChatRequestException('模型服务返回了无法识别的响应'),
+            _ => const ChatRequestException('无法连接模型服务，请检查网络和服务配置'),
+          };
+          output.addError(safeError, stack);
+        }
+      } finally {
+        deadline?.cancel();
+        cancellation._listeners.remove(cancel);
+        closeClient();
+        // Do not await source cancellation: custom transports may wait for the
+        // reader, and StreamController.onCancel must never await this pump.
+        final source = input;
+        if (source != null) {
+          unawaited(source.cancel().catchError((Object _) {}));
+        }
+        unawaited(output.close());
+      }
+    }
+
+    output = StreamController<String>(
+      sync: true,
+      onListen: () => scheduleMicrotask(() => unawaited(pump())),
+      onCancel: () {
+        consumerCancelled = true;
+        cancel();
+      },
+    );
+    return output.stream;
+  }
+
+  http.Request _request(
+    Uri uri,
+    String apiKey,
+    Map<String, Object> body,
+    String protocol,
+  ) {
+    final model = body['model'] as String;
+    final system = body['system'] as String? ?? '';
+    final turns = (body['messages'] as List).map((turn) {
+      final message = turn as Map;
+      return ModelRequestMessage(
+        role: message['role'] as String,
+        text: message['content'] as String,
+        images: (message['images'] as List? ?? const <ChatImage>[])
+            .cast<ChatImage>()
+            .map(
+              (image) => ModelImage(
+                mimeType: image.mimeType,
+                base64Data: image.base64Data,
+              ),
+            )
+            .toList(),
+      );
+    }).toList();
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'Accept': protocol == 'ollama'
+          ? 'application/x-ndjson'
+          : 'text/event-stream',
+    };
+    late final Map<String, Object?> payload;
+    switch (protocol) {
+      case 'anthropic':
+        headers['x-api-key'] = apiKey;
+        headers['anthropic-version'] = '2023-06-01';
+        payload = buildAnthropicRequest(
+          model: model,
+          messages: turns,
+          system: system,
+        );
+      case 'gemini':
+        headers['x-goog-api-key'] = apiKey;
+        uri = uri.replace(
+          path: uri.path.replaceFirst(
+            RegExp(r':generateContent$'),
+            ':streamGenerateContent',
+          ),
+          queryParameters: {
+            ...uri.queryParametersAll,
+            'alt': ['sse'],
+          },
+        );
+        payload = buildGeminiRequest(messages: turns, system: system);
+      case 'ollama':
+        if (apiKey.isNotEmpty) headers['Authorization'] = 'Bearer $apiKey';
+        payload = buildOllamaRequest(
+          model: model,
+          messages: [
+            ModelRequestMessage(role: 'system', text: system),
+            ...turns,
+          ],
+          stream: true,
+        );
+      default:
+        headers['Authorization'] = 'Bearer $apiKey';
+        payload = buildOpenAiCompatibleRequest(
+          model: model,
+          messages: turns,
+          system: system,
+        );
+    }
+    if (protocol != 'gemini') payload['stream'] = true;
+    return http.Request('POST', uri)
+      ..headers.addAll(headers)
+      ..body = jsonEncode(payload);
+  }
+}
+
+/// Byte-oriented framing keeps split UTF-8 code points intact and bounds memory
+/// before decoding. SSE uses blank lines; Ollama uses individual JSON lines.
+class _ResponseParser {
+  _ResponseParser(this.protocol);
+
+  final String protocol;
+  final List<int> _line = [];
+  final List<String> _data = [];
+  String _event = '';
+  int _eventBytes = 0;
+  bool _skipLf = false;
+  bool _firstLine = true;
+  bool finished = false;
+  ChatRequestException? terminalError;
+
+  void _finish(Object? reason, {required Set<String> successful}) {
+    if (reason is! String || reason.isEmpty) return;
+    finished = true;
+    if (successful.contains(reason)) return;
+    terminalError =
+        reason == 'length' || reason == 'MAX_TOKENS' || reason == 'max_tokens'
+        ? const ChatRequestException('模型输出达到长度上限，已保留收到的内容')
+        : const ChatRequestException('模型服务提前结束了回复，已保留收到的内容');
+  }
+
+  Iterable<String> add(List<int> bytes) sync* {
+    for (final byte in bytes) {
+      if (finished) break;
+      if (_skipLf) {
+        _skipLf = false;
+        if (byte == 10) continue;
+      }
+      if (byte == 10 || byte == 13) {
+        yield* _acceptLine();
+        _skipLf = byte == 13;
+      } else {
+        _line.add(byte);
+        if (_line.length > DefaultChatClient._limit) {
+          throw const ChatRequestException('模型响应行超过大小限制');
+        }
+      }
+    }
+  }
+
+  List<String> end() {
+    final deltas = <String>[];
+    if (_line.isNotEmpty) deltas.addAll(_acceptLine());
+    // An SSE frame without its blank-line delimiter is incomplete.
+    return deltas;
+  }
+
+  List<String> _acceptLine() {
+    final size = _line.length;
+    var line = utf8.decode(_line);
+    _line.clear();
+    if (_firstLine) {
+      _firstLine = false;
+      if (line.startsWith('\uFEFF')) line = line.substring(1);
+    }
+    if (protocol == 'ollama') {
+      if (line.trim().isEmpty) return [];
+      return _decode(line);
+    }
+    if (line.isEmpty) {
+      final data = _data.join('\n');
+      final event = _event;
+      _data.clear();
+      _event = '';
+      _eventBytes = 0;
+      if (event == 'error') {
+        throw const ChatRequestException('模型服务返回错误，已保留收到的内容');
+      }
+      if (data.isEmpty) return [];
+      return _decode(data, event: event);
+    }
+    _eventBytes += size + 1;
+    if (_eventBytes > DefaultChatClient._limit) {
+      throw const ChatRequestException('模型响应事件超过大小限制');
+    }
+    if (line.startsWith(':')) return [];
+    final colon = line.indexOf(':');
+    final field = colon < 0 ? line : line.substring(0, colon);
+    var value = colon < 0 ? '' : line.substring(colon + 1);
+    if (value.startsWith(' ')) value = value.substring(1);
+    if (field == 'data') _data.add(value);
+    if (field == 'event') _event = value;
+    return [];
+  }
+
+  List<String> _decode(String data, {String event = ''}) {
+    if (data == '[DONE]' && protocol != 'ollama') {
+      if (protocol != 'anthropic' && protocol != 'gemini') {
+        finished = true;
+        return [];
+      }
+    }
+    final decoded = jsonDecode(data);
+    if (decoded is! Map) throw const FormatException();
+    if (decoded.containsKey('error') || decoded['type'] == 'error') {
+      throw const ChatRequestException('模型服务返回错误，已保留收到的内容');
+    }
+    switch (protocol) {
+      case 'anthropic':
+        if (decoded['type'] == 'message_stop' || event == 'message_stop') {
+          finished = true;
+          return [];
+        }
+        final delta = decoded['delta'];
+        if ((decoded['type'] == 'message_delta' || event == 'message_delta') &&
+            delta is Map) {
+          _finish(
+            delta['stop_reason'],
+            successful: const {'end_turn', 'stop_sequence'},
+          );
+          // Anthropic completes only after message_stop, even when its
+          // preceding message_delta announces the stop reason.
+          finished = false;
+          return [];
+        }
+        if ((decoded['type'] == 'content_block_delta' ||
+                event == 'content_block_delta') &&
+            delta is Map &&
+            delta['type'] == 'text_delta') {
+          final text = delta['text'];
+          return text is String ? [text] : [];
+        }
+        return [];
+      case 'gemini':
+        final feedback = decoded['promptFeedback'];
+        if (feedback is Map && feedback['blockReason'] != null) {
+          throw const ChatRequestException('模型服务拒绝了本次请求');
+        }
+        final candidates = decoded['candidates'];
+        if (candidates is! List || candidates.isEmpty) return [];
+        final candidate = candidates.first;
+        if (candidate is! Map) throw const FormatException();
+        _finish(candidate['finishReason'], successful: const {'STOP'});
+        final content = candidate['content'];
+        final parts = content is Map ? content['parts'] : null;
+        if (parts is! List) return [];
+        return parts
+            .whereType<Map>()
+            .where((part) => part['thought'] != true)
+            .map((part) => part['text'])
+            .whereType<String>()
+            .toList();
+      case 'ollama':
+        if (decoded['done'] == true) finished = true;
+        final message = decoded['message'];
+        final text = message is Map ? message['content'] : null;
+        return text is String ? [text] : [];
+      default:
+        final choices = decoded['choices'];
+        if (choices is! List || choices.isEmpty) return [];
+        final choice = choices.first;
+        if (choice is! Map) throw const FormatException();
+        _finish(
+          choice['finish_reason'],
+          successful: const {'stop', 'tool_calls', 'function_call'},
+        );
+        final delta = choice['delta'];
+        final text = delta is Map ? delta['content'] : null;
+        return text is String ? [text] : [];
+    }
+  }
+}

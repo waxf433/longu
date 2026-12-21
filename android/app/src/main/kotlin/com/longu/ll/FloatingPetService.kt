@@ -162,6 +162,8 @@ class FloatingPetService : Service() {
 
     private fun applyImage(view: ImageView, state: Map<String, Any?>) {
         val player = packPlayer ?: PetPackPlayer(view).also { packPlayer = it }
+        // Initialize pause before load: a service created while screen-off must not start decoding.
+        player.setPaused(destroyed || !screenOn)
         val pack = PetPackStore.active(this)
         val bytes = if (pack == null) state["imageBytes"] as? ByteArray else null
         val changed = !imageInitialized || pack?.token != imageToken ||
@@ -280,6 +282,8 @@ class FloatingPetService : Service() {
     private fun canMove() = !destroyed && screenOn && freeMovement && !touching && menuView == null
 
     private fun syncFrames() {
+        // Sprite playback is independent of movement, touch, menus and the free-movement setting.
+        packPlayer?.setPaused(destroyed || !screenOn)
         if (destroyed) return
         val active = canMove() && !motion.resting && petView != null
         if (!active) {

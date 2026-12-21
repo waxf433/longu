@@ -1,0 +1,439 @@
+import 'dart:async';
+
+import 'package:dragonbone/chat_history_store.dart';
+import 'package:dragonbone/main.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({
+      'model.endpoint': 'https://example.com/v1',
+      'model.name': 'test-model',
+      'persona.name': '小龙',
+    });
+  });
+
+  Future<void> open(
+    WidgetTester tester,
+    ChatClient client,
+    _History history, {
+    ApiKeyStore? keys,
+  }) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(
+          client: client,
+          historyStore: history,
+          keyStore: keys ?? _Keys(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> send(WidgetTester tester, [String text = '你好']) async {
+    await tester.enterText(find.byType(TextField), text);
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('stream deltas appear immediately without saving each token', (
+    tester,
+  ) async {
+    final client = _StreamClient();
+    final history = _History();
+    await open(tester, client, history);
+    await send(tester);
+    expect(history.saves, hasLength(1));
+    client.controllers.single.add('第一');
+    await tester.pumpAndSettle();
+    expect(find.text('第一'), findsOneWidget);
+    expect(tester.widget<TextField>(find.byType(TextField)).readOnly, isTrue);
+    client.controllers.single.add('段回复');
+    await tester.pumpAndSettle();
+    expect(find.text('第一段回复'), findsOneWidget);
+    expect(history.saves, hasLength(1));
+    client.controllers.single.close();
+    await tester.pumpAndSettle();
+    expect(history.messages.last.text, '第一段回复');
+    expect(history.saves, hasLength(2));
+    expect(find.byTooltip('发送'), findsOneWidget);
+  });
+
+  testWidgets('stop before text cancels and restores outgoing draft', (
+    tester,
+  ) async {
+    final client = _StreamClient();
+    final history = _History();
+    await open(tester, client, history);
+    await send(tester, '恢复草稿');
+    await tester.tap(find.byTooltip('停止生成'));
+    await tester.pumpAndSettle();
+    expect(client.tokens.single.isCancelled, isTrue);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '恢复草稿',
+    );
+    expect(find.byType(SelectableText), findsNothing);
+    expect(history.messages, isEmpty);
+    client.controllers.single.add('迟到回复');
+    await tester.pumpAndSettle();
+    expect(find.text('迟到回复'), findsNothing);
+    client.controllers.single.close();
+  });
+
+  testWidgets(
+    'partial stop keeps user and interrupted response; new send works',
+    (tester) async {
+      final client = _StreamClient();
+      final history = _History();
+      await open(tester, client, history);
+      await send(tester);
+      client.controllers[0].add('未完');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('停止生成'));
+      await tester.pumpAndSettle();
+      expect(find.text('未完'), findsOneWidget);
+      expect(find.text('回复中断'), findsOneWidget);
+      expect(history.messages.last.interrupted, isTrue);
+      expect(history.messages.first.text, '你好');
+      await send(tester, '继续');
+      client.controllers[0].add('旧回复');
+      client.controllers[1].add('新回复');
+      await tester.pumpAndSettle();
+      expect(find.text('旧回复'), findsNothing);
+      expect(find.text('新回复'), findsOneWidget);
+      client.controllers[0].close();
+      client.controllers[1].close();
+      await tester.pumpAndSettle();
+      expect(history.messages.last.text, '新回复');
+    },
+  );
+
+  testWidgets(
+    'partial network failure retains text and interruption metadata',
+    (tester) async {
+      final client = _StreamClient();
+      final history = _History();
+      await open(tester, client, history);
+      await send(tester);
+      client.controllers.single.add('已经收到');
+      await tester.pumpAndSettle();
+      client.controllers.single.addError(
+        const ChatRequestException('网络中断（测试）'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('已经收到'), findsOneWidget);
+      expect(find.text('回复中断'), findsOneWidget);
+      expect(find.text('网络中断（测试）'), findsOneWidget);
+      expect(history.messages, hasLength(2));
+      expect(history.messages.last.interrupted, isTrue);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets('legacy response after cancel cannot overwrite a newer turn', (
+    tester,
+  ) async {
+    final client = _LegacyClient();
+    final history = _History();
+    await open(tester, client, history);
+    await send(tester, '旧问题');
+    await tester.tap(find.byTooltip('停止生成'));
+    await tester.pumpAndSettle();
+    await send(tester, '新问题');
+    client.replies[0].complete('旧答案');
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('停止生成'), findsOneWidget);
+    client.replies[1].complete('新答案');
+    await tester.pumpAndSettle();
+    expect(find.text('旧答案'), findsNothing);
+    expect(find.text('新答案'), findsOneWidget);
+    expect(history.messages.map((m) => m.text), ['新问题', '新答案']);
+  });
+
+  testWidgets(
+    'restored image metadata is visible and never becomes visual input',
+    (tester) async {
+      final history = _History(
+        messages: const [
+          ChatHistoryMessage(text: '', isUser: true, imageCount: 2),
+          ChatHistoryMessage(text: '先前回复', isUser: false, interrupted: true),
+        ],
+      );
+      final client = _StreamClient();
+      await open(tester, client, history);
+      expect(find.text('图片未保存（2 张）'), findsOneWidget);
+      expect(find.text('回复中断'), findsOneWidget);
+      expect(find.textContaining('恢复的图片不会重新发送'), findsOneWidget);
+      await send(tester);
+      final turns = client.bodies.single['messages'] as List;
+      expect(turns.first['content'], '[之前附带2张图片，附件未保存]');
+      expect(turns.first['images'], isEmpty);
+      final metadata = history.messages.first.toJson();
+      expect(
+        metadata.keys,
+        unorderedEquals(['text', 'isUser', 'interrupted', 'imageCount']),
+      );
+      expect(metadata['imageCount'], 2);
+      await tester.tap(find.byTooltip('停止生成'));
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets('history loading gates send and damaged history is explained', (
+    tester,
+  ) async {
+    final history = _History()..loading = Completer<ChatHistorySnapshot>();
+    final client = _StreamClient();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(
+          client: client,
+          keyStore: _Keys(),
+          historyStore: history,
+        ),
+      ),
+    );
+    await tester.enterText(find.byType(TextField), '等待加载');
+    expect(
+      tester
+          .widget<IconButton>(
+            find.widgetWithIcon(IconButton, Icons.send_rounded),
+          )
+          .onPressed,
+      isNull,
+    );
+    history.loading!.complete(const ChatHistorySnapshot(recovered: true));
+    await tester.pumpAndSettle();
+    expect(find.text('本机会话记录损坏，已恢复为空会话'), findsOneWidget);
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+    expect(client.controllers, hasLength(1));
+    await tester.tap(find.byTooltip('停止生成'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('clear confirms and preserves persona model and draft', (
+    tester,
+  ) async {
+    final history = _History(
+      messages: const [ChatHistoryMessage(text: '历史消息', isUser: true)],
+    );
+    await open(tester, _StreamClient(), history);
+    await tester.enterText(find.byType(TextField), '未发草稿');
+    await tester.tap(find.byTooltip('清空当前会话'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('人格、模型设置和输入草稿会保留'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.text('历史消息'), findsOneWidget);
+    await tester.tap(find.byTooltip('清空当前会话'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('清空会话'));
+    await tester.pumpAndSettle();
+    expect(find.text('历史消息'), findsNothing);
+    expect(history.messages, isEmpty);
+    expect(history.clears, 1);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '未发草稿',
+    );
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('persona.name'), '小龙');
+    expect(prefs.getString('model.name'), 'test-model');
+  });
+
+  testWidgets('clear waits behind saves and rejects late network callbacks', (
+    tester,
+  ) async {
+    final history = _History()..saving = Completer<void>();
+    final client = _StreamClient();
+    await open(tester, client, history);
+    await send(tester);
+    client.controllers.single.add('部分');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('清空当前会话'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('清空会话'));
+    await tester.pumpAndSettle();
+    expect(client.tokens.single.isCancelled, isTrue);
+    client.controllers.single.add('迟到');
+    history.saving!.complete();
+    await tester.pumpAndSettle();
+    expect(history.messages, isEmpty);
+    expect(history.clears, 1);
+    expect(find.text('部分'), findsNothing);
+    expect(find.text('部分迟到'), findsNothing);
+  });
+
+  testWidgets('clear during configuration prevents request from starting', (
+    tester,
+  ) async {
+    final history = _History();
+    final keys = _Keys()..readGate = Completer<String?>();
+    final client = _StreamClient();
+    await open(tester, client, history, keys: keys);
+    await send(tester);
+    await tester.tap(find.byTooltip('清空当前会话'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('清空会话'));
+    await tester.pumpAndSettle();
+    keys.readGate!.complete('key');
+    await tester.pumpAndSettle();
+    expect(client.controllers, isEmpty);
+    expect(history.messages, isEmpty);
+    expect(find.byTooltip('发送'), findsOneWidget);
+  });
+
+  testWidgets(
+    'dispose cancels and saves partial without setState after dispose',
+    (tester) async {
+      final history = _History();
+      final client = _StreamClient();
+      await open(tester, client, history);
+      await send(tester);
+      client.controllers.single.add('离开时的部分');
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      await tester.pumpAndSettle();
+      expect(client.tokens.single.isCancelled, isTrue);
+      expect(history.messages.last.text, '离开时的部分');
+      expect(history.messages.last.interrupted, isTrue);
+      client.controllers.single.add('离开后迟到');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('persistence failure remains visible without exposing errors', (
+    tester,
+  ) async {
+    final history = _History()..failSave = true;
+    final client = _StreamClient();
+    await open(tester, client, history);
+    await send(tester);
+    expect(find.text('本机会话保存失败，请检查设备存储空间'), findsOneWidget);
+    expect(find.textContaining('secret'), findsNothing);
+    await tester.tap(find.byTooltip('停止生成'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('immediately reopening observes the dispose partial save', (
+    tester,
+  ) async {
+    final history = _History();
+    final client = _StreamClient();
+    await open(tester, client, history);
+    await send(tester);
+    client.controllers.single.add('最新部分');
+    await tester.pumpAndSettle();
+    history.saving = Completer<void>();
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen(
+          client: _StreamClient(),
+          keyStore: _Keys(),
+          historyStore: history,
+        ),
+      ),
+    );
+    history.saving!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('最新部分'), findsOneWidget);
+    expect(find.text('回复中断'), findsOneWidget);
+  });
+}
+
+class _History extends ChatHistoryStore {
+  _History({List<ChatHistoryMessage> messages = const []})
+    : messages = List.of(messages);
+  List<ChatHistoryMessage> messages;
+  final saves = <List<ChatHistoryMessage>>[];
+  Completer<ChatHistorySnapshot>? loading;
+  Completer<void>? saving;
+  bool failSave = false;
+  int clears = 0;
+  Future<void> _tail = Future.value();
+
+  Future<T> _queued<T>(Future<T> Function() action) {
+    final result = _tail.then((_) => action());
+    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return result;
+  }
+
+  @override
+  Future<ChatHistorySnapshot> load() => _queued(
+    () async => loading != null
+        ? loading!.future
+        : ChatHistorySnapshot(messages: List.of(messages)),
+  );
+
+  @override
+  Future<void> save(List<ChatHistoryMessage> value) {
+    final copy = List<ChatHistoryMessage>.of(value);
+    saves.add(copy);
+    return _queued(() async {
+      if (saving != null) await saving!.future;
+      if (failSave) throw StateError('secret');
+      messages = copy;
+    });
+  }
+
+  @override
+  Future<void> clear() => _queued(() async {
+    clears++;
+    messages = [];
+  });
+}
+
+class _Keys implements ApiKeyStore {
+  Completer<String?>? readGate;
+  @override
+  Future<String?> read({String profileId = 'default'}) async =>
+      readGate != null ? readGate!.future : 'test-key';
+  @override
+  Future<void> write(String value, {String profileId = 'default'}) async {}
+  @override
+  Future<void> delete({String profileId = 'default'}) async {}
+}
+
+class _StreamClient implements StreamingChatClient {
+  final controllers = <StreamController<String>>[];
+  final tokens = <ChatCancellation>[];
+  final bodies = <Map<String, Object>>[];
+
+  @override
+  Stream<String> stream(
+    Uri uri,
+    String apiKey,
+    Map<String, Object> body, {
+    required ChatCancellation cancellation,
+  }) {
+    final controller = StreamController<String>();
+    controllers.add(controller);
+    tokens.add(cancellation);
+    bodies.add(body);
+    return controller.stream;
+  }
+
+  @override
+  Future<String> complete(Uri uri, String apiKey, Map<String, Object> body) =>
+      throw UnimplementedError();
+}
+
+class _LegacyClient implements ChatClient {
+  final replies = <Completer<String>>[];
+  @override
+  Future<String> complete(Uri uri, String apiKey, Map<String, Object> body) {
+    final reply = Completer<String>();
+    replies.add(reply);
+    return reply.future;
+  }
+}

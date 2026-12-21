@@ -15,36 +15,30 @@ internal class PetPackPlayer(private val view: ImageView) {
     private val executor = Executors.newSingleThreadExecutor()
     private val cache = LinkedHashMap<String, Bitmap>(16, 0.75f, true)
     private var cacheBytes = 0
-    private var generation = 0
+    private val playback = PetAnimationClock()
     private var pack: PetPackStore.Pack? = null
-    private var currentAction = ""
-    private var frames: List<PetPackStore.Frame> = emptyList()
-    private var index = 0
-    private var deadline = 0L
-    private var pendingKey: String? = null
+    private val frames get() = pack?.animations?.get(playback.action).orEmpty()
     private var shownKey: String? = null
     private var closed = false
     private val clock = object : Runnable {
         override fun run() {
-            if (closed || frames.isEmpty()) return
             val now = SystemClock.uptimeMillis()
-            if (now >= deadline) {
-                index = (index + 1) % frames.size
-                // Do not catch up by decoding skipped frames after a stalled main thread.
-                deadline = now + frames[index].durationMs
-                displayFrame()
-            }
-            handler.postDelayed(this, (deadline - now).coerceAtLeast(1L))
+            if (playback.tick(now)) displayFrame()
+            playback.delay(now)?.let { handler.postDelayed(this, it) }
         }
     }
 
     fun load(value: PetPackStore.Pack?) {
-        generation++
+        if (closed) return
         handler.removeCallbacks(clock)
         pack = value
-        frames = emptyList()
-        currentAction = ""
-        pendingKey = null
+        playback.load(value?.animations?.mapValues { (_, frames) -> frames.map { it.durationMs } }.orEmpty(),
+            SystemClock.uptimeMillis())
+        clearImage()
+        startClock()
+    }
+
+    private fun clearImage() {
         shownKey = null
         view.setImageDrawable(null)
         synchronized(cache) {
@@ -53,26 +47,28 @@ internal class PetPackPlayer(private val view: ImageView) {
             cache.clear()
             cacheBytes = 0
         }
-        select("idle")
     }
 
     fun select(action: String) {
-        val value = pack ?: return
-        val selected = if (value.animations.containsKey(action)) action else "idle"
-        if (selected == currentAction) return
-        currentAction = selected
-        frames = value.animations.getValue(selected)
-        index = 0
-        deadline = SystemClock.uptimeMillis() + frames[0].durationMs
+        if (playback.select(action, SystemClock.uptimeMillis())) startClock()
+    }
+
+    fun setPaused(paused: Boolean) {
+        if (playback.setPaused(paused, SystemClock.uptimeMillis())) startClock()
+    }
+
+    private fun startClock() {
         handler.removeCallbacks(clock)
+        if (!playback.active) return
         displayFrame()
-        handler.postDelayed(clock, frames[0].durationMs.toLong())
+        playback.delay(SystemClock.uptimeMillis())?.let { handler.postDelayed(clock, it) }
     }
 
     private fun displayFrame() {
-        val frame = frames.getOrNull(index) ?: return
+        if (!playback.active) return
+        val frame = frames.getOrNull(playback.index) ?: return
         val key = frame.file.absolutePath
-        if (key == shownKey || key == pendingKey) return
+        if (key == shownKey) return
         val cached = synchronized(cache) { cache[key] }
         if (cached != null && !cached.isRecycled) {
             view.setImageBitmap(cached)
@@ -80,9 +76,7 @@ internal class PetPackPlayer(private val view: ImageView) {
             return
         }
         // At most one decode is outstanding; fast action changes cannot grow an unbounded queue.
-        if (pendingKey != null) return
-        pendingKey = key
-        val requestedGeneration = generation
+        val requestedGeneration = playback.beginDecode() ?: return
         try {
             executor.execute {
                 val bitmap = try {
@@ -94,11 +88,12 @@ internal class PetPackPlayer(private val view: ImageView) {
                     }
                 } catch (_: OutOfMemoryError) { null } catch (_: RuntimeException) { null }
                 handler.post {
-                    if (closed || generation != requestedGeneration) {
+                    if (!playback.finishDecode(requestedGeneration)) {
                         bitmap?.recycle()
+                        // The old task has released the only decode slot. Respect paused/closed state.
+                        displayFrame()
                         return@post
                     }
-                    pendingKey = null
                     if (bitmap != null) {
                         synchronized(cache) {
                             cache.put(key, bitmap)?.let { cacheBytes -= it.allocationByteCount }
@@ -112,20 +107,24 @@ internal class PetPackPlayer(private val view: ImageView) {
                             }
                         }
                     }
-                    val wanted = frames.getOrNull(index)?.file?.absolutePath
+                    val wanted = frames.getOrNull(playback.index)?.file?.absolutePath
                     if (bitmap != null && wanted == key) {
                         view.setImageBitmap(bitmap)
                         shownKey = key
                     } else if (wanted != key) displayFrame()
                 }
             }
-        } catch (_: RejectedExecutionException) { pendingKey = null }
+        } catch (_: RejectedExecutionException) { playback.finishDecode(requestedGeneration) }
     }
 
     fun close() {
+        if (closed) return
         closed = true
+        playback.close()
+        handler.removeCallbacks(clock)
         executor.shutdownNow()
-        load(null)
+        pack = null
+        clearImage()
         // Keep decode-result callbacks: each recycles its undelivered bitmap when closed.
     }
 }

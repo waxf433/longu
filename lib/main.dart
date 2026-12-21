@@ -8,9 +8,13 @@ import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'chat_client.dart';
+import 'chat_history_store.dart';
+
+export 'chat_client.dart';
+
 import 'model_catalog.dart';
 import 'model_profile_store.dart';
-import 'model_request_payload.dart';
 import 'pet_settings.dart';
 
 const _appVersion = String.fromEnvironment(
@@ -118,12 +122,14 @@ class OnboardingScreen extends StatefulWidget {
 class ChatScreen extends StatefulWidget {
   const ChatScreen({
     super.key,
-    this.client = const _DefaultChatClient(),
+    this.client = const DefaultChatClient(),
     this.keyStore = const SecureApiKeyStore(),
+    this.historyStore = const ChatHistoryStore(),
   });
 
   final ChatClient client;
   final ApiKeyStore keyStore;
+  final ChatHistoryStore historyStore;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -131,130 +137,341 @@ class ChatScreen extends StatefulWidget {
 
 class _ChatScreenState extends State<ChatScreen> {
   final _input = TextEditingController();
+  final _scroll = ScrollController();
   final _messages = <_ChatMessage>[];
   final _picker = ImagePicker();
   final _pendingImages = <ChatImage>[];
   bool _sending = false;
+  bool _historyReady = false;
+  bool _followLatest = true;
+  bool _disposed = false;
+  int _requestEpoch = 0;
+  int _historyEpoch = 0;
+  ChatCancellation? _cancellation;
+  _ChatMessage? _outgoing;
+  _ChatMessage? _partial;
+  String? _historyStatus;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadHistory();
+  }
+
+  Future<void> _loadHistory() async {
+    final epoch = _historyEpoch;
+    try {
+      final snapshot = await widget.historyStore.load();
+      if (!mounted || epoch != _historyEpoch) return;
+      setState(() {
+        _messages.addAll(
+          snapshot.messages.map(
+            (message) => _ChatMessage(
+              message.text,
+              message.isUser,
+              imageCount: message.imageCount,
+              interrupted: message.interrupted,
+            ),
+          ),
+        );
+        _historyReady = true;
+        if (snapshot.recovered) {
+          _historyStatus = '本机会话记录损坏，已恢复为空会话';
+        }
+      });
+      _scrollToLatest();
+    } catch (_) {
+      if (!mounted || epoch != _historyEpoch) return;
+      setState(() {
+        _historyReady = true;
+        _historyStatus = '无法读取本机会话记录；仍可聊天，但记录可能无法保存';
+      });
+    }
+  }
+
+  List<ChatHistoryMessage> _historySnapshot() => [
+    for (final message in _messages)
+      ChatHistoryMessage(
+        text: message.text,
+        isUser: message.isUser,
+        interrupted: message.interrupted,
+        imageCount: message.imageCount,
+      ),
+  ];
+
+  Future<void> _saveHistory() async {
+    if (!_historyReady) return;
+    final epoch = _historyEpoch;
+    final snapshot = _historySnapshot();
+    // Enqueue immediately in the store's cross-instance queue. Deferring this
+    // call can let a reopened screen load before dispose's final partial save.
+    try {
+      await widget.historyStore.save(snapshot);
+    } catch (_) {
+      if (mounted && !_disposed && epoch == _historyEpoch) {
+        setState(() => _historyStatus = '本机会话保存失败，请检查设备存储空间');
+      }
+    }
+  }
+
+  bool _isCurrent(int epoch) => mounted && !_disposed && epoch == _requestEpoch;
 
   @override
   void dispose() {
+    _disposed = true;
+    _requestEpoch++;
+    _cancellation?.cancel();
+    final hadActiveTurn = _outgoing != null || _partial != null;
+    _settleInterruptedTurn(restoreDraft: false);
+    if (hadActiveTurn) _saveHistory();
     _input.dispose();
+    _scroll.dispose();
     super.dispose();
+  }
+
+  void _scrollToLatest({bool force = false}) {
+    if (!force && !_followLatest) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients || (!force && !_followLatest)) return;
+      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    });
   }
 
   Future<void> _send() async {
     final text = _input.text.trim();
-    if ((text.isEmpty && _pendingImages.isEmpty) || _sending) return;
-    final prefs = await SharedPreferences.getInstance();
-    final profileStore = await ModelProfileStore.open();
-    final profile = await profileStore.loadActiveProfile();
-    final activeId = profile?.id ?? 'default';
-    final endpoint =
-        profile?.endpoint ?? prefs.getString('model.endpoint') ?? '';
-    final model = profile?.model ?? prefs.getString('model.name') ?? '';
-    final protocol =
-        profile?.protocol ?? prefs.getString('model.protocol') ?? 'openai';
-    var key = '';
+    if (!_historyReady ||
+        _sending ||
+        (text.isEmpty && _pendingImages.isEmpty)) {
+      return;
+    }
+    // Lock the composer before any configuration reads can yield.
+    final epoch = ++_requestEpoch;
+    final cancellation = ChatCancellation();
+    _cancellation = cancellation;
+    setState(() => _sending = true);
     try {
-      key = await widget.keyStore.read(profileId: activeId) ?? '';
-    } catch (_) {
-      if (protocol != 'ollama') {
-        _notice('无法读取当前渠道的 API Key，请回到模型设置检查');
+      final prefs = await SharedPreferences.getInstance();
+      if (!_isCurrent(epoch)) return;
+      final profileStore = await ModelProfileStore.open();
+      final profile = await profileStore.loadActiveProfile();
+      if (!_isCurrent(epoch)) return;
+      final activeId = profile?.id ?? 'default';
+      final endpoint =
+          profile?.endpoint ?? prefs.getString('model.endpoint') ?? '';
+      final model = profile?.model ?? prefs.getString('model.name') ?? '';
+      final protocol =
+          profile?.protocol ?? prefs.getString('model.protocol') ?? 'openai';
+      var key = '';
+      try {
+        key = await widget.keyStore.read(profileId: activeId) ?? '';
+      } catch (_) {
+        if (!_isCurrent(epoch)) return;
+        if (protocol != 'ollama') {
+          _notice('无法读取当前渠道的 API Key，请回到模型设置检查');
+          return;
+        }
+      }
+      if (!_isCurrent(epoch)) return;
+      if (endpoint.isEmpty ||
+          model.isEmpty ||
+          (protocol != 'ollama' && key.isEmpty)) {
+        _notice('请先到设置 → 在线模型填写服务地址、模型名和 API Key');
         return;
       }
-    }
-    if (endpoint.isEmpty ||
-        model.isEmpty ||
-        (protocol != 'ollama' && key.isEmpty)) {
-      _notice('请先到设置 → 在线模型填写服务地址、模型名和 API Key');
-      return;
-    }
-    final uri = Uri.tryParse(endpoint);
-    if (uri == null ||
-        !uri.hasAuthority ||
-        !{'http', 'https'}.contains(uri.scheme)) {
-      _notice('在线模型服务地址无效，请回到设置检查');
-      return;
-    }
-    final root = uri.path.replaceFirst(RegExp(r'/$'), '');
-    final requestUri = switch (protocol) {
-      'anthropic' => uri.replace(path: '$root/v1/messages'),
-      'gemini' => uri.replace(path: '$root/models/$model:generateContent'),
-      'ollama' => uri.replace(path: '$root/api/chat'),
-      _ => uri.replace(path: '$root/chat/completions'),
-    };
-    final name = prefs.getString('persona.name') ?? '龙骨';
-    final personality = prefs.getString('persona.personality') ?? '';
-    final address = prefs.getString('persona.address') ?? '';
-    final memory = prefs.getString('persona.memory') ?? '';
-    final systemPrompt = [
-      '你是$name。',
-      if (address.isNotEmpty) '你称呼用户为：$address。',
-      if (personality.isNotEmpty) '你的性格与表达方式：$personality',
-      if (memory.isNotEmpty) '需要记住的用户背景：$memory',
-    ].join('\n');
-    final conversation = [
-      for (final message in _messages)
-        {
-          'role': message.isUser ? 'user' : 'assistant',
-          'content': message.text,
-          'images': message.images,
-        },
-      {
-        'role': 'user',
-        'content': text,
-        'images': List<ChatImage>.of(_pendingImages),
-      },
-    ];
-    final outgoingMessage = _ChatMessage(
-      text,
-      true,
-      List<ChatImage>.of(_pendingImages),
-    );
-    setState(() {
-      _sending = true;
-      _messages.add(outgoingMessage);
-      _input.clear();
-      _pendingImages.clear();
-    });
-    try {
-      final answer = await widget.client.complete(requestUri, key, {
+      final uri = Uri.tryParse(endpoint);
+      if (uri == null ||
+          !uri.hasAuthority ||
+          !{'http', 'https'}.contains(uri.scheme)) {
+        _notice('在线模型服务地址无效，请回到设置检查');
+        return;
+      }
+      final root = uri.path.replaceFirst(RegExp(r'/$'), '');
+      final requestUri = switch (protocol) {
+        'anthropic' => uri.replace(path: '$root/v1/messages'),
+        'gemini' => uri.replace(path: '$root/models/$model:generateContent'),
+        'ollama' => uri.replace(path: '$root/api/chat'),
+        _ => uri.replace(path: '$root/chat/completions'),
+      };
+      final name = prefs.getString('persona.name') ?? '龙骨';
+      final personality = prefs.getString('persona.personality') ?? '';
+      final address = prefs.getString('persona.address') ?? '';
+      final memory = prefs.getString('persona.memory') ?? '';
+      final systemPrompt = [
+        '你是$name。',
+        if (address.isNotEmpty) '你称呼用户为：$address。',
+        if (personality.isNotEmpty) '你的性格与表达方式：$personality',
+        if (memory.isNotEmpty) '需要记住的用户背景：$memory',
+      ].join('\n');
+      final outgoing = _ChatMessage(
+        text,
+        true,
+        images: List<ChatImage>.of(_pendingImages),
+        imageCount: _pendingImages.length,
+      );
+      final conversation = [
+        for (final message in [..._messages, outgoing])
+          <String, Object>{
+            'role': message.isUser ? 'user' : 'assistant',
+            'content':
+                message.text.isEmpty &&
+                    message.imageCount > 0 &&
+                    message.images.isEmpty
+                ? '[之前附带${message.imageCount}张图片，附件未保存]'
+                : message.text,
+            'images': message.images,
+          },
+      ];
+      setState(() {
+        _outgoing = outgoing;
+        _partial = null;
+        _messages.add(outgoing);
+        _input.clear();
+        _pendingImages.clear();
+        _followLatest = true;
+      });
+      _saveHistory();
+      _scrollToLatest(force: true);
+      final body = <String, Object>{
         'model': model,
         'messages': conversation,
         'system': systemPrompt,
         'protocol': protocol,
-      });
-      if (!mounted) return;
-      setState(() => _messages.add(_ChatMessage(answer, false)));
-    } on ChatRequestException catch (error) {
-      if (!mounted) return;
-      _restoreFailedTurn(outgoingMessage);
-      _notice(error.message);
-    } catch (_) {
-      if (!mounted) return;
-      _restoreFailedTurn(outgoingMessage);
-      _notice('请求未完成，请检查网络和模型服务设置');
+      };
+      final client = widget.client;
+      if (client is StreamingChatClient) {
+        await for (final delta in client.stream(
+          requestUri,
+          key,
+          body,
+          cancellation: cancellation,
+        )) {
+          if (!_isCurrent(epoch)) return;
+          if (delta.isEmpty) continue;
+          setState(() {
+            final previous = _partial;
+            final next = _ChatMessage('${previous?.text ?? ''}$delta', false);
+            if (previous != null) _messages.remove(previous);
+            _partial = next;
+            _messages.add(next);
+          });
+          _scrollToLatest();
+        }
+      } else {
+        final answer = await client.complete(requestUri, key, body);
+        if (!_isCurrent(epoch)) return;
+        if (answer.trim().isNotEmpty) {
+          setState(() {
+            _partial = _ChatMessage(answer, false);
+            _messages.add(_partial!);
+          });
+        }
+      }
+      if (!_isCurrent(epoch)) return;
+      if (_partial == null) {
+        throw const ChatRequestException('模型服务没有返回文字内容');
+      }
+      _outgoing = null;
+      _partial = null;
+      _saveHistory();
+      _scrollToLatest();
+    } catch (error) {
+      if (!_isCurrent(epoch)) return;
+      setState(() => _settleInterruptedTurn(restoreDraft: true));
+      _saveHistory();
+      if (error is! ChatRequestCancelled) {
+        _notice(
+          error is ChatRequestException ? error.message : '请求未完成，请检查网络和模型服务设置',
+        );
+      }
     } finally {
-      if (mounted) setState(() => _sending = false);
+      if (_isCurrent(epoch)) {
+        setState(() => _sending = false);
+        _cancellation = null;
+      }
     }
   }
 
   void _restoreFailedTurn(_ChatMessage message) {
+    _messages.remove(message);
+    if (_input.text.isEmpty) {
+      _input.text = message.text;
+    } else if (message.text.isNotEmpty) {
+      _input.text = '${message.text}\n${_input.text}';
+    }
+    _pendingImages.insertAll(0, message.images);
+  }
+
+  void _settleInterruptedTurn({required bool restoreDraft}) {
+    final partial = _partial;
+    final outgoing = _outgoing;
+    if (partial != null) {
+      final index = _messages.indexOf(partial);
+      if (index >= 0) _messages[index] = partial.asInterrupted();
+    } else if (outgoing != null) {
+      _messages.remove(outgoing);
+      if (restoreDraft) _restoreFailedTurn(outgoing);
+    }
+    _outgoing = null;
+    _partial = null;
+  }
+
+  void _stop() {
+    if (!_sending) return;
+    ++_requestEpoch;
+    _cancellation?.cancel();
+    _cancellation = null;
     setState(() {
-      if (_messages.isNotEmpty && identical(_messages.last, message)) {
-        _messages.removeLast();
-      }
-      if (_input.text.isEmpty) {
-        _input.text = message.text;
-      } else if (message.text.isNotEmpty) {
-        _input.text = '${message.text}\n${_input.text}';
-      }
-      _pendingImages.insertAll(0, message.images);
+      _settleInterruptedTurn(restoreDraft: true);
+      _sending = false;
     });
+    _saveHistory();
+  }
+
+  Future<void> _confirmClear() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('清空当前会话？'),
+        content: const Text('将停止生成并删除本机保存的当前会话。人格、模型设置和输入草稿会保留，其他数据不受影响。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('清空会话'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    ++_requestEpoch;
+    final epoch = ++_historyEpoch;
+    _cancellation?.cancel();
+    _cancellation = null;
+    setState(() {
+      // Preserve an unsent outgoing draft when clearing before any reply.
+      if (_partial == null && _outgoing != null) _restoreFailedTurn(_outgoing!);
+      _outgoing = null;
+      _partial = null;
+      _messages.clear();
+      _sending = false;
+      _historyReady = true;
+      _historyStatus = null;
+    });
+    try {
+      await widget.historyStore.clear();
+    } catch (_) {
+      if (mounted && !_disposed && epoch == _historyEpoch) {
+        setState(() => _historyStatus = '本机会话清除失败，请稍后重试');
+      }
+    }
   }
 
   Future<void> _pickImages() async {
     if (_sending) return;
+    final epoch = _requestEpoch;
     try {
       final files = await _picker.pickMultiImage(
         imageQuality: 82,
@@ -263,19 +480,18 @@ class _ChatScreenState extends State<ChatScreen> {
       );
       for (final file in files) {
         final bytes = await file.readAsBytes();
+        if (!_isCurrent(epoch) || _sending) return;
         if (bytes.isEmpty) continue;
         final mimeType = file.mimeType ?? _mimeFromName(file.name);
         if (!mimeType.startsWith('image/')) continue;
-        if (mounted) {
-          setState(
-            () => _pendingImages.add(
-              ChatImage(mimeType: mimeType, base64Data: base64Encode(bytes)),
-            ),
-          );
-        }
+        setState(
+          () => _pendingImages.add(
+            ChatImage(mimeType: mimeType, base64Data: base64Encode(bytes)),
+          ),
+        );
       }
     } catch (_) {
-      _notice('无法打开图片选择器，请稍后重试');
+      if (mounted) _notice('无法打开图片选择器，请稍后重试');
     }
   }
 
@@ -288,85 +504,126 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _notice(String text) {
+    if (!mounted || _disposed) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Widget _messageBubble(_ChatMessage message) {
+    final scheme = Theme.of(context).colorScheme;
+    return Align(
+      alignment: message.isUser ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 340),
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+        decoration: BoxDecoration(
+          color: message.isUser ? scheme.primaryContainer : scheme.surface,
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (message.images.isNotEmpty)
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final image in message.images)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.memory(
+                        base64Decode(image.base64Data),
+                        width: 88,
+                        height: 88,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                ],
+              ),
+            if (message.imageCount > 0 && message.images.isEmpty)
+              Text(
+                '图片未保存（${message.imageCount} 张）',
+                style: TextStyle(color: scheme.onSurfaceVariant),
+              ),
+            if (message.text.isNotEmpty) ...[
+              if (message.imageCount > 0) const SizedBox(height: 7),
+              SelectableText(message.text),
+            ],
+            if (message.interrupted) ...[
+              const SizedBox(height: 6),
+              Text(
+                '回复中断',
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('和龙骨聊聊')),
+    appBar: AppBar(
+      title: const Text('和龙骨聊聊'),
+      actions: [
+        IconButton(
+          onPressed: _confirmClear,
+          tooltip: '清空当前会话',
+          icon: const Icon(Icons.delete_outline_rounded),
+        ),
+      ],
+    ),
     body: Column(
       children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: Text(
+            '仅文本保存在本机，图片不落盘；恢复的图片不会重新发送',
+            style: Theme.of(context).textTheme.bodySmall,
+            textAlign: TextAlign.center,
+          ),
+        ),
+        if (_historyStatus != null)
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Text(
+              _historyStatus!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
         Expanded(
-          child: _messages.isEmpty
-              ? Center(
+          child: !_historyReady
+              ? const Center(child: CircularProgressIndicator())
+              : _messages.isEmpty
+              ? const Center(
                   child: Padding(
-                    padding: const EdgeInsets.all(28),
+                    padding: EdgeInsets.all(28),
                     child: Text(
-                      '对话使用你配置的在线模型。\n聊天内容只保留在当前页面，关闭后不会写入历史记录。',
+                      '对话使用你配置的在线模型。\n发送消息，开始和龙骨聊聊。',
                       textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        height: 1.5,
-                      ),
                     ),
                   ),
                 )
-              : ListView.builder(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: _messages.length,
-                  itemBuilder: (context, index) {
-                    final message = _messages[index];
-                    final scheme = Theme.of(context).colorScheme;
-                    return Align(
-                      alignment: message.isUser
-                          ? Alignment.centerRight
-                          : Alignment.centerLeft,
-                      child: Container(
-                        constraints: const BoxConstraints(maxWidth: 340),
-                        margin: const EdgeInsets.only(bottom: 10),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 15,
-                          vertical: 11,
-                        ),
-                        decoration: BoxDecoration(
-                          color: message.isUser
-                              ? scheme.primaryContainer
-                              : scheme.surface,
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (message.images.isNotEmpty)
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
-                                children: [
-                                  for (final image in message.images)
-                                    ClipRRect(
-                                      borderRadius: BorderRadius.circular(10),
-                                      child: Image.memory(
-                                        base64Decode(image.base64Data),
-                                        width: 88,
-                                        height: 88,
-                                        fit: BoxFit.cover,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            if (message.text.isNotEmpty) ...[
-                              if (message.images.isNotEmpty)
-                                const SizedBox(height: 7),
-                              Text(message.text),
-                            ],
-                          ],
-                        ),
-                      ),
-                    );
+              : NotificationListener<ScrollNotification>(
+                  onNotification: (notification) {
+                    if (notification is ScrollUpdateNotification &&
+                        notification.dragDetails != null) {
+                      _followLatest = notification.metrics.extentAfter < 80;
+                    }
+                    return false;
                   },
+                  child: ListView.builder(
+                    controller: _scroll,
+                    padding: const EdgeInsets.all(16),
+                    itemCount: _messages.length,
+                    itemBuilder: (_, index) => _messageBubble(_messages[index]),
+                  ),
                 ),
         ),
+        if (_sending)
+          const Padding(padding: EdgeInsets.only(top: 4), child: Text('正在回复…')),
         SafeArea(
           top: false,
           child: Padding(
@@ -381,11 +638,14 @@ class _ChatScreenState extends State<ChatScreen> {
                       scrollDirection: Axis.horizontal,
                       itemCount: _pendingImages.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 8),
-                      itemBuilder: (context, index) => InputChip(
+                      itemBuilder: (_, index) => InputChip(
                         avatar: const Icon(Icons.image_outlined, size: 18),
                         label: Text('图片 ${index + 1}'),
-                        onDeleted: () =>
-                            setState(() => _pendingImages.removeAt(index)),
+                        onDeleted: _sending
+                            ? null
+                            : () => setState(
+                                () => _pendingImages.removeAt(index),
+                              ),
                       ),
                     ),
                   ),
@@ -412,15 +672,13 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                     const SizedBox(width: 8),
                     IconButton.filled(
-                      onPressed: _sending ? null : _send,
-                      icon: _sending
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.send_rounded),
-                      tooltip: '发送',
+                      onPressed: _sending
+                          ? _stop
+                          : (_historyReady ? _send : null),
+                      icon: Icon(
+                        _sending ? Icons.stop_rounded : Icons.send_rounded,
+                      ),
+                      tooltip: _sending ? '停止生成' : '发送',
                     ),
                   ],
                 ),
@@ -434,150 +692,27 @@ class _ChatScreenState extends State<ChatScreen> {
 }
 
 class _ChatMessage {
-  const _ChatMessage(this.text, this.isUser, [this.images = const []]);
+  const _ChatMessage(
+    this.text,
+    this.isUser, {
+    this.images = const [],
+    this.imageCount = 0,
+    this.interrupted = false,
+  });
 
   final String text;
   final bool isUser;
   final List<ChatImage> images;
-}
+  final int imageCount;
+  final bool interrupted;
 
-class ChatImage {
-  const ChatImage({required this.mimeType, required this.base64Data});
-
-  final String mimeType;
-  final String base64Data;
-}
-
-class ChatRequestException implements Exception {
-  const ChatRequestException(this.message);
-
-  final String message;
-}
-
-abstract interface class ChatClient {
-  Future<String> complete(Uri uri, String apiKey, Map<String, Object> body);
-}
-
-class _DefaultChatClient implements ChatClient {
-  const _DefaultChatClient();
-
-  @override
-  Future<String> complete(
-    Uri uri,
-    String apiKey,
-    Map<String, Object> body,
-  ) async {
-    final protocol = body['protocol'] as String? ?? 'openai';
-    final model = body['model'] as String;
-    final system = body['system'] as String;
-    final turns = (body['messages'] as List).map((turn) {
-      final message = turn as Map<String, Object>;
-      final images = (message['images'] as List? ?? const <ChatImage>[])
-          .cast<ChatImage>()
-          .map(
-            (image) => ModelImage(
-              mimeType: image.mimeType,
-              base64Data: image.base64Data,
-            ),
-          )
-          .toList();
-      return ModelRequestMessage(
-        role: message['role'] as String,
-        text: message['content'] as String,
-        images: images,
-      );
-    }).toList();
-    final headers = <String, String>{
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-    };
-    late final Map<String, Object?> requestBody;
-    switch (protocol) {
-      case 'anthropic':
-        headers['x-api-key'] = apiKey;
-        headers['anthropic-version'] = '2023-06-01';
-        requestBody = buildAnthropicRequest(
-          model: model,
-          messages: turns,
-          system: system,
-        );
-      case 'gemini':
-        headers['x-goog-api-key'] = apiKey;
-        requestBody = buildGeminiRequest(messages: turns, system: system);
-      case 'ollama':
-        if (apiKey.isNotEmpty) headers['Authorization'] = 'Bearer $apiKey';
-        requestBody = buildOllamaRequest(
-          model: model,
-          messages: [
-            ModelRequestMessage(role: 'system', text: system),
-            ...turns,
-          ],
-        );
-      default:
-        headers['Authorization'] = 'Bearer $apiKey';
-        requestBody = buildOpenAiCompatibleRequest(
-          model: model,
-          messages: turns,
-          system: system,
-        );
-    }
-    final response = await http
-        .post(uri, headers: headers, body: jsonEncode(requestBody))
-        .timeout(const Duration(seconds: 45));
-    if (response.statusCode == 401 || response.statusCode == 403) {
-      throw const ChatRequestException('模型服务拒绝了 API Key，请检查密钥和权限');
-    }
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw ChatRequestException('模型服务返回 HTTP ${response.statusCode}');
-    }
-    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-    if (decoded is! Map<String, dynamic>) {
-      throw const ChatRequestException('模型服务返回了无法识别的响应');
-    }
-    final content = switch (protocol) {
-      'anthropic' => _anthropicText(decoded),
-      'gemini' => _geminiText(decoded),
-      'ollama' => (decoded['message'] as Map?)?['content'],
-      _ => _openAiText(decoded),
-    };
-    if (content is! String || content.trim().isEmpty) {
-      throw const ChatRequestException('模型服务没有返回文字内容');
-    }
-    return content.trim();
-  }
-
-  String? _openAiText(Map<String, dynamic> decoded) {
-    final choices = decoded['choices'];
-    if (choices is! List || choices.isEmpty) return null;
-    final message = choices.first is Map ? choices.first['message'] : null;
-    final content = message is Map ? message['content'] : null;
-    return content is String ? content : null;
-  }
-
-  String? _anthropicText(Map<String, dynamic> decoded) {
-    final content = decoded['content'];
-    if (content is! List) return null;
-    return content
-        .whereType<Map>()
-        .where((part) => part['type'] == 'text' && part['text'] is String)
-        .map((part) => part['text'] as String)
-        .join('\n');
-  }
-
-  String? _geminiText(Map<String, dynamic> decoded) {
-    final candidates = decoded['candidates'];
-    if (candidates is! List || candidates.isEmpty) return null;
-    final content = candidates.first is Map
-        ? candidates.first['content']
-        : null;
-    final parts = content is Map ? content['parts'] : null;
-    if (parts is! List) return null;
-    return parts
-        .whereType<Map>()
-        .map((part) => part['text'])
-        .whereType<String>()
-        .join('\n');
-  }
+  _ChatMessage asInterrupted() => _ChatMessage(
+    text,
+    isUser,
+    images: images,
+    imageCount: imageCount,
+    interrupted: true,
+  );
 }
 
 class _OnboardingScreenState extends State<OnboardingScreen> {
