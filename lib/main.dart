@@ -1502,12 +1502,17 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     final profile = _profiles.where((item) => item.id == id).firstOrNull;
     if (profile == null) return;
     String? key;
+    String? storageWarning;
+    try {
+      key = await widget.keyStore.read(profileId: id);
+    } catch (_) {
+      storageWarning = '安全存储暂不可用；已有 API Key 未被更改，可重新输入后保存。';
+    }
     try {
       final store = await ModelProfileStore.open();
-      key = await widget.keyStore.read(profileId: id);
       await store.selectProfile(id);
     } catch (_) {
-      _notice('无法读取渠道配置，请检查安全存储后重试');
+      _notice('无法切换渠道，请重试');
       return;
     }
     if (!mounted) return;
@@ -1520,6 +1525,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       _model.text = profile.model;
       _apiKey.clear();
       _hasSavedKey = key?.isNotEmpty ?? false;
+      _storageWarning = storageWarning;
       _showEditor = true;
     });
   }
@@ -1533,6 +1539,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       _model.clear();
       _apiKey.clear();
       _hasSavedKey = false;
+      _storageWarning = null;
       _showEditor = true;
     });
   }
@@ -1639,11 +1646,6 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
           profileId: _editingProfileId,
         );
       }
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('model.provider', _provider.text.trim());
-      await prefs.setString('model.protocol', _protocol);
-      await prefs.setString('model.endpoint', endpoint);
-      await prefs.setString('model.name', model);
       final store = await ModelProfileStore.open();
       final profile = ModelProfile(
         id: _editingProfileId,
@@ -1654,6 +1656,11 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       );
       await store.saveProfile(profile);
       await store.selectProfile(_editingProfileId);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('model.provider', profile.label);
+      await prefs.setString('model.protocol', _protocol);
+      await prefs.setString('model.endpoint', endpoint);
+      await prefs.setString('model.name', model);
       _profiles = await store.loadProfiles();
       if (!mounted) return;
       FocusScope.of(context).unfocus();

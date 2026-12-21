@@ -129,6 +129,10 @@ void main() {
       );
       final active = await (await ModelProfileStore.open()).loadActiveProfile();
       expect(keyStore.values[active!.id], 'secret-test-key');
+      expect(
+        await (await ModelProfileStore.open()).loadProfiles(),
+        hasLength(1),
+      );
       expect(find.text('配置已保存在本机'), findsOneWidget);
       expect(find.text('Dragonbone 测试'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
@@ -303,6 +307,40 @@ void main() {
     },
   );
 
+  testWidgets('saved channels remain editable when key reads fail', (
+    tester,
+  ) async {
+    final store = await ModelProfileStore.open();
+    await store.saveProfile(
+      const ModelProfile(
+        id: 'repair',
+        label: '需要修复的渠道',
+        protocol: 'openai',
+        endpoint: 'https://example.com/v1',
+        model: 'test-model',
+      ),
+    );
+    final keys = _UnreadableApiKeyStore();
+    await tester.pumpWidget(
+      MaterialApp(home: ModelSettingsScreen(keyStore: keys)),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('需要修复的渠道'));
+    await tester.pumpAndSettle();
+    expect(find.text('配置模型渠道'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).at(3), 'replacement-key');
+    await tester.scrollUntilVisible(
+      find.text('保存配置'),
+      180,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('保存配置'));
+    await tester.pumpAndSettle();
+    expect(keys.values['repair'], 'replacement-key');
+    expect(find.text('我的渠道'), findsOneWidget);
+    expect(await store.loadProfiles(), hasLength(1));
+  });
+
   testWidgets('chat forwards the selected protocol and persona context', (
     tester,
   ) async {
@@ -380,6 +418,12 @@ class _MemoryApiKeyStore implements ApiKeyStore {
   @override
   Future<void> delete({String profileId = 'default'}) async =>
       values.remove(profileId);
+}
+
+class _UnreadableApiKeyStore extends _MemoryApiKeyStore {
+  @override
+  Future<String?> read({String profileId = 'default'}) async =>
+      throw StateError('Unreadable key');
 }
 
 class _MemoryChatClient implements ChatClient {
