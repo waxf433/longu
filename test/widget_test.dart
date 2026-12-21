@@ -92,6 +92,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.text('已加入'), findsOneWidget);
+      expect(find.text('准备加入'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      await tester.tap(find.text('准备加入'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OpenAI 兼容').last);
+      await tester.pumpAndSettle();
+
       final fields = find.byType(TextField);
       await tester.enterText(fields.at(0), 'Dragonbone 测试');
       await tester.enterText(fields.at(1), 'https://example.com/v1');
@@ -119,11 +127,21 @@ void main() {
           ),
         ),
       );
-      expect(keyStore.value, 'secret-test-key');
+      final active = await (await ModelProfileStore.open()).loadActiveProfile();
+      expect(keyStore.values[active!.id], 'secret-test-key');
       expect(find.text('配置已保存在本机'), findsOneWidget);
+      expect(find.text('Dragonbone 测试'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
 
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Dragonbone 测试'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('测试连接'),
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.tap(find.text('测试连接'));
       await tester.pumpAndSettle();
       expect(checkedUri?.toString(), 'https://example.com/v1/models');
@@ -168,7 +186,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(DropdownButtonFormField<String>).last);
+    await tester.tap(find.text('准备加入'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Google Gemini'));
     await tester.pumpAndSettle();
@@ -226,21 +244,64 @@ void main() {
       MaterialApp(home: ModelSettingsScreen(keyStore: keyStore)),
     );
     await tester.pumpAndSettle();
-    expect(find.text('第一渠道'), findsNWidgets(2));
-    final channelDropdown = find.byType(DropdownButtonFormField<String>).first;
-    await tester.tap(channelDropdown);
+    expect(find.text('已加入'), findsOneWidget);
+    expect(find.text('第一渠道'), findsOneWidget);
+    await tester.tap(find.text('第一渠道'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('第二渠道').last);
+    expect(find.text('第二渠道'), findsNothing);
+    await tester.tap(find.byTooltip('返回渠道列表'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('第二渠道'));
     await tester.pumpAndSettle();
 
     expect(profileStore.loadActiveId(), completion('second'));
-    expect(find.text('第二渠道'), findsNWidgets(2));
+    expect(find.text('配置模型渠道'), findsOneWidget);
     expect(
       tester.widget<TextField>(find.byType(TextField).at(1)).controller?.text,
       'https://second.example',
     );
     expect(find.text('已安全保存；留空则保持不变'), findsOneWidget);
   });
+
+  testWidgets(
+    'channel categories stay separate and cancelled drafts do not join',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = await ModelProfileStore.open();
+      await store.saveProfile(
+        const ModelProfile(
+          id: 'existing',
+          label: '常用渠道',
+          protocol: 'openai',
+          endpoint: 'https://example.com/v1',
+          model: 'test-model',
+        ),
+      );
+      await store.selectProfile('existing');
+      await tester.pumpWidget(
+        MaterialApp(home: ModelSettingsScreen(keyStore: _MemoryApiKeyStore())),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('常用渠道'), findsOneWidget);
+      expect(find.text('Google Gemini'), findsNothing);
+      await tester.tap(find.text('准备加入'));
+      await tester.pumpAndSettle();
+      expect(find.text('常用渠道'), findsNothing);
+      await tester.tap(find.text('Google Gemini'));
+      await tester.pumpAndSettle();
+      expect(await store.loadActiveId(), 'existing');
+      expect(await store.loadProfiles(), hasLength(1));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('准备加入'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      await tester.tap(find.text('已加入'));
+      await tester.pumpAndSettle();
+      expect(find.text('常用渠道'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('chat forwards the selected protocol and persona context', (
     tester,

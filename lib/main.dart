@@ -1456,7 +1456,12 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
   String? _storageWarning;
   String _protocol = 'openai';
   String _activeProfileId = 'default';
+  String _editingProfileId = 'default';
   List<ModelProfile> _profiles = const [];
+  bool _showEditor = false;
+  bool _addingChannel = false;
+
+  bool get _busy => _saving || _checking || _loadingModels;
 
   @override
   void initState() {
@@ -1481,6 +1486,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     setState(() {
       _profiles = profiles;
       _activeProfileId = activeId;
+      _editingProfileId = activeId;
       _provider.text =
           profile?.label ?? prefs.getString('model.provider') ?? '默认渠道';
       _protocol =
@@ -1495,19 +1501,47 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
   Future<void> _selectProfile(String id) async {
     final profile = _profiles.where((item) => item.id == id).firstOrNull;
     if (profile == null) return;
-    final store = await ModelProfileStore.open();
-    final key = await widget.keyStore.read(profileId: id);
-    await store.selectProfile(id);
+    String? key;
+    try {
+      final store = await ModelProfileStore.open();
+      key = await widget.keyStore.read(profileId: id);
+      await store.selectProfile(id);
+    } catch (_) {
+      _notice('无法读取渠道配置，请检查安全存储后重试');
+      return;
+    }
     if (!mounted) return;
     setState(() {
       _activeProfileId = id;
+      _editingProfileId = id;
       _provider.text = profile.label;
       _protocol = profile.protocol;
       _endpoint.text = profile.endpoint;
       _model.text = profile.model;
       _apiKey.clear();
       _hasSavedKey = key?.isNotEmpty ?? false;
+      _showEditor = true;
     });
+  }
+
+  void _openNewProfile({required String label, required String protocol}) {
+    setState(() {
+      _editingProfileId = 'channel-${DateTime.now().microsecondsSinceEpoch}';
+      _provider.text = label;
+      _protocol = protocol;
+      _endpoint.clear();
+      _model.clear();
+      _apiKey.clear();
+      _hasSavedKey = false;
+      _showEditor = true;
+    });
+  }
+
+  void _backToChannels() {
+    if (_busy) return;
+    _apiKey.clear();
+    FocusScope.of(context).unfocus();
+    setState(() => _showEditor = false);
   }
 
   Future<void> _createProfile() async {
@@ -1538,27 +1572,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     );
     name.dispose();
     if (label == null || label.isEmpty || !mounted) return;
-    final id = 'channel-${DateTime.now().microsecondsSinceEpoch}';
-    final profile = ModelProfile(
-      id: id,
-      label: label,
-      protocol: 'openai',
-      endpoint: '',
-      model: '',
-    );
-    final store = await ModelProfileStore.open();
-    await store.saveProfile(profile);
-    await store.selectProfile(id);
-    setState(() {
-      _profiles = [..._profiles, profile];
-      _activeProfileId = id;
-      _provider.text = label;
-      _protocol = 'openai';
-      _endpoint.clear();
-      _model.clear();
-      _apiKey.clear();
-      _hasSavedKey = false;
-    });
+    _openNewProfile(label: label, protocol: 'openai');
   }
 
   Future<void> _deleteProfile() async {
@@ -1579,19 +1593,28 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
         ],
       ),
     );
-    if (confirmed != true) return;
-    await widget.keyStore.delete(profileId: _activeProfileId);
-    final store = await ModelProfileStore.open();
-    await store.deleteProfile(_activeProfileId);
-    final remaining = await store.loadProfiles();
-    if (remaining.isEmpty) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove('model.provider');
-      await prefs.remove('model.protocol');
-      await prefs.remove('model.endpoint');
-      await prefs.remove('model.name');
+    if (confirmed != true || !mounted) return;
+    setState(() => _saving = true);
+    try {
+      await widget.keyStore.delete(profileId: _editingProfileId);
+      final store = await ModelProfileStore.open();
+      await store.deleteProfile(_editingProfileId);
+      final remaining = await store.loadProfiles();
+      if (remaining.isEmpty) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('model.provider');
+        await prefs.remove('model.protocol');
+        await prefs.remove('model.endpoint');
+        await prefs.remove('model.name');
+      }
+      _apiKey.clear();
+      if (mounted) setState(() => _showEditor = false);
+      await _load();
+    } catch (_) {
+      _notice('删除失败，请检查安全存储后重试');
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
-    await _load();
   }
 
   Future<void> _save() async {
@@ -1610,6 +1633,12 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     }
     setState(() => _saving = true);
     try {
+      if (_apiKey.text.trim().isNotEmpty) {
+        await widget.keyStore.write(
+          _apiKey.text.trim(),
+          profileId: _editingProfileId,
+        );
+      }
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('model.provider', _provider.text.trim());
       await prefs.setString('model.protocol', _protocol);
@@ -1617,23 +1646,21 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       await prefs.setString('model.name', model);
       final store = await ModelProfileStore.open();
       final profile = ModelProfile(
-        id: _activeProfileId,
+        id: _editingProfileId,
         label: _provider.text.trim().isEmpty ? '模型渠道' : _provider.text.trim(),
         protocol: _protocol,
         endpoint: endpoint,
         model: model,
       );
       await store.saveProfile(profile);
-      await store.selectProfile(_activeProfileId);
+      await store.selectProfile(_editingProfileId);
       _profiles = await store.loadProfiles();
-      if (_apiKey.text.trim().isNotEmpty) {
-        await widget.keyStore.write(
-          _apiKey.text.trim(),
-          profileId: _activeProfileId,
-        );
-      }
       if (!mounted) return;
+      FocusScope.of(context).unfocus();
       setState(() {
+        _activeProfileId = _editingProfileId;
+        _showEditor = false;
+        _addingChannel = false;
         _hasSavedKey = _hasSavedKey || _apiKey.text.trim().isNotEmpty;
         _apiKey.clear();
       });
@@ -1664,7 +1691,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
           ? _apiKey.text.trim()
           : _protocol == 'ollama'
           ? ''
-          : (await widget.keyStore.read(profileId: _activeProfileId) ?? '');
+          : (await widget.keyStore.read(profileId: _editingProfileId) ?? '');
       if (_protocol != 'ollama' && key.isEmpty) {
         _notice('请填写 API Key');
         return;
@@ -1712,7 +1739,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
           ? _apiKey.text.trim()
           : _protocol == 'ollama'
           ? ''
-          : (await widget.keyStore.read(profileId: _activeProfileId) ?? '');
+          : (await widget.keyStore.read(profileId: _editingProfileId) ?? '');
       if (_protocol != 'ollama' && key.isEmpty) {
         _notice('请先填写 API Key');
         return;
@@ -1776,183 +1803,312 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('在线模型'),
-      backgroundColor: Colors.transparent,
-    ),
-    body: ListView(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-      children: [
-        const _FormIntro(
-          icon: Icons.auto_awesome_rounded,
-          title: '连接在线或本地模型',
-          detail: '支持 OpenAI 兼容、Anthropic Messages、Google Gemini 和 Ollama。API Key 使用系统安全存储。',
-        ),
-        const SizedBox(height: 18),
+  Widget _buildChannelCatalog(BuildContext context) => ListView(
+    padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+    children: [
+      const _FormIntro(
+        icon: Icons.hub_outlined,
+        title: '模型渠道',
+        detail: '管理已加入的渠道，或添加新的模型服务。',
+      ),
+      const SizedBox(height: 18),
+      SegmentedButton<bool>(
+        segments: const [
+          ButtonSegment(
+            value: false,
+            label: Text('已加入'),
+            icon: Icon(Icons.check_circle_outline),
+          ),
+          ButtonSegment(
+            value: true,
+            label: Text('准备加入'),
+            icon: Icon(Icons.add_rounded),
+          ),
+        ],
+        selected: {_addingChannel},
+        onSelectionChanged: (selection) =>
+            setState(() => _addingChannel = selection.single),
+      ),
+      const SizedBox(height: 18),
+      if (!_addingChannel) ...[
         Row(
           children: [
             Expanded(
-              child: DropdownButtonFormField<String>(
-                initialValue: _profiles.any((p) => p.id == _activeProfileId)
-                    ? _activeProfileId
-                    : null,
-                decoration: const InputDecoration(
-                  labelText: '当前模型渠道',
-                  border: OutlineInputBorder(),
-                ),
-                hint: const Text('新建或选择渠道'),
-                items: [
-                  for (final profile in _profiles)
-                    DropdownMenuItem(
-                      value: profile.id,
-                      child: Text(profile.label),
-                    ),
-                ],
-                onChanged: (id) {
-                  if (id != null) _selectProfile(id);
-                },
+              child: Text(
+                '我的渠道',
+                style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
-            const SizedBox(width: 8),
-            IconButton.filledTonal(
-              onPressed: _createProfile,
-              tooltip: '新建渠道',
-              icon: const Icon(Icons.add_rounded),
-            ),
-            IconButton(
-              onPressed: _profiles.any((p) => p.id == _activeProfileId)
-                  ? _deleteProfile
-                  : null,
-              tooltip: '删除当前渠道',
-              icon: const Icon(Icons.delete_outline_rounded),
+            Text(
+              '${_profiles.length}',
+              style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _provider,
-          textCapitalization: TextCapitalization.sentences,
-          decoration: const InputDecoration(
-            labelText: '渠道名称',
-            hintText: '例如：工作用 DeepSeek',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<String>(
-          initialValue: _protocol,
-          decoration: const InputDecoration(
-            labelText: '模型协议',
-            border: OutlineInputBorder(),
-          ),
-          items: const [
-            DropdownMenuItem(
-              value: 'openai',
-              child: Text('OpenAI 兼容（DeepSeek、Qwen 等）'),
-            ),
-            DropdownMenuItem(
-              value: 'anthropic',
-              child: Text('Anthropic Messages'),
-            ),
-            DropdownMenuItem(value: 'gemini', child: Text('Google Gemini')),
-            DropdownMenuItem(value: 'ollama', child: Text('Ollama 本地服务')),
-          ],
-          onChanged: (value) {
-            if (value == null) return;
-            setState(() {
-              _protocol = value;
-            });
-          },
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _endpoint,
-          keyboardType: TextInputType.url,
-          autocorrect: false,
-          decoration: InputDecoration(
-            labelText: 'API Base URL',
-            hintText: switch (_protocol) {
-              'anthropic' => 'https://api.anthropic.com',
-              'gemini' => 'https://generativelanguage.googleapis.com/v1beta',
-              'ollama' => 'http://127.0.0.1:11434',
-              _ => 'https://api.openai.com/v1',
-            },
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _model,
-          autocorrect: false,
-          decoration: const InputDecoration(
-            labelText: '模型名称',
-            hintText: '例如 gpt-4o-mini',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            onPressed: _loadingModels ? null : _loadModels,
-            icon: _loadingModels
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.list_alt_rounded),
-            label: Text(_loadingModels ? '正在读取模型…' : '读取服务端模型列表'),
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _apiKey,
-          obscureText: true,
-          autocorrect: false,
-          enableSuggestions: false,
-          decoration: InputDecoration(
-            labelText: _protocol == 'ollama' ? 'API Key（可选）' : 'API Key',
-            hintText: _hasSavedKey
-                ? '已安全保存；留空则保持不变'
-                : _protocol == 'ollama'
-                ? '本地服务留空；Ollama Cloud 填写 Key'
-                : '粘贴服务商提供的 Key',
-            border: const OutlineInputBorder(),
-            prefixIcon: const Icon(Icons.key_rounded),
-          ),
-        ),
-        const SizedBox(height: 18),
-        OutlinedButton.icon(
-          onPressed: _checking ? null : _checkConnection,
-          icon: const Icon(Icons.wifi_tethering_rounded),
-          label: Text(_checking ? '正在检查连接…' : '测试连接'),
         ),
         const SizedBox(height: 8),
-        FilledButton.icon(
-          onPressed: _saving ? null : _save,
-          icon: const Icon(Icons.save_outlined),
-          label: Text(_saving ? '正在保存…' : '保存配置'),
+        if (_profiles.isEmpty)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                '还没有已加入的渠道。前往“准备加入”选择模型服务。',
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ),
+          )
+        else
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (var index = 0; index < _profiles.length; index++) ...[
+                  if (index > 0) const Divider(height: 1),
+                  ListTile(
+                    leading: CircleAvatar(
+                      child: Icon(_protocolIcon(_profiles[index].protocol)),
+                    ),
+                    title: Text(_profiles[index].label),
+                    subtitle: Text(
+                      '${_protocolName(_profiles[index].protocol)} · '
+                      '${_profiles[index].model.isEmpty ? '尚未配置模型' : _profiles[index].model}',
+                    ),
+                    trailing: _profiles[index].id == _activeProfileId
+                        ? const Tooltip(
+                            message: '当前使用',
+                            child: Icon(Icons.check_circle_rounded),
+                          )
+                        : const Icon(Icons.chevron_right_rounded),
+                    onTap: () => _selectProfile(_profiles[index].id),
+                  ),
+                ],
+              ],
+            ),
+          ),
+      ] else ...[
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '选择协议类型',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            Text('按协议分类', style: Theme.of(context).textTheme.bodySmall),
+          ],
         ),
-        const SizedBox(height: 12),
-        if (_storageWarning != null) ...[
-          Text(
-            _storageWarning!,
-            style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(color: Theme.of(context).colorScheme.error),
+        const SizedBox(height: 8),
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              for (final item in const [
+                ('openai', 'OpenAI 兼容', 'DeepSeek、Qwen 等兼容服务'),
+                ('anthropic', 'Anthropic Messages', 'Anthropic 兼容服务'),
+                ('gemini', 'Google Gemini', 'Google Generative Language API'),
+                ('ollama', 'Ollama 本地服务', '连接本机或局域网 Ollama'),
+              ]) ...[
+                if (item.$1 != 'openai') const Divider(height: 1),
+                ListTile(
+                  leading: CircleAvatar(child: Icon(_protocolIcon(item.$1))),
+                  title: Text(item.$2),
+                  subtitle: Text(item.$3),
+                  trailing: const Icon(Icons.add_circle_outline_rounded),
+                  onTap: () =>
+                      _openNewProfile(label: item.$2, protocol: item.$1),
+                ),
+              ],
+            ],
           ),
-          const SizedBox(height: 8),
-        ],
-        Text(
-          '连接检查会使用对应协议的模型列表接口。Ollama 默认不需要 API Key；其他协议的 Key 不写入普通设置。',
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-            height: 1.4,
-          ),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: _createProfile,
+          icon: const Icon(Icons.add_rounded),
+          label: const Text('自定义渠道'),
         ),
       ],
+    ],
+  );
+
+  static String _protocolName(String protocol) => switch (protocol) {
+    'anthropic' => 'Anthropic Messages',
+    'gemini' => 'Google Gemini',
+    'ollama' => 'Ollama 本地服务',
+    _ => 'OpenAI 兼容',
+  };
+
+  static IconData _protocolIcon(String protocol) => switch (protocol) {
+    'anthropic' => Icons.auto_awesome_outlined,
+    'gemini' => Icons.language_rounded,
+    'ollama' => Icons.computer_rounded,
+    _ => Icons.hub_outlined,
+  };
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_showEditor,
+    onPopInvokedWithResult: (didPop, result) {
+      if (!didPop && _showEditor) _backToChannels();
+    },
+    child: Scaffold(
+      appBar: AppBar(
+        title: Text(_showEditor ? '配置模型渠道' : '在线模型'),
+        leading: _showEditor
+            ? IconButton(
+                tooltip: '返回渠道列表',
+                onPressed: _busy ? null : _backToChannels,
+                icon: const Icon(Icons.arrow_back_rounded),
+              )
+            : null,
+        backgroundColor: Colors.transparent,
+      ),
+      body: _showEditor
+          ? AbsorbPointer(absorbing: _busy, child: _buildEditor(context))
+          : _buildChannelCatalog(context),
     ),
+  );
+
+  Widget _buildEditor(BuildContext context) => ListView(
+    padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+    children: [
+      const _FormIntro(
+        icon: Icons.auto_awesome_rounded,
+        title: '连接在线或本地模型',
+        detail: '支持 OpenAI 兼容、Anthropic Messages、Google Gemini 和 Ollama。API Key 使用系统安全存储。',
+      ),
+      const SizedBox(height: 18),
+      Align(
+        alignment: Alignment.centerRight,
+        child: IconButton(
+          onPressed: _profiles.any((p) => p.id == _editingProfileId)
+              ? _deleteProfile
+              : null,
+          tooltip: '删除当前渠道',
+          icon: const Icon(Icons.delete_outline_rounded),
+        ),
+      ),
+      TextField(
+        controller: _provider,
+        textCapitalization: TextCapitalization.sentences,
+        decoration: const InputDecoration(
+          labelText: '渠道名称',
+          hintText: '例如：工作用 DeepSeek',
+          border: OutlineInputBorder(),
+        ),
+      ),
+      const SizedBox(height: 12),
+      DropdownButtonFormField<String>(
+        initialValue: _protocol,
+        isExpanded: true,
+        decoration: const InputDecoration(
+          labelText: '模型协议',
+          border: OutlineInputBorder(),
+        ),
+        items: const [
+          DropdownMenuItem(
+            value: 'openai',
+            child: Text('OpenAI 兼容（DeepSeek、Qwen 等）'),
+          ),
+          DropdownMenuItem(
+            value: 'anthropic',
+            child: Text('Anthropic Messages'),
+          ),
+          DropdownMenuItem(value: 'gemini', child: Text('Google Gemini')),
+          DropdownMenuItem(value: 'ollama', child: Text('Ollama 本地服务')),
+        ],
+        onChanged: (value) {
+          if (value == null) return;
+          setState(() {
+            _protocol = value;
+          });
+        },
+      ),
+      const SizedBox(height: 12),
+      TextField(
+        controller: _endpoint,
+        keyboardType: TextInputType.url,
+        autocorrect: false,
+        decoration: InputDecoration(
+          labelText: 'API Base URL',
+          hintText: switch (_protocol) {
+            'anthropic' => 'https://api.anthropic.com',
+            'gemini' => 'https://generativelanguage.googleapis.com/v1beta',
+            'ollama' => 'http://127.0.0.1:11434',
+            _ => 'https://api.openai.com/v1',
+          },
+          border: OutlineInputBorder(),
+        ),
+      ),
+      const SizedBox(height: 12),
+      TextField(
+        controller: _model,
+        autocorrect: false,
+        decoration: const InputDecoration(
+          labelText: '模型名称',
+          hintText: '例如 gpt-4o-mini',
+          border: OutlineInputBorder(),
+        ),
+      ),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          onPressed: _loadingModels ? null : _loadModels,
+          icon: _loadingModels
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.list_alt_rounded),
+          label: Text(_loadingModels ? '正在读取模型…' : '读取服务端模型列表'),
+        ),
+      ),
+      const SizedBox(height: 12),
+      TextField(
+        controller: _apiKey,
+        obscureText: true,
+        autocorrect: false,
+        enableSuggestions: false,
+        decoration: InputDecoration(
+          labelText: _protocol == 'ollama' ? 'API Key（可选）' : 'API Key',
+          hintText: _hasSavedKey
+              ? '已安全保存；留空则保持不变'
+              : _protocol == 'ollama'
+              ? '本地服务留空；Ollama Cloud 填写 Key'
+              : '粘贴服务商提供的 Key',
+          border: const OutlineInputBorder(),
+          prefixIcon: const Icon(Icons.key_rounded),
+        ),
+      ),
+      const SizedBox(height: 18),
+      OutlinedButton.icon(
+        onPressed: _checking ? null : _checkConnection,
+        icon: const Icon(Icons.wifi_tethering_rounded),
+        label: Text(_checking ? '正在检查连接…' : '测试连接'),
+      ),
+      const SizedBox(height: 8),
+      FilledButton.icon(
+        onPressed: _saving ? null : _save,
+        icon: const Icon(Icons.save_outlined),
+        label: Text(_saving ? '正在保存…' : '保存配置'),
+      ),
+      const SizedBox(height: 12),
+      if (_storageWarning != null) ...[
+        Text(
+          _storageWarning!,
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: Theme.of(context).colorScheme.error),
+        ),
+        const SizedBox(height: 8),
+      ],
+      Text(
+        '连接检查会使用对应协议的模型列表接口。Ollama 默认不需要 API Key；其他协议的 Key 不写入普通设置。',
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+          height: 1.4,
+        ),
+      ),
+    ],
   );
 }
 
