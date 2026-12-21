@@ -96,7 +96,11 @@ void main() {
       await tester.enterText(fields.at(0), 'https://example.com/v1');
       await tester.enterText(fields.at(1), 'dragon-model');
       await tester.enterText(fields.at(2), 'secret-test-key');
-      await tester.ensureVisible(find.text('保存配置'));
+      await tester.scrollUntilVisible(
+        find.text('保存配置'),
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.text('保存配置'));
       await tester.pumpAndSettle();

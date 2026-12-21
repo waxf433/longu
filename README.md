@@ -38,14 +38,14 @@ flutter build apk --release
 
 ## 在线模型协议
 
-设置 → 在线模型中选择协议并填写 Base URL、模型名称和密钥。已支持：
+设置 → 在线模型中保存多个渠道，分别选择协议并填写 Base URL、模型名称和密钥；也可读取服务端模型列表或直接手动填写型号。已支持：
 
 - **OpenAI 兼容**：`/chat/completions` 与 `/models`，Bearer Key；可连接 OpenAI 及兼容服务（例如 DeepSeek、Qwen、Moonshot，具体以服务商 API 兼容范围为准）。
 - **Anthropic Messages**：`/v1/messages` 与 `/v1/models`，`x-api-key` 和 `anthropic-version`。
 - **Google Gemini**：`/models/{model}:generateContent` 与 `/models`，`x-goog-api-key`。
 - **Ollama**：`/api/chat` 与 `/api/tags`，本地服务可不填 Key，Ollama Cloud 可填 Bearer Key。
 
-各协议请求均为非流式对话，图片按各自格式传入；实际看图能力取决于用户选择的模型。工具调用、服务端流式响应和模型列表自动发现尚未接入。Ollama 运行在手机本机时填写 `127.0.0.1:11434`；远端 Ollama 应填写手机可访问的局域网地址，并自行配置服务端网络访问。
+各协议请求均为非流式对话，图片按各自格式传入；实际看图能力取决于用户选择的模型。工具调用和服务端流式响应尚未接入。Ollama 运行在手机本机时填写 `127.0.0.1:11434`；远端 Ollama 应填写手机可访问的局域网地址，并自行配置服务端网络访问。
 
 每个阶段应先增加针对性测试，再运行静态检查与构建，并在交付记录命令和结果。KernelSU、Root chroot、后台唤醒、悬浮窗与 Sui 能力需要在对应真机上验证；模拟器/网页预览不能代替真机结论。模型协议请求已做本地 UI/适配测试，真实服务商凭据、网络和具体模型仍需用户自行配置后验证。
 

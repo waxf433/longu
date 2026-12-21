@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'model_catalog.dart';
 import 'model_profile_store.dart';
 import 'model_request_payload.dart';
 
@@ -1429,6 +1430,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
   bool _hasSavedKey = false;
   bool _saving = false;
   bool _checking = false;
+  bool _loadingModels = false;
   String? _storageWarning;
   String _protocol = 'openai';
   String _activeProfileId = 'default';
@@ -1673,6 +1675,70 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     }
   }
 
+  Future<void> _loadModels() async {
+    final uri = Uri.tryParse(_endpoint.text.trim());
+    if (uri == null ||
+        !uri.hasAuthority ||
+        !{'http', 'https'}.contains(uri.scheme)) {
+      _notice('请先填写完整的 HTTP 或 HTTPS 服务地址');
+      return;
+    }
+    setState(() => _loadingModels = true);
+    final catalog = ModelCatalogService();
+    try {
+      final key = _apiKey.text.trim().isNotEmpty
+          ? _apiKey.text.trim()
+          : _protocol == 'ollama'
+          ? ''
+          : (await widget.keyStore.read(profileId: _activeProfileId) ?? '');
+      if (_protocol != 'ollama' && key.isEmpty) {
+        _notice('请先填写 API Key');
+        return;
+      }
+      final models = await catalog.listModels(
+        protocol: _protocol,
+        baseUri: uri,
+        apiKey: key,
+      );
+      if (!mounted) return;
+      final selected = await showModalBottomSheet<AvailableModel>(
+        context: context,
+        showDragHandle: true,
+        builder: (context) => SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.only(bottom: 16),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                child: Text(
+                  '选择模型',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+              for (final model in models)
+                ListTile(
+                  title: Text(model.displayName ?? model.id),
+                  subtitle: model.displayName == null ? null : Text(model.id),
+                  onTap: () => Navigator.of(context).pop(model),
+                ),
+            ],
+          ),
+        ),
+      );
+      if (selected != null && mounted) {
+        setState(() => _model.text = selected.id);
+      }
+    } on ModelCatalogException catch (error) {
+      _notice(error.message);
+    } catch (_) {
+      _notice('读取模型列表失败，请检查服务和安全存储状态');
+    } finally {
+      catalog.close();
+      if (mounted) setState(() => _loadingModels = false);
+    }
+  }
+
   void _notice(String text) {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
@@ -1798,6 +1864,20 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
             labelText: '模型名称',
             hintText: '例如 gpt-4o-mini',
             border: OutlineInputBorder(),
+          ),
+        ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: _loadingModels ? null : _loadModels,
+            icon: _loadingModels
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.list_alt_rounded),
+            label: Text(_loadingModels ? '正在读取模型…' : '读取服务端模型列表'),
           ),
         ),
         const SizedBox(height: 12),
