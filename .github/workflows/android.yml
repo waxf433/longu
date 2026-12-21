@@ -22,6 +22,11 @@ jobs:
           flutter-version: '3.47.7'
           channel: stable
           cache: true
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+          accept-android-sdk-licenses: 'yes'
+          log-accepted-android-sdk-licenses: 'false'
       - name: Check Android SDK manager
         run: sdkmanager --version
       - name: Install Android SDK packages
