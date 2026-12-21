@@ -14,6 +14,7 @@ class ModelProfile {
     required this.endpoint,
     required this.model,
     this.models = const [],
+    this.modelGroups = const {},
   });
 
   final String id;
@@ -22,6 +23,7 @@ class ModelProfile {
   final String endpoint;
   final String model;
   final List<String> models;
+  final Map<String, String> modelGroups;
 
   /// All configured model IDs, including the current model for older profiles.
   List<String> get availableModels => <String>{
@@ -39,6 +41,7 @@ class ModelProfile {
       throw const FormatException('A model profile must have a non-empty id');
     }
     final models = value['models'];
+    final groups = value['modelGroups'];
 
     return ModelProfile(
       id: id,
@@ -49,6 +52,14 @@ class ModelProfile {
       models: models is Iterable<Object?>
           ? models.whereType<String>().toList()
           : const [],
+      modelGroups: {
+        if (groups is Map)
+          for (final entry in groups.entries)
+            if (entry.key is String &&
+                entry.value is String &&
+                (entry.value as String).trim().isNotEmpty)
+              entry.key as String: (entry.value as String).trim(),
+      },
     );
   }
 
@@ -59,6 +70,11 @@ class ModelProfile {
     'endpoint': endpoint,
     'model': model,
     'models': availableModels,
+    if (modelGroups.isNotEmpty)
+      'modelGroups': {
+        for (final id in availableModels)
+          if (modelGroups.containsKey(id)) id: modelGroups[id]!,
+      },
   };
 
   ModelProfile copyWith({
@@ -68,6 +84,7 @@ class ModelProfile {
     String? endpoint,
     String? model,
     List<String>? models,
+    Map<String, String>? modelGroups,
   }) => ModelProfile(
     id: id ?? this.id,
     label: label ?? this.label,
@@ -75,6 +92,7 @@ class ModelProfile {
     endpoint: endpoint ?? this.endpoint,
     model: model ?? this.model,
     models: models ?? availableModels,
+    modelGroups: modelGroups ?? this.modelGroups,
   );
 
   @override
@@ -85,6 +103,8 @@ class ModelProfile {
       other.protocol == protocol &&
       other.endpoint == endpoint &&
       other.model == model &&
+      other.modelGroups.length == modelGroups.length &&
+      modelGroups.entries.every((e) => other.modelGroups[e.key] == e.value) &&
       _sameModels(other.availableModels, availableModels);
 
   @override
@@ -95,6 +115,9 @@ class ModelProfile {
     endpoint,
     model,
     Object.hashAll(availableModels),
+    Object.hashAllUnordered(
+      modelGroups.entries.map((e) => Object.hash(e.key, e.value)),
+    ),
   );
 
   @override
@@ -251,6 +274,24 @@ class ModelProfileStore {
   }
 
   Future<bool> select(String id) => selectProfile(id);
+
+  /// Switch both the model and its credential namespace without copying a key.
+  Future<ModelProfile> activateModel(String profileId, String model) async {
+    final profiles = await loadProfiles();
+    final profile = profiles.where((p) => p.id == profileId).firstOrNull;
+    if (profile == null || !profile.availableModels.contains(model)) {
+      throw StateError('Model no longer available');
+    }
+    final selected = profile.copyWith(model: model);
+    if (profile.model != model) await saveProfile(selected);
+    if (!await selectProfile(profileId)) throw StateError('Profile missing');
+    final prefs = await _getPreferences();
+    await prefs.setString(legacyProviderKey, selected.label);
+    await prefs.setString(legacyProtocolKey, selected.protocol);
+    await prefs.setString(legacyEndpointKey, selected.endpoint);
+    await prefs.setString(legacyNameKey, selected.model);
+    return selected;
+  }
 
   /// Removes a profile and moves active selection to the first remaining one.
   /// Returns false when [id] is not present. API key storage is untouched.

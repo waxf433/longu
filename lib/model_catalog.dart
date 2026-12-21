@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'model_routes.dart';
+
 /// A model id that can be sent to a configured provider.
 class AvailableModel {
   const AvailableModel({required this.id, this.displayName});
@@ -41,13 +43,7 @@ class ModelCatalogService {
     required Uri baseUri,
     required String apiKey,
   }) async {
-    final root = baseUri.path.replaceFirst(RegExp(r'/$'), '');
-    final uri = switch (protocol) {
-      'anthropic' => baseUri.replace(path: '$root/v1/models'),
-      'gemini' => baseUri.replace(path: '$root/models'),
-      'ollama' => baseUri.replace(path: '$root/api/tags'),
-      _ => baseUri.replace(path: '$root/models'),
-    };
+    final uri = ModelRoutes(baseUri, protocol).catalog;
     final headers = <String, String>{'Accept': 'application/json'};
     if (protocol == 'anthropic') {
       headers['x-api-key'] = apiKey;

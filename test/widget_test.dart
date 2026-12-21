@@ -175,7 +175,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('我的渠道'), findsOneWidget);
+      expect(find.text('我的模型'), findsOneWidget);
       expect(find.text('准备加入'), findsNothing);
       expect(find.byType(TextField), findsNothing);
       await tester.tap(find.text('添加渠道'));
@@ -232,7 +232,7 @@ void main() {
       expect(checkedUri?.toString(), 'https://example.com/v1/models');
       expect(checkedKey, 'secret-test-key');
       expect(checkedProtocol, 'openai');
-      expect(find.text('服务已连接；请确认服务端支持模型 dragon-model'), findsOneWidget);
+      expect(find.text('模型目录可达，尚未验证聊天回复'), findsOneWidget);
     },
   );
 
@@ -350,13 +350,19 @@ void main() {
       MaterialApp(home: ModelSettingsScreen(keyStore: keyStore)),
     );
     await tester.pumpAndSettle();
-    expect(find.text('我的渠道'), findsOneWidget);
+    expect(find.text('我的模型'), findsOneWidget);
     expect(find.text('第一渠道'), findsOneWidget);
     await tester.tap(find.text('第一渠道'));
     await tester.pumpAndSettle();
     expect(find.text('第二渠道'), findsNothing);
     await tester.tap(find.byTooltip('返回渠道列表'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('second-model'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('second-model'));
+    await tester.pumpAndSettle();
+    expect(await profileStore.loadActiveId(), 'second');
+    expect(find.byType(TextField), findsNothing);
     await tester.tap(find.text('第二渠道'));
     await tester.pumpAndSettle();
 
@@ -456,7 +462,7 @@ void main() {
     await tester.tap(find.text('保存配置'));
     await tester.pumpAndSettle();
     expect(keys.values['repair'], 'replacement-key');
-    expect(find.text('我的渠道'), findsOneWidget);
+    expect(find.text('我的模型'), findsOneWidget);
     expect(await store.loadProfiles(), hasLength(1));
   });
 

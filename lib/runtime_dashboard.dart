@@ -5,7 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
+import 'chat_client.dart';
 import 'model_catalog.dart';
+import 'model_routes.dart';
 import 'model_profile_store.dart';
 import 'settings_ui.dart';
 
@@ -26,12 +28,14 @@ class RuntimeDashboard extends StatefulWidget {
     this.profileLoader,
     this.keyLoader,
     this.catalogLoader,
+    this.chatClient,
   });
 
   final RuntimeStatusLoader? runtimeLoader;
   final DashboardProfileLoader? profileLoader;
   final DashboardKeyLoader? keyLoader;
   final DashboardCatalogLoader? catalogLoader;
+  final StreamingChatClient? chatClient;
 
   @override
   State<RuntimeDashboard> createState() => _RuntimeDashboardState();
@@ -59,6 +63,7 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
   bool _checking = false;
   int _checkGeneration = 0;
   http.Client? _client;
+  ChatCancellation? _probe;
 
   bool get _routeCurrent => ModalRoute.of(context)?.isCurrent ?? true;
   bool get _active => mounted && _foreground && _visible && _routeCurrent;
@@ -104,6 +109,8 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
 
   void _cancelCheck() {
     _checkGeneration++;
+    _probe?.cancel();
+    _probe = null;
     _client?.close();
     _client = null;
     _checking = false;
@@ -225,7 +232,35 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
     return _storage.read(key: 'model.apiKey');
   }
 
-  Future<void> _checkConnection() async {
+  static const _testText = '请只回复：你好';
+
+  Future<void> _confirmChat(ModelProfile target) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('测试模型对话？'),
+        scrollable: true,
+        content: Text(
+          '向 ${_host(target.endpoint)} 的 ${target.model} 发送一条测试消息：“$_testText”。不附带对话、图片或人格资料。服务商可能按用量计费。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('发送测试'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || !_foreground || !_routeCurrent) return;
+    if (!_visible) _tick();
+    if (_sameProfile(target, _profile)) await _checkConnection(chat: true);
+  }
+
+  Future<void> _checkConnection({bool chat = false}) async {
     if (!_active || _checking) return;
     final profile = _profile;
     if (profile == null) return;
@@ -260,17 +295,51 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
           uri.userInfo.isNotEmpty) {
         throw const FormatException('Invalid endpoint');
       }
-      final models =
-          await (widget.catalogLoader?.call(profile, key, client) ??
-              ModelCatalogService(client: client).listModels(
-                protocol: profile.protocol,
-                baseUri: uri,
-                apiKey: key,
-              ));
-      result = models.isEmpty
-          ? '服务已响应，但模型列表为空；无法确认推理可用'
-          : '服务可达 · 模型目录返回 ${models.length} 个\n'
-                '${models.any((m) => m.id == profile.model) ? '当前型号在目录中' : '当前型号未在目录中'}；仅供参考，未验证推理';
+      if (chat) {
+        if (key.isEmpty && profile.protocol != 'ollama') {
+          throw const ChatRequestException('请在模型设置中填写 API Key');
+        }
+        final cancel = _probe = ChatCancellation();
+        final transport =
+            widget.chatClient ?? DefaultChatClient(clientFactory: () => client);
+        final response = await transport
+            .stream(
+              ModelRoutes(uri, profile.protocol).chat(profile.model),
+              key,
+              {
+                'model': profile.model,
+                'protocol': profile.protocol,
+                'system': '',
+                'messages': const [
+                  {'role': 'user', 'content': _testText},
+                ],
+              },
+              cancellation: cancel,
+            )
+            .join()
+            .timeout(
+              const Duration(seconds: 45),
+              onTimeout: () {
+                cancel.cancel();
+                throw const ChatRequestException('测试对话超时，请检查服务地址和模型');
+              },
+            );
+        result = response.trim().isEmpty ? '测试未收到文字回复' : '对话已接通 · 当前模型已返回文字';
+      } else {
+        final models =
+            await (widget.catalogLoader?.call(profile, key, client) ??
+                ModelCatalogService(client: client).listModels(
+                  protocol: profile.protocol,
+                  baseUri: uri,
+                  apiKey: key,
+                ));
+        result = models.isEmpty
+            ? '服务已响应，但模型列表为空；无法确认推理可用'
+            : '服务可达 · 模型目录返回 ${models.length} 个\n'
+                  '${models.any((m) => m.id == profile.model) ? '当前型号在目录中' : '当前型号未在目录中'}；仅供参考，未验证推理';
+      }
+    } on ChatRequestException catch (error) {
+      result = '对话测试失败 · ${error.message}';
     } on ModelCatalogException catch (error) {
       final code = error.statusCode;
       result = switch (code) {
@@ -279,7 +348,7 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
         _ => '连接失败或模型目录不可用，请检查配置和网络',
       };
     } catch (_) {
-      result = '不可达或模型列表不可用，请检查配置、网络和服务';
+      result = chat ? '对话测试失败，请检查地址、协议和密钥' : '不可达或模型列表不可用，请检查配置、网络和服务';
     }
     try {
       if (!valid()) return;
@@ -302,6 +371,7 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
       client.close();
       if (check == _checkGeneration) {
         _client = null;
+        _probe = null;
         if (mounted) setState(() => _checking = false);
       }
     }
@@ -459,14 +529,26 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
             ],
             if (_checkedAt != null) Text('检查时间 ${_time(_checkedAt!)}'),
             const SizedBox(height: 12),
-            OutlinedButton.icon(
-              onPressed: configured && !_checking ? _checkConnection : null,
-              icon: const Icon(Icons.network_check),
-              label: const Text('检查连接'),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: configured && !_checking ? _checkConnection : null,
+                  icon: const Icon(Icons.network_check),
+                  label: const Text('检查连接'),
+                ),
+                if (configured && profile.model.isNotEmpty)
+                  FilledButton.tonalIcon(
+                    onPressed: _checking ? null : () => _confirmChat(profile),
+                    icon: const Icon(Icons.chat_outlined),
+                    label: const Text('测试对话'),
+                  ),
+              ],
             ),
             const SizedBox(height: 8),
             Text(
-              configured ? '只在点击时读取模型目录，不发送对话内容。' : '在设置 → 在线模型中添加渠道。',
+              configured ? '检查连接只读取目录，测试对话会在确认后发送一条短消息。' : '在设置 → 在线模型中添加渠道。',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ],

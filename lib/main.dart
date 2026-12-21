@@ -15,6 +15,8 @@ import 'chat_history_store.dart';
 export 'chat_client.dart';
 
 import 'model_catalog.dart';
+import 'model_groups.dart';
+import 'model_routes.dart';
 import 'model_profile_store.dart';
 import 'pet_settings.dart';
 import 'permission_settings.dart';
@@ -90,11 +92,19 @@ class _DragonboneAppState extends State<DragonboneApp> {
       colorScheme: ColorScheme.fromSeed(
         seedColor: blue,
         brightness: brightness,
-        surface: light ? const Color(0xFFF5F6FA) : const Color(0xFF151923),
+        surface: light ? const Color(0xFFF5F6FA) : const Color(0xFF1B1E26),
+        surfaceContainerLow: light ? null : const Color(0xFF20242E),
+        surfaceContainer: light ? null : const Color(0xFF252A35),
+        surfaceContainerHigh: light ? null : const Color(0xFF2A303D),
+        primary: light ? null : const Color(0xFFB2C6FF),
+        primaryContainer: light ? null : const Color(0xFF304570),
+        onPrimaryContainer: light ? null : const Color(0xFFE5ECFF),
+        onSurfaceVariant: light ? null : const Color(0xFFC0C6D5),
+        outlineVariant: light ? null : const Color(0xFF404754),
       ),
       scaffoldBackgroundColor: light
           ? const Color(0xFFF5F6FA)
-          : const Color(0xFF151923),
+          : const Color(0xFF12151B),
       textTheme: base.textTheme.apply(
         bodyColor: light ? const Color(0xFF202431) : const Color(0xFFF1F2F7),
         displayColor: light ? const Color(0xFF202431) : const Color(0xFFF1F2F7),
@@ -127,6 +137,23 @@ class OnboardingScreen extends StatefulWidget {
   State<OnboardingScreen> createState() => _OnboardingScreenState();
 }
 
+Route<void> _floatingChatRoute() => PageRouteBuilder<void>(
+  opaque: false,
+  barrierColor: const Color(0x66060912),
+  pageBuilder: (_, _, _) => const ChatScreen(floating: true),
+  transitionDuration: const Duration(milliseconds: 210),
+  transitionsBuilder: (_, animation, _, child) => FadeTransition(
+    opacity: animation,
+    child: SlideTransition(
+      position: Tween(
+        begin: const Offset(0, .045),
+        end: Offset.zero,
+      ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic)),
+      child: child,
+    ),
+  ),
+);
+
 class ChatScreen extends StatefulWidget {
   const ChatScreen({
     super.key,
@@ -134,12 +161,14 @@ class ChatScreen extends StatefulWidget {
     this.keyStore = const SecureApiKeyStore(),
     this.historyStore = const ChatHistoryStore(),
     this.voiceController,
+    this.floating = false,
   });
 
   final ChatClient client;
   final ApiKeyStore keyStore;
   final ChatHistoryStore historyStore;
   final VoiceController? voiceController;
+  final bool floating;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -169,6 +198,10 @@ class _ChatScreenState extends State<ChatScreen>
   bool _voiceUsed = false;
   int _recognitionEpoch = 0;
   String? _lastSpeechError;
+  ModelProfile? _currentModel;
+  bool _switching = false;
+  bool _expanded = false;
+  double _vertical = .45;
 
   @override
   void initState() {
@@ -177,6 +210,87 @@ class _ChatScreenState extends State<ChatScreen>
     _speech = SpeechPlayback(_voice)..addListener(_speechChanged);
     WidgetsBinding.instance.addObserver(this);
     _loadHistory();
+    _refreshModel();
+  }
+
+  Future<void> _refreshModel() async {
+    try {
+      final current = await ModelProfileStore().loadActiveProfile();
+      if (mounted) setState(() => _currentModel = current);
+    } catch (_) {
+      if (mounted) _notice('读取模型配置失败，请重新打开模型设置');
+    }
+  }
+
+  Future<void> _manageModels() async {
+    if (_sending || _recognizing) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => ModelSettingsScreen(keyStore: widget.keyStore),
+      ),
+    );
+    if (mounted) await _refreshModel();
+  }
+
+  Future<void> _chooseModel() async {
+    if (_sending || _recognizing || _switching) return;
+    FocusScope.of(context).unfocus();
+    setState(() => _switching = true);
+    try {
+      final store = await ModelProfileStore.open();
+      final profiles = await store.loadProfiles();
+      final active = await store.loadActiveId();
+      if (!mounted) return;
+      if (profiles.isEmpty) {
+        await _manageModels();
+        return;
+      }
+      final choice = await showModalBottomSheet<ModelChoice>(
+        context: context,
+        showDragHandle: true,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (context) => Theme(
+          data: settingsTheme(Theme.of(context)),
+          child: SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * .76,
+              ),
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                children: [
+                  ModelGroups(
+                    profiles: profiles,
+                    activeId: active ?? '',
+                    busy: false,
+                    onSelect: (choice) => Navigator.pop(context, choice),
+                  ),
+                  const SizedBox(height: 14),
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.pop(context, ('', '')),
+                    icon: const Icon(Icons.tune_rounded),
+                    label: const Text('管理模型'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      if (!mounted || choice == null) return;
+      if (choice.$1.isEmpty) {
+        await _manageModels();
+      } else {
+        final selected = await store.activateModel(choice.$1, choice.$2);
+        if (mounted) setState(() => _currentModel = selected);
+      }
+    } catch (_) {
+      if (mounted) _notice('切换模型失败，请检查已保存的模型');
+    } finally {
+      if (mounted) setState(() => _switching = false);
+    }
   }
 
   @override
@@ -375,6 +489,7 @@ class _ChatScreenState extends State<ChatScreen>
   Future<void> _send() async {
     final text = _input.text.trim();
     if (!_historyReady ||
+        _switching ||
         _sending ||
         _recognizing ||
         (text.isEmpty && _pendingImages.isEmpty)) {
@@ -392,6 +507,7 @@ class _ChatScreenState extends State<ChatScreen>
       final profileStore = await ModelProfileStore.open();
       final profile = await profileStore.loadActiveProfile();
       if (!_isCurrent(epoch)) return;
+      if (profile != _currentModel) setState(() => _currentModel = profile);
       final activeId = profile?.id ?? 'default';
       final endpoint =
           profile?.endpoint ?? prefs.getString('model.endpoint') ?? '';
@@ -404,7 +520,7 @@ class _ChatScreenState extends State<ChatScreen>
       } catch (_) {
         if (!_isCurrent(epoch)) return;
         if (protocol != 'ollama') {
-          _notice('无法读取当前渠道的 API Key，请回到模型设置检查');
+          _modelError('无法读取当前渠道的 API Key，请回到模型设置检查');
           return;
         }
       }
@@ -412,23 +528,17 @@ class _ChatScreenState extends State<ChatScreen>
       if (endpoint.isEmpty ||
           model.isEmpty ||
           (protocol != 'ollama' && key.isEmpty)) {
-        _notice('请先到设置 → 在线模型填写服务地址、模型名和 API Key');
+        _modelError('请先到设置 → 在线模型填写服务地址、模型名和 API Key');
         return;
       }
       final uri = Uri.tryParse(endpoint);
       if (uri == null ||
           !uri.hasAuthority ||
           !{'http', 'https'}.contains(uri.scheme)) {
-        _notice('在线模型服务地址无效，请回到设置检查');
+        _modelError('在线模型服务地址无效，请回到设置检查');
         return;
       }
-      final root = uri.path.replaceFirst(RegExp(r'/$'), '');
-      final requestUri = switch (protocol) {
-        'anthropic' => uri.replace(path: '$root/v1/messages'),
-        'gemini' => uri.replace(path: '$root/models/$model:generateContent'),
-        'ollama' => uri.replace(path: '$root/api/chat'),
-        _ => uri.replace(path: '$root/chat/completions'),
-      };
+      final requestUri = ModelRoutes(uri, protocol).chat(model);
       final name = prefs.getString('persona.name') ?? '龙骨';
       final personality = prefs.getString('persona.personality') ?? '';
       final address = prefs.getString('persona.address') ?? '';
@@ -516,7 +626,7 @@ class _ChatScreenState extends State<ChatScreen>
       setState(() => _settleInterruptedTurn(restoreDraft: true));
       _saveHistory();
       if (error is! ChatRequestCancelled) {
-        _notice(
+        _modelError(
           error is ChatRequestException ? error.message : '请求未完成，请检查网络和模型服务设置',
         );
       }
@@ -647,6 +757,19 @@ class _ChatScreenState extends State<ChatScreen>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
+  void _modelError(String text) {
+    if (!mounted || _disposed) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(text),
+          duration: const Duration(seconds: 8),
+          action: SnackBarAction(label: '模型设置', onPressed: _manageModels),
+        ),
+      );
+  }
+
   Widget _messageBubble(_ChatMessage message) {
     final scheme = Theme.of(context).colorScheme;
     return Align(
@@ -656,7 +779,12 @@ class _ChatScreenState extends State<ChatScreen>
         margin: const EdgeInsets.only(bottom: 10),
         padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
         decoration: BoxDecoration(
-          color: message.isUser ? scheme.primaryContainer : scheme.surface,
+          color: message.isUser
+              ? scheme.primaryContainer
+              : scheme.surfaceContainerLow,
+          border: Border.all(
+            color: scheme.outlineVariant.withValues(alpha: .45),
+          ),
           borderRadius: BorderRadius.circular(18),
         ),
         child: Column(
@@ -685,6 +813,8 @@ class _ChatScreenState extends State<ChatScreen>
                 '图片未保存（${message.imageCount} 张）',
                 style: TextStyle(color: scheme.onSurfaceVariant),
               ),
+            if (message.imageCount > 0 && message.images.isEmpty)
+              Text('恢复的图片不会重新发送', style: Theme.of(context).textTheme.bodySmall),
             if (message.text.isNotEmpty) ...[
               if (message.imageCount > 0) const SizedBox(height: 7),
               SelectableText(message.text),
@@ -729,10 +859,110 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    final chat = _chatScaffold(context);
+    if (!widget.floating) return chat;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final full =
+        _expanded || keyboard > 0 || MediaQuery.sizeOf(context).height < 540;
+    return SafeArea(
+      child: LayoutBuilder(
+        builder: (context, bounds) {
+          final gap = full ? 0.0 : bounds.maxHeight * .14;
+          return Align(
+            alignment: Alignment(0, full ? 0 : _vertical),
+            child: SizedBox(
+              height: bounds.maxHeight - gap,
+              width: full
+                  ? bounds.maxWidth
+                  : (bounds.maxWidth - 20).clamp(0, 640).toDouble(),
+              child: Material(
+                elevation: full ? 0 : 16,
+                color: Theme.of(context).scaffoldBackgroundColor,
+                borderRadius: BorderRadius.circular(full ? 0 : 26),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: [
+                    SizedBox(
+                      height: full ? 0 : 24,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onVerticalDragUpdate: (details) {
+                          if (gap > 0) {
+                            setState(
+                              () => _vertical =
+                                  (_vertical + 2 * details.delta.dy / gap)
+                                      .clamp(-1, 1),
+                            );
+                          }
+                        },
+                        child: Center(
+                          child: Container(
+                            width: 38,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .outlineVariant,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(child: chat),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _chatScaffold(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('和龙骨聊聊'),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      titleSpacing: 4,
+      title: Tooltip(
+        message: '切换模型',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: _sending || _recognizing || _switching ? null : _chooseModel,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    _currentModel?.model.isNotEmpty == true
+                        ? _currentModel!.model
+                        : '选择模型',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                const Icon(Icons.keyboard_arrow_down_rounded, size: 20),
+              ],
+            ),
+          ),
+        ),
+      ),
       actions: [
+        if (widget.floating)
+          IconButton(
+            tooltip: _expanded ? '恢复悬浮' : '展开聊天',
+            onPressed: () => setState(() => _expanded = !_expanded),
+            icon: Icon(
+              _expanded
+                  ? Icons.fullscreen_exit_rounded
+                  : Icons.fullscreen_rounded,
+            ),
+          ),
         IconButton(
           onPressed: _confirmClear,
           tooltip: '清空当前会话',
@@ -742,14 +972,20 @@ class _ChatScreenState extends State<ChatScreen>
     ),
     body: Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-          child: Text(
-            '仅文本保存在本机，图片不落盘；恢复的图片不会重新发送',
-            style: Theme.of(context).textTheme.bodySmall,
-            textAlign: TextAlign.center,
+        if (MediaQuery.viewInsetsOf(context).bottom == 0 &&
+            MediaQuery.sizeOf(context).height > 480)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Text(
+              _currentModel == null
+                  ? '点击顶部选择模型'
+                  : '${_currentModel!.label} · 发送时会附带当前对话上下文',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall,
+              textAlign: TextAlign.center,
+            ),
           ),
-        ),
         if (_historyStatus != null)
           Padding(
             padding: const EdgeInsets.all(8),
@@ -763,10 +999,10 @@ class _ChatScreenState extends State<ChatScreen>
               ? const Center(child: CircularProgressIndicator())
               : _messages.isEmpty
               ? const Center(
-                  child: Padding(
+                  child: SingleChildScrollView(
                     padding: EdgeInsets.all(28),
                     child: Text(
-                      '对话使用你配置的在线模型。\n发送消息，开始和龙骨聊聊。',
+                      '和龙骨聊聊\n\n仅保存本机文字记录，图片不落盘。',
                       textAlign: TextAlign.center,
                     ),
                   ),
@@ -796,8 +1032,24 @@ class _ChatScreenState extends State<ChatScreen>
           ),
         SafeArea(
           top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+          child: Container(
+            key: const ValueKey('floating-composer'),
+            margin: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surfaceContainer,
+              border: Border.all(
+                color: Theme.of(context).colorScheme.outlineVariant,
+              ),
+              borderRadius: BorderRadius.circular(28),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x23000000),
+                  offset: Offset(0, 5),
+                  blurRadius: 18,
+                ),
+              ],
+            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -842,12 +1094,16 @@ class _ChatScreenState extends State<ChatScreen>
                         controller: _input,
                         readOnly: _sending,
                         minLines: 1,
-                        maxLines: 4,
+                        maxLines: MediaQuery.viewInsetsOf(context).bottom > 0
+                            ? 2
+                            : 4,
                         textInputAction: TextInputAction.send,
                         onSubmitted: (_) => _send(),
                         decoration: const InputDecoration(
                           hintText: '发消息给龙骨',
-                          border: OutlineInputBorder(),
+                          border: InputBorder.none,
+                          isDense: true,
+                          hintMaxLines: 1,
                         ),
                       ),
                     ),
@@ -1113,9 +1369,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (action == 'chat' && mounted && !_openingChat) {
         _openingChat = true;
         try {
-          await Navigator.of(context).push<void>(
-            MaterialPageRoute<void>(builder: (_) => const ChatScreen()),
-          );
+          await Navigator.of(context).push<void>(_floatingChatRoute());
         } finally {
           _openingChat = false;
         }
@@ -1318,9 +1572,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
                 const SizedBox(height: 16),
                 FilledButton.icon(
-                  onPressed: () => Navigator.of(context).push<void>(
-                    MaterialPageRoute<void>(builder: (_) => const ChatScreen()),
-                  ),
+                  onPressed: () =>
+                      Navigator.of(context).push<void>(_floatingChatRoute()),
                   icon: const Icon(Icons.chat_bubble_outline_rounded),
                   label: const Text('和龙骨聊聊'),
                 ),
@@ -2031,16 +2284,8 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       } catch (_) {
         storageWarning = '安全存储暂不可用；已有 API Key 未被更改，可重新输入后保存。';
       }
-      try {
-        final store = await ModelProfileStore.open();
-        await store.selectProfile(id);
-      } catch (_) {
-        _notice('无法切换渠道，请重试');
-        return;
-      }
       if (!mounted) return;
       setState(() {
-        _activeProfileId = id;
         _editingProfileId = id;
         _provider.text = profile.label;
         _protocol = profile.protocol;
@@ -2073,6 +2318,50 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       _storageWarning = null;
       _showEditor = true;
     });
+  }
+
+  Future<void> _activate(ModelChoice choice) async {
+    if (_busy) return;
+    setState(() => _saving = true);
+    try {
+      final store = await ModelProfileStore.open();
+      final selected = await store.activateModel(choice.$1, choice.$2);
+      final profiles = await store.loadProfiles();
+      if (!mounted) return;
+      setState(() {
+        _profiles = profiles;
+        _activeProfileId = selected.id;
+      });
+    } catch (_) {
+      _notice('无法切换模型，请重新打开模型列表');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _moveModel(ModelProfile profile, String model) async {
+    if (_busy) return;
+    final name = await showDialog<String>(
+      context: context,
+      builder: (_) => ModelGroupDialog(
+        names: _profiles.expand((p) => p.modelGroups.values).toSet(),
+        initial: profile.modelGroups[model] ?? '',
+      ),
+    );
+    if (!mounted || name == null || _busy) return;
+    final groups = {...profile.modelGroups}..remove(model);
+    if (name.isNotEmpty) groups[model] = name;
+    setState(() => _saving = true);
+    try {
+      final store = await ModelProfileStore.open();
+      await store.saveProfile(profile.copyWith(modelGroups: groups));
+      final profiles = await store.loadProfiles();
+      if (mounted) setState(() => _profiles = profiles);
+    } catch (_) {
+      _notice('无法保存分组，请重试');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   void _backToChannels() {
@@ -2156,6 +2445,12 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
         endpoint: endpoint,
         model: model,
         models: _modelsInDraft,
+        modelGroups:
+            _profiles
+                .where((p) => p.id == _editingProfileId)
+                .firstOrNull
+                ?.modelGroups ??
+            const {},
       );
       await store.saveProfile(profile);
       await store.selectProfile(_editingProfileId);
@@ -2181,6 +2476,13 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     }
   }
 
+  Future<String> _editorKey() async {
+    if (_apiKey.text.trim().isNotEmpty) return _apiKey.text.trim();
+    if (_protocol == 'ollama' && !_hasSavedKey) return '';
+    return (await widget.keyStore.read(profileId: _editingProfileId) ?? '')
+        .trim();
+  }
+
   Future<void> _checkConnection() async {
     if (_busy) return;
     final endpoint = _endpoint.text.trim();
@@ -2197,29 +2499,19 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     }
     setState(() => _checking = true);
     try {
-      final key = _apiKey.text.trim().isNotEmpty
-          ? _apiKey.text.trim()
-          : _protocol == 'ollama'
-          ? ''
-          : (await widget.keyStore.read(profileId: _editingProfileId) ?? '');
+      final key = await _editorKey();
       if (_protocol != 'ollama' && key.isEmpty) {
         _notice('请填写 API Key');
         return;
       }
-      final root = uri.path.replaceFirst(RegExp(r'/$'), '');
-      final checkUri = switch (_protocol) {
-        'anthropic' => uri.replace(path: '$root/v1/models'),
-        'gemini' => uri.replace(path: '$root/models'),
-        'ollama' => uri.replace(path: '$root/api/tags'),
-        _ => uri.replace(path: '$root/models'),
-      };
+      final checkUri = ModelRoutes(uri, _protocol).catalog;
       final statusCode = await widget.connectionProbe(
         checkUri,
         key,
         protocol: _protocol,
       );
       if (statusCode >= 200 && statusCode < 300) {
-        _notice('服务已连接；请确认服务端支持模型 ${_model.text.trim()}');
+        _notice('模型目录可达，尚未验证聊天回复');
       } else if (statusCode == 401 || statusCode == 403) {
         _notice('服务已响应，但 API Key 无效或没有访问权限');
       } else {
@@ -2247,11 +2539,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     setState(() => _loadingModels = true);
     final catalog = widget.modelLoader == null ? ModelCatalogService() : null;
     try {
-      final key = _apiKey.text.trim().isNotEmpty
-          ? _apiKey.text.trim()
-          : _protocol == 'ollama'
-          ? ''
-          : (await widget.keyStore.read(profileId: _editingProfileId) ?? '');
+      final key = await _editorKey();
       if (_protocol != 'ollama' && key.isEmpty) {
         _notice('请先填写 API Key');
         return;
@@ -2333,8 +2621,8 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     children: [
       const _FormIntro(
         icon: Icons.hub_outlined,
-        title: '模型渠道',
-        detail: '管理模型服务，添加渠道时选择协议。',
+        title: '模型服务',
+        detail: '点圆点切换聊天模型，点模型旁的菜单调整分组。',
       ),
       const SizedBox(height: 18),
       FilledButton.icon(
@@ -2343,82 +2631,16 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
         label: const Text('添加渠道'),
       ),
       const SizedBox(height: 18),
-      Row(
-        children: [
-          Expanded(
-            child: Text('我的渠道', style: Theme.of(context).textTheme.titleMedium),
-          ),
-          Text(
-            '${_profiles.length}',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
+      ModelGroups(
+        profiles: _profiles,
+        activeId: _activeProfileId,
+        busy: _busy,
+        onSelect: _activate,
+        onEdit: _selectProfile,
+        onGroup: _moveModel,
       ),
-      const SizedBox(height: 8),
-      if (_profiles.isEmpty)
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(
-              '还没有模型渠道，点击“添加渠道”开始配置。',
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-          ),
-        )
-      else
-        Card(
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              for (var index = 0; index < _profiles.length; index++) ...[
-                if (index > 0) const Divider(height: 1),
-                ListTile(
-                  leading: Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: Theme.of(context).colorScheme.outlineVariant,
-                      ),
-                    ),
-                    child: Icon(_protocolIcon(_profiles[index].protocol)),
-                  ),
-                  title: Text(_profiles[index].label),
-                  subtitle: Text(
-                    '${_protocolName(_profiles[index].protocol)} · '
-                    '已添加 ${_profiles[index].availableModels.length} 个模型\n'
-                    '当前模型：${_profiles[index].model.isEmpty ? '尚未配置' : _profiles[index].model}',
-                  ),
-                  trailing: _profiles[index].id == _activeProfileId
-                      ? const Tooltip(
-                          message: '当前使用',
-                          child: Icon(Icons.check_circle_rounded),
-                        )
-                      : const Icon(Icons.chevron_right_rounded),
-                  onTap: _busy
-                      ? null
-                      : () => _selectProfile(_profiles[index].id),
-                ),
-              ],
-            ],
-          ),
-        ),
     ],
   );
-
-  static String _protocolName(String protocol) => switch (protocol) {
-    'anthropic' => 'Anthropic Messages',
-    'gemini' => 'Google Gemini',
-    'ollama' => 'Ollama 本地服务',
-    _ => 'OpenAI 兼容',
-  };
-
-  static IconData _protocolIcon(String protocol) => switch (protocol) {
-    'anthropic' => Icons.auto_awesome_outlined,
-    'gemini' => Icons.language_rounded,
-    'ollama' => Icons.computer_rounded,
-    _ => Icons.hub_outlined,
-  };
 
   @override
   Widget build(BuildContext context) => Theme(

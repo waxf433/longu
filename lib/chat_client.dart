@@ -159,7 +159,14 @@ class DefaultChatClient implements StreamingChatClient {
           throw const ChatRequestException('模型服务拒绝了 API Key，请检查密钥和权限');
         }
         if (response.statusCode < 200 || response.statusCode >= 300) {
-          throw ChatRequestException('模型服务返回 HTTP ${response.statusCode}');
+          final hint = switch (response.statusCode) {
+            400 || 422 => '，请核对协议、模型名称、输入长度及图片支持',
+            404 || 405 => '，请核对接口地址、协议及模型名称',
+            413 => '，请缩短对话或减少图片',
+            429 => '，请求过多或额度不足，请检查配额',
+            _ => '',
+          };
+          throw ChatRequestException('模型服务返回 HTTP ${response.statusCode}$hint');
         }
         input = StreamIterator(response.stream);
         final parser = _ResponseParser(protocol);
@@ -315,6 +322,8 @@ class _ResponseParser {
   int _eventBytes = 0;
   bool _skipLf = false;
   bool _firstLine = true;
+  bool? _plainJson;
+  final _document = StringBuffer();
   bool finished = false;
   ChatRequestException? terminalError;
 
@@ -350,6 +359,9 @@ class _ResponseParser {
   List<String> end() {
     final deltas = <String>[];
     if (_line.isNotEmpty) deltas.addAll(_acceptLine());
+    if (_plainJson == true) {
+      deltas.addAll(_decode(_document.toString(), document: true));
+    }
     // An SSE frame without its blank-line delimiter is incomplete.
     return deltas;
   }
@@ -365,6 +377,19 @@ class _ResponseParser {
     if (protocol == 'ollama') {
       if (line.trim().isEmpty) return [];
       return _decode(line);
+    }
+    // Not all compatible gateways honor stream:true or set Content-Type.
+    // Decide once from the first non-blank line. Never retry a billable POST.
+    if (_plainJson == null && line.trim().isNotEmpty) {
+      _plainJson = line.trimLeft().startsWith('{');
+    }
+    if (_plainJson == true) {
+      _eventBytes += size + 1;
+      if (_eventBytes > DefaultChatClient._limit) {
+        throw const ChatRequestException('模型响应超过大小限制');
+      }
+      _document.writeln(line);
+      return [];
     }
     if (line.isEmpty) {
       final data = _data.join('\n');
@@ -392,7 +417,11 @@ class _ResponseParser {
     return [];
   }
 
-  List<String> _decode(String data, {String event = ''}) {
+  List<String> _decode(
+    String data, {
+    String event = '',
+    bool document = false,
+  }) {
     if (data == '[DONE]' && protocol != 'ollama') {
       if (protocol != 'anthropic' && protocol != 'gemini') {
         finished = true;
@@ -406,6 +435,19 @@ class _ResponseParser {
     }
     switch (protocol) {
       case 'anthropic':
+        if (document && decoded['content'] is List) {
+          finished = true;
+          _finish(
+            decoded['stop_reason'],
+            successful: const {'end_turn', 'stop_sequence'},
+          );
+          return (decoded['content'] as List)
+              .whereType<Map>()
+              .where((block) => block['type'] == 'text')
+              .map((block) => block['text'])
+              .whereType<String>()
+              .toList();
+        }
         if (decoded['type'] == 'message_stop' || event == 'message_stop') {
           finished = true;
           return [];
@@ -439,6 +481,7 @@ class _ResponseParser {
         if (candidates is! List || candidates.isEmpty) return [];
         final candidate = candidates.first;
         if (candidate is! Map) throw const FormatException();
+        if (document) finished = true;
         _finish(candidate['finishReason'], successful: const {'STOP'});
         final content = candidate['content'];
         final parts = content is Map ? content['parts'] : null;
@@ -463,6 +506,20 @@ class _ResponseParser {
           choice['finish_reason'],
           successful: const {'stop', 'tool_calls', 'function_call'},
         );
+        final message = choice['message'];
+        if (message is Map && choice['delta'] == null) {
+          if (document) finished = true;
+          final content = message['content'];
+          if (content is List) {
+            return content
+                .whereType<Map>()
+                .where((p) => p['type'] == 'text')
+                .map((part) => part['text'])
+                .whereType<String>()
+                .toList();
+          }
+          return content is String ? [content] : [];
+        }
         final delta = choice['delta'];
         final text = delta is Map ? delta['content'] : null;
         return text is String ? [text] : [];
