@@ -29,22 +29,24 @@ void main() {
     expect(find.text('权限在需要时再开启'), findsOneWidget);
     await tester.tap(find.text('进入龙骨'));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('启用悬浮桌宠'), 250);
     expect(find.text('启用悬浮桌宠'), findsOneWidget);
   });
 
-  testWidgets('home screen presents the pet and honest capability states', (
+  testWidgets('home focuses on the pet without permission introductions', (
     tester,
   ) async {
     await tester.pumpWidget(const DragonboneApp());
     await tester.pumpAndSettle();
 
     expect(find.text('龙骨'), findsWidgets);
+    await tester.scrollUntilVisible(find.text('启用悬浮桌宠'), 250);
     expect(find.text('启用悬浮桌宠'), findsOneWidget);
-    expect(find.text('语音唤醒'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('Root / Sui'), 240);
-    expect(find.text('Linux 环境'), findsOneWidget);
-    expect(find.text('Root / Sui'), findsOneWidget);
-    expect(find.text('未授权'), findsOneWidget);
+    expect(find.text('语音唤醒'), findsNothing);
+    expect(find.text('能力状态'), findsNothing);
+    expect(find.text('Linux 环境'), findsNothing);
+    expect(find.text('Root / Sui'), findsNothing);
+    expect(find.textContaining('原创轻柔卡片风格'), findsNothing);
   });
 
   testWidgets('glass settings button opens grouped settings', (tester) async {
@@ -61,7 +63,7 @@ void main() {
     expect(find.text('亮色'), findsOneWidget);
     expect(find.text('暗色'), findsOneWidget);
 
-    await tester.tap(find.text('暗色'));
+    await tester.tap(find.widgetWithText(ChoiceChip, '暗色'));
     await tester.pumpAndSettle();
     expect(
       Theme.of(tester.element(find.byType(SettingsScreen))).brightness,
@@ -81,6 +83,7 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
             calls.add(call.method);
+            if (call.method == 'canDrawOverlays') return false;
             if (call.method == 'consumePendingPetAction') return null;
             if (call.method == 'interactWithPet') petCount++;
             return <String, Object>{
@@ -100,12 +103,13 @@ void main() {
       );
       await tester.pumpWidget(const DragonboneApp());
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(find.text('摸摸 2'), 160);
+      await tester.scrollUntilVisible(find.text('摸摸 2').hitTestable(), 160);
       await tester.tap(find.text('摸摸 2'));
       await tester.pumpAndSettle();
       expect(find.text('摸摸 3'), findsOneWidget);
       expect(find.text('摸摸收到啦'), findsOneWidget);
       expect(calls, contains('interactWithPet'));
+      await tester.scrollUntilVisible(find.text('外观与互动').hitTestable(), 160);
       await tester.tap(find.text('外观与互动'));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(find.text('自由活动'), 160);
@@ -120,6 +124,7 @@ void main() {
     var pending = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'canDrawOverlays') return false;
           if (call.method == 'consumePendingPetAction') {
             if (!pending) return null;
             pending = false;

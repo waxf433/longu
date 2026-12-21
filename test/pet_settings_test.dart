@@ -228,14 +228,58 @@ Widget _screen({
   );
 }
 
+Future<void> _scrollTo(WidgetTester tester, Finder finder, double delta) async {
+  await tester.scrollUntilVisible(finder, delta);
+  // A grouped card can build its controls before they enter the viewport.
+  // Let the final ensureVisible jump complete layout before tapping them.
+  await tester.pumpAndSettle();
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+}
+
 Future<void> _openPack(WidgetTester tester) async {
-  await tester.scrollUntilVisible(find.text('导入 ZIP 角色包'), 160);
+  await _scrollTo(tester, find.text('导入 ZIP 角色包'), 160);
   await tester.ensureVisible(find.text('导入 ZIP 角色包'));
   await tester.tap(find.text('导入 ZIP 角色包'));
   await tester.pumpAndSettle();
 }
 
 void main() {
+  testWidgets('narrow pet settings keep all groups and actions reachable', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final pet = _FakeController();
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(1.8)),
+          child: child!,
+        ),
+        home: PetSettingsScreen(controller: pet),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final text in [
+      '角色预览',
+      '动画角色包',
+      '填满裁切',
+      '自由活动',
+      '长按菜单',
+      '保存外观设置',
+      '玩耍',
+    ]) {
+      await _scrollTo(tester, find.text(text), 200);
+      expect(find.text(text).hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+    await tester.tap(find.text('玩耍'));
+    await tester.pumpAndSettle();
+    expect(pet.interactions, ['play']);
+  });
+
   test('frame rate defaults, clamps, copies and roundtrips', () {
     expect(const PetState().frameRate, 60);
     expect(PetState.fromMap(null).frameRate, 60);
@@ -308,7 +352,7 @@ void main() {
       await tester.pumpWidget(_screen(controller: pet));
       await tester.pumpAndSettle();
       final sliderFinder = find.byKey(const ValueKey('pet-frame-rate'));
-      await tester.scrollUntilVisible(sliderFinder, 160);
+      await _scrollTo(tester, sliderFinder, 160);
       var slider = tester.widget<Slider>(sliderFinder);
       expect(slider.min, 15);
       expect(slider.max, 120);
@@ -334,7 +378,7 @@ void main() {
     final pet = _FakeController(saveGate: gate);
     await tester.pumpWidget(_screen(controller: pet));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(find.text('120 Hz'), 160);
+    await _scrollTo(tester, find.text('120 Hz'), 160);
     await tester.ensureVisible(find.text('120 Hz'));
     final select = tester
         .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '120 Hz'))
@@ -372,7 +416,7 @@ void main() {
         await tester.pumpWidget(_screen(controller: pet));
         await tester.pumpAndSettle();
         if (readFails) pet.readError = StateError('read offline');
-        await tester.scrollUntilVisible(find.text('120 Hz'), 160);
+        await _scrollTo(tester, find.text('120 Hz'), 160);
         await tester.ensureVisible(find.text('120 Hz'));
         await tester.tap(find.text('120 Hz'));
         await tester.pumpAndSettle();
@@ -387,7 +431,7 @@ void main() {
               .value,
           90,
         );
-        await tester.scrollUntilVisible(find.textContaining('保存失败'), 160);
+        await _scrollTo(tester, find.textContaining('保存失败'), 160);
         expect(find.textContaining('保存失败'), findsOneWidget);
         expect(find.text('外观设置已保存'), findsNothing);
       },
@@ -531,7 +575,7 @@ void main() {
     expect(pack.confirmed, ['stage-1']);
     expect(pack.cancelled, isEmpty);
     expect(pet.reads, 2);
-    await tester.scrollUntilVisible(find.text('当前角色包：云朵龙'), -120);
+    await _scrollTo(tester, find.text('当前角色包：云朵龙'), -120);
     expect(find.text('当前角色包：云朵龙'), findsOneWidget);
     expect(pet.state.petCount, 7);
     expect(pet.state.feedCount, 2);
@@ -589,9 +633,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(pet.state.petPack, oldPack);
       expect(pack.cancelled, ['stage-1']);
-      await tester.scrollUntilVisible(find.text('当前角色包：旧角色'), -120);
+      await _scrollTo(tester, find.text('当前角色包：旧角色'), -120);
       expect(find.text('当前角色包：旧角色'), findsOneWidget);
-      await tester.scrollUntilVisible(find.textContaining('角色包导入失败'), 200);
+      await _scrollTo(tester, find.textContaining('角色包导入失败'), 200);
       expect(find.textContaining('角色包导入失败'), findsOneWidget);
     },
   );
@@ -645,14 +689,14 @@ void main() {
     final pack = _FakePackController(pet);
     await tester.pumpWidget(_screen(controller: pet, packController: pack));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(find.text('保存外观设置'), 200);
+    await _scrollTo(tester, find.text('保存外观设置'), 200);
     await tester.tap(find.text('保存外观设置'));
     await tester.pumpAndSettle();
     expect(pet.lastSave!['resetImage'], isNull);
     expect(pet.lastSave!['imageBytes'], isNull);
     expect(pet.state.petPack, oldPack);
     expect(pet.lastSave!['frameRate'], 120);
-    await tester.scrollUntilVisible(find.text('移除角色包，恢复静态外观'), -160);
+    await _scrollTo(tester, find.text('移除角色包，恢复静态外观'), -160);
     await tester.ensureVisible(find.text('移除角色包，恢复静态外观'));
     await tester.tap(find.text('移除角色包，恢复静态外观'));
     await tester.pumpAndSettle();
@@ -661,7 +705,7 @@ void main() {
     expect(pet.state.petCount, 7);
     expect(pet.state.feedCount, 3);
     expect(pet.state.frameRate, 120);
-    await tester.scrollUntilVisible(find.text('当前使用静态外观'), -120);
+    await _scrollTo(tester, find.text('当前使用静态外观'), -120);
     expect(find.text('当前使用静态外观'), findsOneWidget);
   });
 
@@ -700,7 +744,7 @@ void main() {
         expect(pet.state.petCount, 7);
         expect(pet.lastSave!['frameRate'], 120);
         expect(pet.state.frameRate, 120);
-        await tester.scrollUntilVisible(find.text('当前使用静态外观'), 120);
+        await _scrollTo(tester, find.text('当前使用静态外观'), 120);
         expect(find.text('当前使用静态外观'), findsOneWidget);
       },
     );
@@ -735,7 +779,7 @@ void main() {
     await tester.pumpWidget(_screen(controller: controller));
     await tester.pumpAndSettle();
 
-    await tester.scrollUntilVisible(find.text('保存外观设置'), 200);
+    await _scrollTo(tester, find.text('保存外观设置'), 200);
     await tester.tap(find.text('保存外观设置'));
     await tester.pumpAndSettle();
 
@@ -750,15 +794,15 @@ void main() {
       await tester.pumpWidget(_screen(controller: controller));
       await tester.pumpAndSettle();
 
-      await tester.scrollUntilVisible(find.text('完整显示'), 160);
+      await _scrollTo(tester, find.text('完整显示'), 160);
       await tester.tap(find.text('完整显示'));
-      await tester.scrollUntilVisible(find.text('自由活动'), 160);
+      await _scrollTo(tester, find.text('自由活动'), 160);
       await tester.tap(find.text('自由活动'));
-      await tester.scrollUntilVisible(find.text('长按菜单'), 160);
+      await _scrollTo(tester, find.text('长按菜单'), 160);
       await tester.ensureVisible(find.text('长按菜单'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('长按菜单'));
-      await tester.scrollUntilVisible(find.text('保存外观设置'), 160);
+      await _scrollTo(tester, find.text('保存外观设置'), 160);
       await tester.tap(find.text('保存外观设置'));
       await tester.pumpAndSettle();
 
@@ -769,7 +813,7 @@ void main() {
       expect(controller.lastSave!['freeMovement'], false);
       expect(controller.lastSave!['frameRate'], 120);
 
-      await tester.scrollUntilVisible(find.text('喂食'), 160);
+      await _scrollTo(tester, find.text('喂食'), 160);
       await tester.tap(find.text('喂食'));
       await tester.pumpAndSettle();
       expect(controller.interactions, ['feed']);
@@ -825,7 +869,7 @@ void main() {
 
       expect(controller.state.imageBytes, same(old));
       expect(find.text('确认导入'), findsOneWidget);
-      await tester.scrollUntilVisible(find.textContaining('保存失败'), 160);
+      await _scrollTo(tester, find.textContaining('保存失败'), 160);
       expect(find.textContaining('保存失败'), findsOneWidget);
     },
   );

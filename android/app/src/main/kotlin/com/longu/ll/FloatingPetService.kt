@@ -371,7 +371,10 @@ class FloatingPetService : Service() {
                         } catch (_: RuntimeException) {
                             Toast.makeText(this@FloatingPetService, "暂时无法打开聊天", Toast.LENGTH_SHORT).show()
                         }
-                        "关闭" -> stopSafely()
+                        "关闭" -> {
+                            PetAppearanceStore.setManuallyClosed(this@FloatingPetService, true)
+                            stopSafely()
+                        }
                     }
                 }
             }

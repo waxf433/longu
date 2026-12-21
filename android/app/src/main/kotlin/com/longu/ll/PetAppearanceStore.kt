@@ -19,6 +19,7 @@ object PetAppearanceStore {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         mapOf(
             "enabled" to enabled,
+            "manuallyClosed" to prefs.getBoolean("manuallyClosed", false),
             "imageBytes" to loadImageBytes(context),
             "petPack" to PetPackStore.active(context)?.metadata(),
             "size" to prefs.getInt("size", DEFAULT_SIZE).coerceIn(48, 128),
@@ -32,6 +33,11 @@ object PetAppearanceStore {
             "feedCount" to prefs.getInt("feedCount", 0).coerceAtLeast(0),
             "message" to (prefs.getString("message", "") ?: "")
         )
+    }
+
+    fun setManuallyClosed(context: Context, value: Boolean) = synchronized(lock) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("manuallyClosed", value).apply()
     }
 
     fun saveAppearance(

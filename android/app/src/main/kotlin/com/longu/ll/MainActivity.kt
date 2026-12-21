@@ -4,12 +4,16 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Debug
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMethodCodec
 import java.io.InputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -18,6 +22,8 @@ class MainActivity : FlutterActivity() {
     private val channelName = "com.longu.ll/pet"
     private var petChannel: MethodChannel? = null
     private var voiceBridge: VoiceBridge? = null
+    private var runtimeChannel: MethodChannel? = null
+    private val createdAtMs = SystemClock.elapsedRealtime()
     private val packExecutor = Executors.newSingleThreadExecutor()
     private val packHandler = Handler(Looper.getMainLooper())
     private var pendingPackResult: MethodChannel.Result? = null
@@ -41,31 +47,74 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         voiceBridge?.destroy()
         voiceBridge = VoiceBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        runtimeChannel?.setMethodCallHandler(null)
+        // Reading process PSS can be slow; never block the overlay's UI thread.
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        runtimeChannel = MethodChannel(
+            messenger, "com.longu.ll/runtime", StandardMethodCodec.INSTANCE,
+            messenger.makeBackgroundTaskQueue()
+        )
+        runtimeChannel!!.setMethodCallHandler { call, result ->
+            if (call.method != "getRuntimeStatus") {
+                result.notImplemented()
+            } else {
+                try {
+                    val memory = Debug.MemoryInfo()
+                    Debug.getMemoryInfo(memory)
+                    val now = SystemClock.elapsedRealtime()
+                    val startedAt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        Process.getStartElapsedRealtime()
+                    } else createdAtMs
+                    result.success(mapOf(
+                        "pssKb" to memory.totalPss,
+                        "cpuTimeMs" to Process.getElapsedCpuTime(),
+                        "elapsedMs" to now,
+                        "processors" to Runtime.getRuntime().availableProcessors(),
+                        "uptimeMs" to (now - startedAt)
+                    ))
+                } catch (_: RuntimeException) {
+                    result.error("runtime_unavailable", "暂时无法读取龙骨运行状态", null)
+                }
+            }
+        }
         petChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         petChannel!!
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "canDrawOverlays" -> result.success(
+                        Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+                    )
+                    "openOverlayPermission" -> {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                            result.success(null)
+                        } else {
+                            try {
+                                startActivity(Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:$packageName")
+                                ))
+                                result.success(null)
+                            } catch (_: RuntimeException) {
+                                result.error("settings_unavailable", "无法打开悬浮窗授权页，请在系统应用设置中开启", null)
+                            }
+                        }
+                    }
                     "startFloatingPet" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-                            val intent = Intent(
-                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:$packageName")
-                            )
-                            try {
-                                startActivity(intent)
-                                result.success(false)
-                            } catch (error: RuntimeException) {
-                                result.error("overlay_denied", error.message, null)
-                            }
+                            // Permission changes are initiated only by the settings page.
+                            result.success(false)
                         } else {
                             try {
                                 if (FloatingPetService.isRunning) {
+                                    PetAppearanceStore.setManuallyClosed(this, false)
                                     result.success(true)
                                 } else {
                                     startService(Intent(this, FloatingPetService::class.java))
                                     Handler(Looper.getMainLooper()).postDelayed({
-                                        if (FloatingPetService.isRunning) result.success(true)
-                                        else result.error("start_failed", "Pet overlay could not be displayed", null)
+                                        if (FloatingPetService.isRunning) {
+                                            PetAppearanceStore.setManuallyClosed(this, false)
+                                            result.success(true)
+                                        } else result.error("start_failed", "Pet overlay could not be displayed", null)
                                     }, 120L)
                                 }
                             } catch (error: SecurityException) {
@@ -277,6 +326,8 @@ class MainActivity : FlutterActivity() {
         packExecutor.shutdownNow()
         petChannel?.setMethodCallHandler(null)
         petChannel = null
+        runtimeChannel?.setMethodCallHandler(null)
+        runtimeChannel = null
         super.onDestroy()
     }
 

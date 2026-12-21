@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'settings_ui.dart';
+
 const _petChannelName = 'com.longu.ll/pet';
 const _defaultPetAsset = 'assets/images/dragonbone_icon.jpg';
 
@@ -494,54 +496,59 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
     ValueChanged<bool> close,
   ) {
     String credit(String value) => value.trim().isEmpty ? '未注明' : value;
-    return AlertDialog(
-      title: const Text('预览动画角色包'),
-      content: SizedBox(
-        width: 360,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Image.memory(
-                preview.previewBytes,
-                height: 120,
-                width: double.infinity,
-                fit: BoxFit.contain,
-                errorBuilder: _fallbackImage,
+    return Theme(
+      data: settingsTheme(Theme.of(context)),
+      child: Builder(
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('预览动画角色包'),
+          content: SizedBox(
+            width: 360,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Image.memory(
+                    preview.previewBytes,
+                    height: 120,
+                    width: double.infinity,
+                    fit: BoxFit.contain,
+                    errorBuilder: _fallbackImage,
+                  ),
+                  const SizedBox(height: 12),
+                  Text('名称：${preview.name}'),
+                  Text('作者：${credit(preview.author)}'),
+                  Text('许可：${credit(preview.license)}'),
+                  const SizedBox(height: 12),
+                  const Text('动画映射（ZIP 动作帧）'),
+                  for (final action in _petPackActions)
+                    Text(
+                      preview.animations.containsKey(action)
+                          ? '$action：${preview.animations[action]} 帧'
+                          : '$action → idle（缺省）',
+                    ),
+                  const SizedBox(height: 12),
+                  const Text('不支持内容说明'),
+                  const Text('仅支持项目自有 ZIP 动作帧格式；不支持 Shimeji XML、脚本或命令。'),
+                  if (preview.warnings.isEmpty)
+                    const Text('未发现其他不支持内容')
+                  else
+                    for (final warning in preview.warnings) Text('• $warning'),
+                  const SizedBox(height: 8),
+                  const Text('请核查素材许可；确认后才替换当前角色外观。'),
+                ],
               ),
-              const SizedBox(height: 12),
-              Text('名称：${preview.name}'),
-              Text('作者：${credit(preview.author)}'),
-              Text('许可：${credit(preview.license)}'),
-              const SizedBox(height: 12),
-              const Text('动画映射（ZIP 动作帧）'),
-              for (final action in _petPackActions)
-                Text(
-                  preview.animations.containsKey(action)
-                      ? '$action：${preview.animations[action]} 帧'
-                      : '$action → idle（缺省）',
-                ),
-              const SizedBox(height: 12),
-              const Text('不支持内容说明'),
-              const Text('仅支持项目自有 ZIP 动作帧格式；不支持 Shimeji XML、脚本或命令。'),
-              if (preview.warnings.isEmpty)
-                const Text('未发现其他不支持内容')
-              else
-                for (final warning in preview.warnings) Text('• $warning'),
-              const SizedBox(height: 8),
-              const Text('请核查素材许可；确认后才替换当前角色外观。'),
-            ],
+            ),
           ),
+          actions: [
+            TextButton(onPressed: () => close(false), child: const Text('取消')),
+            FilledButton(
+              onPressed: () => close(true),
+              child: const Text('确认使用角色包'),
+            ),
+          ],
         ),
       ),
-      actions: [
-        TextButton(onPressed: () => close(false), child: const Text('取消')),
-        FilledButton(
-          onPressed: () => close(true),
-          child: const Text('确认使用角色包'),
-        ),
-      ],
     );
   }
 
@@ -746,224 +753,402 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final previewBytes = _pendingImage ?? _state.imageBytes;
-    return Scaffold(
-      appBar: AppBar(title: const Text('桌宠设置')),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
-              children: [
-                _buildPreview(previewBytes),
-                const SizedBox(height: 12),
-                Text(
-                  '拖动移动 · 单击互动 · 双击玩耍 · 菜单需开启后长按',
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 16),
-                if (_pendingImage != null) ...[
-                  Row(
+    return Theme(
+      data: settingsTheme(Theme.of(context)),
+      child: Builder(
+        builder: (pageContext) {
+          final previewBytes = _pendingImage ?? _state.imageBytes;
+          return Scaffold(
+            appBar: AppBar(title: const Text('桌宠设置')),
+            body: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : ListView(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
                     children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: _busy
-                              ? null
-                              : () => setState(() => _pendingImage = null),
-                          child: const Text('取消导入'),
-                        ),
+                      _group(
+                        pageContext,
+                        title: '角色预览',
+                        icon: Icons.pets_outlined,
+                        children: [
+                          _buildPreview(pageContext, previewBytes),
+                          const SizedBox(height: 12),
+                          Text(
+                            '拖动移动 · 单击互动 · 双击玩耍 · 菜单需开启后长按',
+                            textAlign: TextAlign.center,
+                            style: Theme.of(pageContext).textTheme.bodySmall,
+                          ),
+                          const SizedBox(height: 16),
+                          _responsiveActions(
+                            pageContext,
+                            _pendingImage != null
+                                ? [
+                                    OutlinedButton(
+                                      onPressed: _busy
+                                          ? null
+                                          : () => setState(
+                                              () => _pendingImage = null,
+                                            ),
+                                      child: const Text('取消导入'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: _busy ? null : _confirmImage,
+                                      child: const Text('确认导入'),
+                                    ),
+                                  ]
+                                : [
+                                    OutlinedButton.icon(
+                                      onPressed: _busy ? null : _chooseImage,
+                                      icon: const Icon(
+                                        Icons.photo_library_outlined,
+                                      ),
+                                      label: const Text('导入图片'),
+                                    ),
+                                    OutlinedButton(
+                                      onPressed: _busy ? null : _resetImage,
+                                      child: const Text('恢复默认'),
+                                    ),
+                                  ],
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            '仅使用你选取的图片（不超过 10 MB）；GIF 仅导入单帧。导入单图或恢复默认会停用动画角色包，不影响人格与记忆。',
+                            style: Theme.of(pageContext).textTheme.bodySmall,
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: FilledButton(
-                          onPressed: _busy ? null : _confirmImage,
-                          child: const Text('确认导入'),
-                        ),
+                      const SizedBox(height: 16),
+                      _group(
+                        pageContext,
+                        title: '动画角色包',
+                        icon: Icons.animation_outlined,
+                        children: [
+                          Text(
+                            _state.petPack == null
+                                ? '当前使用静态外观'
+                                : '当前角色包：${_state.petPack!['name']}',
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            '导入项目自有 ZIP 动作帧包，先预览再确认。缺省动作使用 idle；不支持现成 Shimeji XML 包。',
+                          ),
+                          const SizedBox(height: 12),
+                          _responsiveActions(pageContext, [
+                            OutlinedButton.icon(
+                              onPressed: _busy ? null : _choosePack,
+                              icon: const Icon(Icons.folder_zip_outlined),
+                              label: const Text('导入 ZIP 角色包'),
+                            ),
+                            if (_state.petPack != null)
+                              TextButton(
+                                onPressed: _busy ? null : _removePack,
+                                child: const Text('移除角色包，恢复静态外观'),
+                              ),
+                          ]),
+                          const SizedBox(height: 8),
+                          const Text('移除仅恢复角色外观，不删除人格、对话、记忆或互动计数。'),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      _group(
+                        pageContext,
+                        title: '大小与显示',
+                        icon: Icons.photo_size_select_large_outlined,
+                        children: [
+                          _valueHeading(
+                            pageContext,
+                            '大小：${_state.size}',
+                            '${_state.size}',
+                          ),
+                          Slider(
+                            min: 48,
+                            max: 128,
+                            divisions: 80,
+                            value: _state.size.toDouble(),
+                            label: '${_state.size}',
+                            onChanged: _busy
+                                ? null
+                                : (value) => setState(() {
+                                    _state = _state.copyWith(
+                                      size: value.round(),
+                                    );
+                                  }),
+                          ),
+                          const SizedBox(height: 4),
+                          _buildFitControl(pageContext),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      _group(
+                        pageContext,
+                        title: '自由活动与刷新率',
+                        icon: Icons.speed_outlined,
+                        children: [
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('自由活动'),
+                            subtitle: const Text('在屏幕内走动、跳跃和短暂飞行；关闭后仍可拖动互动'),
+                            value: _state.freeMovement,
+                            onChanged: _busy
+                                ? null
+                                : (value) => setState(() {
+                                    _state = _state.copyWith(
+                                      freeMovement: value,
+                                    );
+                                  }),
+                          ),
+                          _valueHeading(
+                            pageContext,
+                            '运动刷新率：${_state.frameRate} Hz',
+                            '${_state.frameRate}',
+                          ),
+                          Slider(
+                            key: const ValueKey('pet-frame-rate'),
+                            min: 15,
+                            max: 120,
+                            divisions: 105,
+                            value: _state.frameRate.toDouble(),
+                            label: '${_state.frameRate} Hz',
+                            onChanged: _busy
+                                ? null
+                                : (value) => setState(() {
+                                    _state = _state.copyWith(
+                                      frameRate: value.round(),
+                                    );
+                                  }),
+                            onChangeEnd: _busy
+                                ? null
+                                : (value) => _saveFrameRate(value.round()),
+                          ),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final rate in const [30, 60, 90, 120])
+                                ChoiceChip(
+                                  label: Text('$rate Hz'),
+                                  selected: _state.frameRate == rate,
+                                  onSelected: _busy
+                                      ? null
+                                      : (_) => _saveFrameRate(rate),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            '可自定义 15–120 Hz，松手或点选后自动保存。目标帧率受屏幕刷新率和系统性能限制，高 Hz 会增加耗电。'
+                            '这是运动刷新率；角色包仍按每帧时长播放，不会加速。',
+                            style: Theme.of(pageContext).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      _group(
+                        pageContext,
+                        title: '长按菜单设置',
+                        icon: Icons.touch_app_outlined,
+                        children: [
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('长按菜单'),
+                            subtitle: const Text('默认关闭，开启后长按桌宠显示菜单'),
+                            value: _state.longPressMenu,
+                            onChanged: _busy
+                                ? null
+                                : (value) => setState(() {
+                                    _state = _state.copyWith(
+                                      longPressMenu: value,
+                                    );
+                                  }),
+                          ),
+                          const SizedBox(height: 4),
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.icon(
+                              onPressed: _busy ? null : _save,
+                              icon: const Icon(Icons.save_outlined),
+                              label: const Text('保存外观设置'),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      _group(
+                        pageContext,
+                        title: '互动',
+                        icon: Icons.favorite_border,
+                        children: [
+                          _responsiveActions(pageContext, [
+                            OutlinedButton(
+                              onPressed: _busy ? null : () => _interact('pet'),
+                              child: const Text('摸摸'),
+                            ),
+                            OutlinedButton(
+                              onPressed: _busy ? null : () => _interact('feed'),
+                              child: const Text('喂食'),
+                            ),
+                            OutlinedButton(
+                              onPressed: _busy ? null : () => _interact('play'),
+                              child: const Text('玩耍'),
+                            ),
+                          ]),
+                          const SizedBox(height: 8),
+                          Text(
+                            '摸摸 ${_state.petCount} 次 · 喂食 ${_state.feedCount} 次',
+                          ),
+                          if (_state.message.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              _state.message,
+                              style: Theme.of(pageContext).textTheme.bodyLarge,
+                            ),
+                          ],
+                          if (_notice != null) ...[
+                            const SizedBox(height: 12),
+                            _noticeBox(pageContext, _notice!),
+                          ],
+                        ],
                       ),
                     ],
                   ),
-                ] else ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: _busy ? null : _chooseImage,
-                          icon: const Icon(Icons.photo_library_outlined),
-                          label: const Text('导入图片'),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: _busy ? null : _resetImage,
-                          child: const Text('恢复默认'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-                const SizedBox(height: 16),
-                Text(
-                  '仅使用你选取的图片（不超过 10 MB）；GIF 仅导入单帧。导入单图或恢复默认会停用动画角色包，不影响人格与记忆。',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 20),
-                Text('动画角色包', style: Theme.of(context).textTheme.titleMedium),
-                Text(
-                  _state.petPack == null
-                      ? '当前使用静态外观'
-                      : '当前角色包：${_state.petPack!['name']}',
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  '导入项目自有 ZIP 动作帧包，先预览再确认。缺省动作使用 idle；不支持现成 Shimeji XML 包。',
-                ),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: _busy ? null : _choosePack,
-                      icon: const Icon(Icons.folder_zip_outlined),
-                      label: const Text('导入 ZIP 角色包'),
-                    ),
-                    if (_state.petPack != null)
-                      TextButton(
-                        onPressed: _busy ? null : _removePack,
-                        child: const Text('移除角色包，恢复静态外观'),
-                      ),
-                  ],
-                ),
-                const Text('移除仅恢复角色外观，不删除人格、对话、记忆或互动计数。'),
-                const SizedBox(height: 16),
-                Text(
-                  '大小：${_state.size}',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                Slider(
-                  min: 48,
-                  max: 128,
-                  divisions: 80,
-                  value: _state.size.toDouble(),
-                  label: '${_state.size}',
-                  onChanged: _busy
-                      ? null
-                      : (value) => setState(() {
-                          _state = _state.copyWith(size: value.round());
-                        }),
-                ),
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'contain', label: Text('完整显示')),
-                    ButtonSegment(value: 'cover', label: Text('填满裁切')),
-                  ],
-                  selected: {_state.fit},
-                  onSelectionChanged: _busy
-                      ? null
-                      : (selection) => setState(() {
-                          _state = _state.copyWith(fit: selection.first);
-                        }),
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('自由活动'),
-                  subtitle: const Text('在屏幕内走动、跳跃和短暂飞行；关闭后仍可拖动互动'),
-                  value: _state.freeMovement,
-                  onChanged: _busy
-                      ? null
-                      : (value) => setState(() {
-                          _state = _state.copyWith(freeMovement: value);
-                        }),
-                ),
-                Text(
-                  '运动刷新率：${_state.frameRate} Hz',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                Slider(
-                  key: const ValueKey('pet-frame-rate'),
-                  min: 15,
-                  max: 120,
-                  divisions: 105,
-                  value: _state.frameRate.toDouble(),
-                  label: '${_state.frameRate} Hz',
-                  onChanged: _busy
-                      ? null
-                      : (value) => setState(() {
-                          _state = _state.copyWith(frameRate: value.round());
-                        }),
-                  onChangeEnd: _busy
-                      ? null
-                      : (value) => _saveFrameRate(value.round()),
-                ),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    for (final rate in const [30, 60, 90, 120])
-                      ChoiceChip(
-                        label: Text('$rate Hz'),
-                        selected: _state.frameRate == rate,
-                        onSelected: _busy ? null : (_) => _saveFrameRate(rate),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '可自定义 15–120 Hz，松手或点选后自动保存。目标帧率受屏幕刷新率和系统性能限制，高 Hz 会增加耗电。'
-                  '这是运动刷新率；角色包仍按每帧时长播放，不会加速。',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 8),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('长按菜单'),
-                  subtitle: const Text('默认关闭，开启后长按桌宠显示菜单'),
-                  value: _state.longPressMenu,
-                  onChanged: _busy
-                      ? null
-                      : (value) => setState(() {
-                          _state = _state.copyWith(longPressMenu: value);
-                        }),
-                ),
-                FilledButton(
-                  onPressed: _busy ? null : _save,
-                  child: const Text('保存外观设置'),
-                ),
-                const SizedBox(height: 16),
-                Text('互动', style: Theme.of(context).textTheme.titleMedium),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    OutlinedButton(
-                      onPressed: _busy ? null : () => _interact('pet'),
-                      child: const Text('摸摸'),
-                    ),
-                    OutlinedButton(
-                      onPressed: _busy ? null : () => _interact('feed'),
-                      child: const Text('喂食'),
-                    ),
-                    OutlinedButton(
-                      onPressed: _busy ? null : () => _interact('play'),
-                      child: const Text('玩耍'),
-                    ),
-                  ],
-                ),
-                Text('摸摸 ${_state.petCount} 次 · 喂食 ${_state.feedCount} 次'),
-                if (_state.message.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    _state.message,
-                    style: Theme.of(context).textTheme.bodyLarge,
-                  ),
-                ],
-                if (_notice != null) ...[
-                  const SizedBox(height: 12),
-                  Text(_notice!, style: Theme.of(context).textTheme.bodySmall),
-                ],
-              ],
-            ),
+          );
+        },
+      ),
     );
   }
 
-  Widget _buildPreview(Uint8List? bytes) {
+  Widget _group(
+    BuildContext context, {
+    required String title,
+    required IconData icon,
+    required List<Widget> children,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: colors.outlineVariant),
+                  ),
+                  child: Icon(icon, size: 19, color: colors.primary),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: Theme.of(context).textTheme.titleSmall
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            ...children,
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _responsiveActions(BuildContext context, List<Widget> actions) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 420) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var index = 0; index < actions.length; index++) ...[
+                SizedBox(width: double.infinity, child: actions[index]),
+                if (index < actions.length - 1) const SizedBox(height: 8),
+              ],
+            ],
+          );
+        }
+        return Wrap(spacing: 8, runSpacing: 8, children: actions);
+      },
+    );
+  }
+
+  Widget _valueHeading(BuildContext context, String title, String badge) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(title, style: Theme.of(context).textTheme.titleMedium),
+        ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.secondaryContainer,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Text(badge, style: Theme.of(context).textTheme.labelLarge),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFitControl(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        void choose(String fit) => setState(() {
+          _state = _state.copyWith(fit: fit);
+        });
+        if (constraints.maxWidth < 380) {
+          return Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ChoiceChip(
+                label: const Text('完整显示'),
+                selected: _state.fit == 'contain',
+                onSelected: _busy ? null : (_) => choose('contain'),
+              ),
+              ChoiceChip(
+                label: const Text('填满裁切'),
+                selected: _state.fit == 'cover',
+                onSelected: _busy ? null : (_) => choose('cover'),
+              ),
+            ],
+          );
+        }
+        return SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'contain', label: Text('完整显示')),
+            ButtonSegment(value: 'cover', label: Text('填满裁切')),
+          ],
+          selected: {_state.fit},
+          onSelectionChanged: _busy
+              ? null
+              : (selection) => choose(selection.first),
+        );
+      },
+    );
+  }
+
+  Widget _noticeBox(BuildContext context, String notice) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: scheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Text(notice, style: Theme.of(context).textTheme.bodySmall),
+    );
+  }
+
+  Widget _buildPreview(BuildContext context, Uint8List? bytes) {
     final image = bytes == null
         ? Image.asset(
             _defaultPetAsset,

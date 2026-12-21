@@ -17,6 +17,9 @@ export 'chat_client.dart';
 import 'model_catalog.dart';
 import 'model_profile_store.dart';
 import 'pet_settings.dart';
+import 'permission_settings.dart';
+import 'runtime_dashboard.dart';
+import 'settings_ui.dart';
 import 'voice_controller.dart';
 
 final _voiceRouteObserver = RouteObserver<PageRoute<void>>();
@@ -873,41 +876,39 @@ class VoiceInfoScreen extends StatelessWidget {
   const VoiceInfoScreen({super.key});
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('语音输入与朗读')),
-    body: ListView(
-      padding: const EdgeInsets.all(24),
-      children: const [
-        Text(
-          '手动语音输入',
-          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-        ),
-        SizedBox(height: 12),
-        Text(
-          '在聊天页点麦克风，每次确认后打开系统语音识别界面。系统服务可能联网；识别结果只追加到草稿，点发送才会发给已配置模型。取消不改变草稿。',
-        ),
-        SizedBox(height: 24),
-        Text(
-          '手动离线朗读',
-          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-        ),
-        SizedBox(height: 12),
-        Text(
-          '在已完成或中断的回复下点“朗读”，使用系统已安装的离线中文语音，语速为标准速度。没有可用语音时会提示，不会自动下载。系统引擎的实际可用性需要设备确认；网页版暂不支持。',
-        ),
-        SizedBox(height: 12),
-        Text(
-          '长回复按句末优先分段，每段完成后才继续。单条回复最多 60000 个 UTF-16 字符单位，超过会提示，内容不会被静默截断。发送、识别、清空会话、离开聊天页或应用进入后台时停止朗读。',
-        ),
-        SizedBox(height: 24),
-        Text(
-          '后台唤醒未实现',
-          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-        ),
-        SizedBox(height: 12),
-        Text('没有唤醒词、后台聆听或持续麦克风服务。应用不新增麦克风权限；系统识别服务自行处理它需要的权限。'),
-      ],
-    ),
+  Widget build(BuildContext context) => const SettingsPageFrame(
+    title: '语音输入与朗读',
+    children: [
+      SettingsGroup(
+        title: '手动语音输入',
+        icon: Icons.mic_none_rounded,
+        children: [
+          Text(
+            '在聊天页点麦克风，每次确认后打开系统语音识别界面。系统服务可能联网；识别结果只追加到草稿，点发送才会发给已配置模型。取消不改变草稿。',
+          ),
+        ],
+      ),
+      SizedBox(height: 16),
+      SettingsGroup(
+        title: '手动离线朗读',
+        icon: Icons.volume_up_outlined,
+        children: [
+          Text(
+            '在已完成或中断的回复下点“朗读”，使用系统已安装的离线中文语音，语速为标准速度。没有可用语音时会提示，不会自动下载。系统引擎的实际可用性需要设备确认；网页版暂不支持。',
+          ),
+          SizedBox(height: 12),
+          Text(
+            '长回复按句末优先分段，每段完成后才继续。单条回复最多 60000 个 UTF-16 字符单位，超过会提示，内容不会被静默截断。发送、识别、清空会话、离开聊天页或应用进入后台时停止朗读。',
+          ),
+        ],
+      ),
+      SizedBox(height: 16),
+      SettingsGroup(
+        title: '后台唤醒未实现',
+        icon: Icons.privacy_tip_outlined,
+        children: [Text('没有唤醒词、后台聆听或持续麦克风服务。应用不新增麦克风权限；系统识别服务自行处理它需要的权限。')],
+      ),
+    ],
   );
 }
 
@@ -952,7 +953,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     (
       Icons.shield_outlined,
       '权限在需要时再开启',
-      '首次启动不会集中索取权限。点“启用悬浮桌宠”时打开悬浮窗授权页；语音输入每次确认后才打开系统识别界面，后台唤醒未实现。',
+      '在设置的“权限管理”中开启悬浮窗权限，桌宠授权后默认显示；手动关闭会记住选择。语音输入每次确认后才打开系统识别界面，后台唤醒未实现。',
     ),
   ];
 
@@ -1081,6 +1082,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _petCount = 0;
   int _feedCount = 0;
   bool _openingChat = false;
+  bool _refreshingPet = false;
+  int _petIntentEpoch = 0;
 
   @override
   void initState() {
@@ -1096,7 +1099,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _refreshPet();
+      // The permission page handles its own resume and checks the actual grant.
+      if (ModalRoute.of(context)?.isCurrent == true) _refreshPet();
       _consumePetAction();
     }
   }
@@ -1127,6 +1131,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {
       _petEnabled = state['enabled'] == true;
+      if (_petEnabled) _status = null;
       _petImage = state['imageBytes'] as Uint8List?;
       _petMessage = state['message'] as String? ?? '今天也想和你一起玩。';
       _petCount = state['petCount'] as int? ?? 0;
@@ -1135,15 +1140,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshPet() async {
+    if (_refreshingPet || _busy) return;
+    _refreshingPet = true;
+    final intentEpoch = _petIntentEpoch;
     try {
-      final state = await _petChannel.invokeMapMethod<dynamic, dynamic>(
+      final preferences = await SharedPreferences.getInstance();
+      var state = await _petChannel.invokeMapMethod<dynamic, dynamic>(
         'getPetState',
       );
-      if (state != null) _applyPetState(state);
+      if (!mounted || intentEpoch != _petIntentEpoch || _busy) return;
+      if (state?['manuallyClosed'] == true) {
+        await preferences.setBool('pet.autoShow', false);
+      }
+      if ((preferences.getBool('pet.autoShow') ?? true) &&
+          state?['manuallyClosed'] != true &&
+          state?['enabled'] != true) {
+        final allowed = await _petChannel.invokeMethod<bool>('canDrawOverlays');
+        if (!mounted || intentEpoch != _petIntentEpoch || _busy) return;
+        if (allowed == true) {
+          await _petChannel.invokeMethod<bool>('startFloatingPet');
+          state = await _petChannel.invokeMapMethod<dynamic, dynamic>(
+            'getPetState',
+          );
+        }
+      }
+      if (state != null && intentEpoch == _petIntentEpoch) {
+        _applyPetState(state);
+      }
     } on MissingPluginException {
       // Keep the default avatar in non-Android previews.
     } on PlatformException catch (error) {
       if (mounted) setState(() => _status = error.message ?? '暂时无法读取桌宠状态');
+    } finally {
+      _refreshingPet = false;
     }
   }
 
@@ -1174,6 +1203,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _togglePet() async {
     if (_busy) return;
+    _petIntentEpoch++;
     setState(() {
       _busy = true;
       _status = null;
@@ -1181,15 +1211,42 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       if (_petEnabled) {
         await _petChannel.invokeMethod<void>('stopFloatingPet');
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.setBool('pet.autoShow', false);
         if (mounted) setState(() => _petEnabled = false);
       } else {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.setBool('pet.autoShow', true);
+        final allowed = await _petChannel.invokeMethod<bool>('canDrawOverlays');
+        if (!mounted) return;
+        if (allowed != true) {
+          const message = '请前往 设置 → 权限管理 开启悬浮窗权限';
+          setState(() => _status = message);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text(message),
+              action: SnackBarAction(
+                label: '去设置',
+                onPressed: () async {
+                  await Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const PermissionSettingsScreen(),
+                    ),
+                  );
+                  if (mounted) await _refreshPet();
+                },
+              ),
+            ),
+          );
+          return;
+        }
         final started = await _petChannel.invokeMethod<bool>(
           'startFloatingPet',
         );
         if (mounted && started == true) {
           setState(() => _petEnabled = true);
         } else if (mounted) {
-          setState(() => _status = '请在系统页面允许“显示在其他应用上层”，再回来启用。');
+          setState(() => _status = '悬浮桌宠未启动，请在设置的权限管理中检查悬浮窗权限。');
         }
       }
     } on MissingPluginException {
@@ -1231,8 +1288,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                     const SizedBox(width: 9),
                     _GlassSettingsButton(
-                      onTap: () {
-                        Navigator.of(context).push<void>(
+                      onTap: () async {
+                        await Navigator.of(context).push<void>(
                           MaterialPageRoute<void>(
                             builder: (_) => SettingsScreen(
                               themeMode: widget.themeMode,
@@ -1240,20 +1297,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             ),
                           ),
                         );
+                        if (mounted) await _refreshPet();
                       },
                     ),
                   ],
                 ),
                 const SizedBox(height: 22),
                 Text(
-                  '你好，今天也在这里陪你。',
+                  '运行状态',
                   style: theme.textTheme.titleLarge?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
                 ),
                 const SizedBox(height: 5),
                 Text(
-                  '你的私人 AI 桌宠',
+                  '龙骨的实时状态与连接概况',
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
@@ -1266,6 +1324,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   icon: const Icon(Icons.chat_bubble_outline_rounded),
                   label: const Text('和龙骨聊聊'),
                 ),
+                const SizedBox(height: 20),
+                const RuntimeDashboard(),
                 const SizedBox(height: 20),
                 Container(
                   padding: const EdgeInsets.all(20),
@@ -1404,42 +1464,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
-                const SizedBox(height: 22),
-                Text(
-                  '能力状态',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                const _InfoCard(
-                  icon: Icons.mic_none_rounded,
-                  title: '语音唤醒',
-                  detail: '手动语音输入 / 离线朗读已接入，设备可用性由系统决定；后台唤醒未启用',
-                  tag: '手动使用',
-                ),
-                const SizedBox(height: 10),
-                const _InfoCard(
-                  icon: Icons.terminal_rounded,
-                  title: 'Linux 环境',
-                  detail: '本机 chroot 与 Git 工具尚未连接',
-                  tag: '未连接',
-                ),
-                const SizedBox(height: 10),
-                const _InfoCard(
-                  icon: Icons.shield_outlined,
-                  title: 'Root / Sui',
-                  detail: '系统工具按操作逐次授权',
-                  tag: '未授权',
-                ),
-                const SizedBox(height: 18),
-                Text(
-                  '原创轻柔卡片风格 · 灵感来自 ColorOS 的清晰层级',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
               ],
             ),
           ),
@@ -1556,113 +1580,129 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('设置'),
-      backgroundColor: Colors.transparent,
-      surfaceTintColor: Colors.transparent,
-    ),
-    body: SafeArea(
-      top: false,
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 560),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-            children: [
-              Text(
-                '把龙骨调成你喜欢的样子',
-                style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 20),
-              _ThemeModeCard(
-                themeMode: widget.themeMode,
-                onChanged: widget.onThemeModeChanged,
-              ),
-              const SizedBox(height: 20),
-              _SettingsSection(
-                title: 'AI 与个性',
-                rows: [
-                  _SettingsEntry(
-                    icon: Icons.auto_awesome_rounded,
-                    title: '在线模型',
-                    subtitle: '服务地址、模型名称与密钥',
-                    status: _modelStatus,
-                    onTap: () => _openDetail(context, '在线模型'),
-                  ),
-                  _SettingsEntry(
-                    icon: Icons.face_6_outlined,
-                    title: '人格与记忆',
-                    subtitle: '名字、性格、称呼与长期记忆',
-                    status: _personaStatus,
-                    onTap: () => _openDetail(context, '人格与记忆'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 15),
-              _SettingsSection(
-                title: '桌宠与语音',
-                rows: [
-                  _SettingsEntry(
-                    icon: Icons.mic_none_rounded,
-                    title: '语音输入与朗读',
-                    subtitle: '手动输入、离线朗读与隐私说明',
-                    status: '手动使用',
-                    onTap: () => Navigator.of(context).push<void>(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const VoiceInfoScreen(),
-                      ),
+  Widget build(BuildContext context) => Theme(
+    data: settingsTheme(Theme.of(context)),
+    child: Builder(
+      builder: (context) => Scaffold(
+        appBar: AppBar(
+          title: const Text('设置'),
+          backgroundColor: Colors.transparent,
+          surfaceTintColor: Colors.transparent,
+        ),
+        body: SafeArea(
+          top: false,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+                children: [
+                  Text(
+                    '把龙骨调成你喜欢的样子',
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                   ),
-                  _SettingsEntry(
-                    icon: Icons.pets_rounded,
-                    title: '悬浮桌宠',
-                    subtitle: '外观、互动与运动帧率',
-                    status: '可设置',
-                    onTap: () => Navigator.of(context).push<void>(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const PetSettingsScreen(),
+                  const SizedBox(height: 20),
+                  _ThemeModeCard(
+                    themeMode: widget.themeMode,
+                    onChanged: widget.onThemeModeChanged,
+                  ),
+                  const SizedBox(height: 20),
+                  _SettingsSection(
+                    title: 'AI 与个性',
+                    rows: [
+                      _SettingsEntry(
+                        icon: Icons.auto_awesome_rounded,
+                        title: '在线模型',
+                        subtitle: '服务地址、模型名称与密钥',
+                        status: _modelStatus,
+                        onTap: () => _openDetail(context, '在线模型'),
                       ),
-                    ),
+                      _SettingsEntry(
+                        icon: Icons.face_6_outlined,
+                        title: '人格与记忆',
+                        subtitle: '名字、性格、称呼与长期记忆',
+                        status: _personaStatus,
+                        onTap: () => _openDetail(context, '人格与记忆'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 15),
+                  _SettingsSection(
+                    title: '桌宠与语音',
+                    rows: [
+                      _SettingsEntry(
+                        icon: Icons.mic_none_rounded,
+                        title: '语音输入与朗读',
+                        subtitle: '手动输入、离线朗读与隐私说明',
+                        status: '手动使用',
+                        onTap: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const VoiceInfoScreen(),
+                          ),
+                        ),
+                      ),
+                      _SettingsEntry(
+                        icon: Icons.pets_rounded,
+                        title: '悬浮桌宠',
+                        subtitle: '外观、互动与运动帧率',
+                        status: '可设置',
+                        onTap: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const PetSettingsScreen(),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 15),
+                  _SettingsSection(
+                    title: '手机与环境',
+                    rows: [
+                      _SettingsEntry(
+                        icon: Icons.admin_panel_settings_outlined,
+                        title: '权限管理',
+                        subtitle: '按需开启悬浮窗与查看权限说明',
+                        status: '按需开启',
+                        onTap: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const PermissionSettingsScreen(),
+                          ),
+                        ),
+                      ),
+                      _SettingsEntry(
+                        icon: Icons.shield_outlined,
+                        title: 'Root / Sui',
+                        subtitle: '查看身份与授权状态',
+                        status: '未连接',
+                        onTap: () => _openDetail(context, 'Root / Sui'),
+                      ),
+                      _SettingsEntry(
+                        icon: Icons.terminal_rounded,
+                        title: 'Linux 环境',
+                        subtitle: '本机 chroot 与手动挂载目录',
+                        status: '未安装',
+                        onTap: () => _openDetail(context, 'Linux 环境'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 15),
+                  _SettingsSection(
+                    title: '其他',
+                    rows: [
+                      _SettingsEntry(
+                        icon: Icons.info_outline_rounded,
+                        title: '关于',
+                        subtitle: '版本、许可与项目信息',
+                        status: _appVersion,
+                        onTap: () => _openDetail(context, '关于'),
+                      ),
+                    ],
                   ),
                 ],
               ),
-              const SizedBox(height: 15),
-              _SettingsSection(
-                title: '手机与环境',
-                rows: [
-                  _SettingsEntry(
-                    icon: Icons.shield_outlined,
-                    title: 'Root / Sui',
-                    subtitle: '查看身份与授权状态',
-                    status: '未连接',
-                    onTap: () => _openDetail(context, 'Root / Sui'),
-                  ),
-                  _SettingsEntry(
-                    icon: Icons.terminal_rounded,
-                    title: 'Linux 环境',
-                    subtitle: '本机 chroot 与手动挂载目录',
-                    status: '未安装',
-                    onTap: () => _openDetail(context, 'Linux 环境'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 15),
-              _SettingsSection(
-                title: '其他',
-                rows: [
-                  _SettingsEntry(
-                    icon: Icons.info_outline_rounded,
-                    title: '关于',
-                    subtitle: '版本、许可与项目信息',
-                    status: _appVersion,
-                    onTap: () => _openDetail(context, '关于'),
-                  ),
-                ],
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -1699,77 +1739,38 @@ class _ThemeModeCardState extends State<_ThemeModeCard> {
   }
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(16),
-    decoration: BoxDecoration(
-      color: Theme.of(context).colorScheme.surface,
-      borderRadius: BorderRadius.circular(23),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primaryContainer,
-                borderRadius: BorderRadius.circular(13),
-              ),
-              child: Icon(
-                Icons.brightness_6_rounded,
-                color: Theme.of(context).colorScheme.onPrimaryContainer,
-                size: 20,
-              ),
+  Widget build(BuildContext context) => SettingsGroup(
+    title: '亮色与暗色',
+    icon: Icons.brightness_6_rounded,
+    children: [
+      Text(
+        '外观模式',
+        style: Theme.of(context).textTheme.bodySmall
+            ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+      ),
+      const SizedBox(height: 10),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final item in const [
+            (ThemeMode.system, '自动', Icons.settings_suggest_outlined),
+            (ThemeMode.light, '亮色', Icons.light_mode_outlined),
+            (ThemeMode.dark, '暗色', Icons.dark_mode_outlined),
+          ])
+            ChoiceChip(
+              avatar: Icon(item.$3, size: 18),
+              label: Text(item.$2),
+              selected: _selected == item.$1,
+              showCheckmark: false,
+              onSelected: (_) {
+                setState(() => _selected = item.$1);
+                widget.onChanged(item.$1);
+              },
             ),
-            const SizedBox(width: 12),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  '亮色与暗色',
-                  style: TextStyle(fontWeight: FontWeight.w700),
-                ),
-                Text(
-                  '外观模式',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
-        SegmentedButton<ThemeMode>(
-          showSelectedIcon: false,
-          segments: const [
-            ButtonSegment(
-              value: ThemeMode.system,
-              label: Text('自动'),
-              icon: Icon(Icons.settings_suggest_outlined),
-            ),
-            ButtonSegment(
-              value: ThemeMode.light,
-              label: Text('亮色'),
-              icon: Icon(Icons.light_mode_outlined),
-            ),
-            ButtonSegment(
-              value: ThemeMode.dark,
-              label: Text('暗色'),
-              icon: Icon(Icons.dark_mode_outlined),
-            ),
-          ],
-          selected: {_selected},
-          onSelectionChanged: (selection) {
-            final mode = selection.first;
-            setState(() => _selected = mode);
-            widget.onChanged(mode);
-          },
-        ),
-      ],
-    ),
+        ],
+      ),
+    ],
   );
 }
 
@@ -1780,40 +1781,13 @@ class _SettingsSection extends StatelessWidget {
   final List<_SettingsEntry> rows;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
+  Widget build(BuildContext context) => SettingsGroup(
+    title: title,
     children: [
-      Padding(
-        padding: const EdgeInsets.only(left: 4, bottom: 8),
-        child: Text(
-          title,
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      ),
-      Container(
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: BorderRadius.circular(23),
-        ),
-        child: Column(
-          children: [
-            for (var i = 0; i < rows.length; i++) ...[
-              rows[i],
-              if (i != rows.length - 1)
-                Padding(
-                  padding: EdgeInsets.only(left: 58),
-                  child: Divider(
-                    height: 1,
-                    color: Theme.of(context).colorScheme.outlineVariant,
-                  ),
-                ),
-            ],
-          ],
-        ),
-      ),
+      for (var i = 0; i < rows.length; i++) ...[
+        if (i > 0) const Divider(height: 24),
+        rows[i],
+      ],
     ],
   );
 }
@@ -1836,39 +1810,74 @@ class _SettingsEntry extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Material(
     color: Colors.transparent,
-    child: ListTile(
+    child: InkWell(
       onTap: onTap,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
-      leading: Container(
-        width: 38,
-        height: 38,
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.primaryContainer,
-          borderRadius: BorderRadius.circular(13),
-        ),
-        child: Icon(
-          icon,
-          color: Theme.of(context).colorScheme.onPrimaryContainer,
-          size: 20,
-        ),
-      ),
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
-      subtitle: Text(subtitle),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            status,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.primaryContainer,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
+              ),
+              child: Icon(
+                icon,
+                color: Theme.of(context).colorScheme.onPrimaryContainer,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
+                  const SizedBox(height: 8),
+                  // Status belongs below the title, so long versions never steal
+                  // the title's width or force it into a narrow trailing column.
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: ShapeDecoration(
+                      shape: StadiumBorder(
+                        side: BorderSide(
+                          color: Theme.of(context).colorScheme.outlineVariant,
+                        ),
+                      ),
+                      color: Theme.of(context).colorScheme.surfaceContainerLow,
+                    ),
+                    child: Text(
+                      status,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(
+              Icons.chevron_right_rounded,
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
-          ),
-          const SizedBox(width: 5),
-          Icon(
-            Icons.chevron_right_rounded,
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
-        ],
+          ],
+        ),
       ),
     ),
   );
@@ -1884,62 +1893,33 @@ class SettingsDetailScreen extends StatelessWidget {
     if (title == '在线模型') return const ModelSettingsScreen();
     if (title == '人格与记忆') return const PersonaSettingsScreen();
     final isAbout = title == '关于';
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    return Scaffold(
-      appBar: AppBar(title: Text(title), backgroundColor: Colors.transparent),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-        children: [
-          Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: dark
-                    ? const [Color(0xFF292D48), Color(0xFF202B3A)]
-                    : const [Color(0xFFEDEBFF), Color(0xFFEAF3FF)],
-              ),
-              borderRadius: BorderRadius.circular(26),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(
-                  isAbout ? Icons.info_outline_rounded : Icons.tune_rounded,
-                  color: Theme.of(context).colorScheme.primary,
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  isAbout ? '龙骨 · Dragonbone' : '$title尚未接入',
-                  style: Theme.of(context).textTheme.titleLarge
-                      ?.copyWith(fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  isAbout ? '独立的 Android 桌宠与 AI 助手。' : '该功能尚未启用；不会在后台索取相关权限。',
-                  style: Theme.of(context).textTheme.bodyMedium
-                      ?.copyWith(height: 1.5),
-                ),
-              ],
-            ),
-          ),
-          if (isAbout) ...[
-            const SizedBox(height: 18),
-            const _InfoCard(
-              icon: Icons.tag_rounded,
-              title: '版本',
-              detail: '$_appVersion ($_appBuildNumber) · Android ARM64',
-              tag: '阶段 A',
-            ),
-            const SizedBox(height: 10),
-            const _InfoCard(
-              icon: Icons.shield_outlined,
-              title: '权限原则',
-              detail: '只在启用悬浮桌宠时打开对应的系统授权页。',
-              tag: '按需授权',
-            ),
+    return SettingsPageFrame(
+      title: title,
+      children: [
+        SettingsGroup(
+          title: isAbout ? '龙骨 · Dragonbone' : '$title尚未接入',
+          icon: isAbout ? Icons.info_outline_rounded : Icons.tune_rounded,
+          children: [
+            Text(isAbout ? '独立的 Android 桌宠与 AI 助手。' : '该功能尚未启用；不会在后台索取相关权限。'),
           ],
+        ),
+        if (isAbout) ...[
+          const SizedBox(height: 18),
+          const _InfoCard(
+            icon: Icons.tag_rounded,
+            title: '版本',
+            detail: '$_appVersion ($_appBuildNumber) · Android ARM64',
+            tag: '阶段 A',
+          ),
+          const SizedBox(height: 10),
+          const _InfoCard(
+            icon: Icons.shield_outlined,
+            title: '权限原则',
+            detail: '在设置的权限管理中按需开启悬浮窗；其他权限按功能使用时处理',
+            tag: '按需授权',
+          ),
         ],
-      ),
+      ],
     );
   }
 }
@@ -2305,7 +2285,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
           borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
         ),
         builder: (context) => Theme(
-          data: _modelSettingsTheme(Theme.of(context)),
+          data: settingsTheme(Theme.of(context)),
           child: _ModelSelectionSheet(
             models: byId.values.toList(),
             initialSelection: _modelsInDraft.toSet(),
@@ -2442,7 +2422,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
 
   @override
   Widget build(BuildContext context) => Theme(
-    data: _modelSettingsTheme(Theme.of(context)),
+    data: settingsTheme(Theme.of(context)),
     child: Builder(
       builder: (context) => PopScope(
         canPop: !_showEditor,
@@ -2476,11 +2456,14 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
             ],
             backgroundColor: Colors.transparent,
           ),
-          body: _initializing
-              ? const Center(child: CircularProgressIndicator())
-              : _showEditor
-              ? AbsorbPointer(absorbing: _busy, child: _buildEditor(context))
-              : _buildChannelCatalog(context),
+          body: SafeArea(
+            top: false,
+            child: _initializing
+                ? const Center(child: CircularProgressIndicator())
+                : _showEditor
+                ? AbsorbPointer(absorbing: _busy, child: _buildEditor(context))
+                : _buildChannelCatalog(context),
+          ),
         ),
       ),
     ),
@@ -2700,52 +2683,6 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       ),
     );
   }
-}
-
-ThemeData _modelSettingsTheme(ThemeData base) {
-  final outline = BorderSide(color: base.colorScheme.outlineVariant);
-  final border = OutlineInputBorder(
-    borderRadius: BorderRadius.circular(20),
-    borderSide: outline,
-  );
-  final buttonStyle = ButtonStyle(
-    shape: const WidgetStatePropertyAll(StadiumBorder()),
-    side: WidgetStatePropertyAll(outline),
-    padding: const WidgetStatePropertyAll(
-      EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-    ),
-  );
-  return base.copyWith(
-    inputDecorationTheme: base.inputDecorationTheme.copyWith(
-      border: border,
-      enabledBorder: border,
-      disabledBorder: border,
-      focusedBorder: border.copyWith(
-        borderSide: BorderSide(color: base.colorScheme.primary, width: 2),
-      ),
-      errorBorder: border.copyWith(
-        borderSide: BorderSide(color: base.colorScheme.error),
-      ),
-      focusedErrorBorder: border.copyWith(
-        borderSide: BorderSide(color: base.colorScheme.error, width: 2),
-      ),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
-    ),
-    cardTheme: base.cardTheme.copyWith(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(24),
-        side: outline,
-      ),
-    ),
-    filledButtonTheme: FilledButtonThemeData(style: buttonStyle),
-    outlinedButtonTheme: OutlinedButtonThemeData(style: buttonStyle),
-    textButtonTheme: TextButtonThemeData(style: buttonStyle),
-    chipTheme: base.chipTheme.copyWith(
-      shape: const StadiumBorder(),
-      side: outline,
-    ),
-  );
 }
 
 class _ModelSelectionSheet extends StatefulWidget {
@@ -2974,67 +2911,68 @@ class _PersonaSettingsScreenState extends State<PersonaSettingsScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('人格与记忆'),
-      backgroundColor: Colors.transparent,
-    ),
-    body: ListView(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-      children: [
-        const _FormIntro(
-          icon: Icons.face_6_outlined,
-          title: '定义你熟悉的龙骨',
-          detail: '以下资料仅保存在这台设备。你可以留空，也可以随时回来修改。',
-        ),
-        const SizedBox(height: 18),
-        TextField(
-          controller: _name,
-          decoration: const InputDecoration(
-            labelText: '名字',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _personality,
-          minLines: 2,
-          maxLines: 4,
-          decoration: const InputDecoration(
-            labelText: '性格与表达方式',
-            hintText: '例如：温柔、直接，喜欢用简短的句子',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _address,
-          decoration: const InputDecoration(
-            labelText: '对你的称呼',
-            hintText: '例如：小伙伴',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _memory,
-          minLines: 3,
-          maxLines: 8,
-          decoration: const InputDecoration(
-            labelText: '长期记忆',
-            hintText: '记录希望龙骨记住的偏好或背景',
-            alignLabelWithHint: true,
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 18),
-        FilledButton.icon(
+  Widget build(BuildContext context) => SettingsPageFrame(
+    title: '人格与记忆',
+    bottomNavigationBar: SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+        child: FilledButton.icon(
           onPressed: _saving ? null : _save,
           icon: const Icon(Icons.save_outlined),
           label: Text(_saving ? '正在保存…' : '保存人格与记忆'),
         ),
-      ],
+      ),
     ),
+    children: [
+      const _FormIntro(
+        icon: Icons.face_6_outlined,
+        title: '定义你熟悉的龙骨',
+        detail: '以下资料仅保存在这台设备。你可以留空，也可以随时回来修改。',
+      ),
+      const SizedBox(height: 18),
+      SettingsGroup(
+        title: '人格资料',
+        icon: Icons.badge_outlined,
+        children: [
+          TextField(
+            controller: _name,
+            decoration: const InputDecoration(labelText: '名字'),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _personality,
+            minLines: 2,
+            maxLines: 4,
+            decoration: const InputDecoration(
+              labelText: '性格与表达方式',
+              hintText: '例如：温柔、直接，喜欢用简短的句子',
+              hintMaxLines: 3,
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _address,
+            decoration: const InputDecoration(
+              labelText: '对你的称呼',
+              hintText: '例如：小伙伴',
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _memory,
+            minLines: 3,
+            maxLines: 8,
+            decoration: const InputDecoration(
+              labelText: '长期记忆',
+              hintText: '记录希望龙骨记住的偏好或背景',
+              alignLabelWithHint: true,
+              hintMaxLines: 3,
+            ),
+          ),
+        ],
+      ),
+    ],
   );
 }
 
@@ -3055,6 +2993,7 @@ class _FormIntro extends StatelessWidget {
     decoration: BoxDecoration(
       color: Theme.of(context).colorScheme.surface,
       borderRadius: BorderRadius.circular(24),
+      border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
     ),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3131,7 +3070,8 @@ class _InfoCard extends StatelessWidget {
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
       color: Theme.of(context).colorScheme.surface,
-      borderRadius: BorderRadius.circular(23),
+      borderRadius: BorderRadius.circular(24),
+      border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
     ),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3141,7 +3081,10 @@ class _InfoCard extends StatelessWidget {
           height: 38,
           decoration: BoxDecoration(
             color: Theme.of(context).colorScheme.primaryContainer,
-            borderRadius: BorderRadius.circular(13),
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: Theme.of(context).colorScheme.outlineVariant,
+            ),
           ),
           child: Icon(
             icon,
@@ -3154,14 +3097,10 @@ class _InfoCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 5),
+              Wrap(
                 children: [
-                  Expanded(
-                    child: Text(
-                      title,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
                   Text(
                     tag,
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
