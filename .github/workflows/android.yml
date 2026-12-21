@@ -3,6 +3,9 @@ name: Android build
 on:
   push:
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 12 * * 1'
 
 permissions:
   actions: write
@@ -25,8 +28,8 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: ''
-          accept-android-sdk-licenses: 'yes'
-          log-accepted-android-sdk-licenses: 'false'
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
       - name: Check Android SDK manager
         run: sdkmanager --version
       - name: Install Android SDK packages
@@ -40,9 +43,20 @@ jobs:
       - name: Run Flutter tests
         run: flutter test
       - name: Build debug APK
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
         run: flutter build apk --debug
+      - name: Build weekly beta APK
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: flutter build apk --release --build-name="1.0.0-beta.${GITHUB_RUN_NUMBER}" --build-number="${GITHUB_RUN_NUMBER}"
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
         with:
           name: dragonbone-debug-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        with:
+          name: dragonbone-beta-apk-${{ github.run_number }}
+          path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error

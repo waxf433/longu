@@ -39,7 +39,7 @@ flutter build apk --release
 
 项目使用 Flutter 3.47.7、Java 17、Android Gradle Plugin 9.1.0、Kotlin 2.4.0、Gradle 9.3.1 和 Android API 36。Linux/macOS/Windows 构建机还需要安装与主机系统匹配的 Android SDK Command-line Tools、API 36、Build Tools 36.0.0，并设置 `ANDROID_HOME`。本仓库不提交 SDK、JDK 或本地 `android/local.properties`。
 
-`.github/workflows/android.yml` 固定 Flutter 3.47.7 与 Java 17，并在 GitHub Actions 安装 API 36 / Build Tools 36.0.0，运行检查、测试和 debug APK 构建，保留 APK artifact。GitHub 远程尚未认证和推送之前，这个 workflow 还没有在远程 runner 上执行过。
+`.github/workflows/android.yml` 固定 Flutter 3.47.7 与 Java 17，并在 GitHub Actions 安装 API 36 / Build Tools 36.0.0，运行检查和测试。代码 push / PR 时产出 debug APK；另可手动触发 Beta build，每周一北京时间 20:00（UTC 12:00）自动生成带递增构建号的 release-mode Beta APK artifact。当前 Beta 使用 debug signing，仅适合测试安装，不是商店发布签名。
 
 ```sh
 flutter doctor -v
