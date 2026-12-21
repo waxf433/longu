@@ -1,4 +1,4 @@
-package app.dragonbone.dragonbone
+package com.longu.ll
 
 import android.content.Intent
 import android.net.Uri
@@ -9,7 +9,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
-    private val channelName = "app.dragonbone/pet"
+    private val channelName = "com.longu.ll/pet"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
