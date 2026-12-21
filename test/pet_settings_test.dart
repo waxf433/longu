@@ -1,7 +1,8 @@
-import 'dart:typed_data';
+import 'dart:async';
 
 import 'package:dragonbone/pet_settings.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -11,10 +12,14 @@ class _FakeController extends PetController {
   PetState state;
   Object? saveError;
   Map<String, Object?>? lastSave;
+  int reads = 0;
   final List<String> interactions = <String>[];
 
   @override
-  Future<PetState> getPetState() async => state;
+  Future<PetState> getPetState() async {
+    reads++;
+    return state;
+  }
 
   @override
   Future<PetState> savePetAppearance({
@@ -37,6 +42,7 @@ class _FakeController extends PetController {
     state = state.copyWith(
       imageBytes: imageBytes,
       clearImage: resetImage == true,
+      clearPetPack: imageBytes != null || resetImage == true,
       size: size,
       fit: fit,
       longPressMenu: longPressMenu,
@@ -61,6 +67,51 @@ class _FakeController extends PetController {
 
   @override
   Future<void> stopFloatingPet() async {}
+}
+
+class _FakePackController extends PetPackController {
+  _FakePackController(this.pet, {this.preview, this.error, this.pickFuture});
+
+  final _FakeController pet;
+  final PetPackPreview? preview;
+  Object? error;
+  final Future<PetPackPreview?>? pickFuture;
+  int picks = 0;
+  int removals = 0;
+  final confirmed = <String>[];
+  final cancelled = <String>[];
+
+  @override
+  Future<PetPackPreview?> pickPetPack() async {
+    picks++;
+    return pickFuture != null ? await pickFuture! : preview;
+  }
+
+  @override
+  Future<PetState> confirmPetPack(String token) async {
+    confirmed.add(token);
+    if (error != null) throw error!;
+    pet.state = pet.state.copyWith(
+      petPack: {
+        'name': preview!.name,
+        'author': preview!.author,
+        'license': preview!.license,
+        'animations': preview!.animations,
+      },
+    );
+    return pet.state;
+  }
+
+  @override
+  Future<void> cancelPetPack(String token) async => cancelled.add(token);
+
+  @override
+  Future<PetState> removePetPack() async {
+    removals++;
+    if (error != null) throw error!;
+    pet.state = pet.state.copyWith(clearPetPack: true);
+    return pet.state;
+  }
 }
 
 class _FakePicker extends PetImagePicker {
@@ -142,13 +193,334 @@ const _png = <int>[
   0x82,
 ];
 
-Widget _screen({required PetController controller, PetImagePicker? picker}) {
+PetPackPreview _packPreview() => PetPackPreview(
+  token: 'stage-1',
+  name: '云朵龙',
+  animations: const {'idle': 4, 'walk': 8},
+  warnings: const ['忽略不支持的 sound 字段'],
+  previewBytes: Uint8List.fromList(_png),
+);
+
+Widget _screen({
+  required PetController controller,
+  PetImagePicker? picker,
+  PetPackController? packController,
+}) {
   return MaterialApp(
-    home: PetSettingsScreen(controller: controller, imagePicker: picker),
+    home: PetSettingsScreen(
+      controller: controller,
+      imagePicker: picker,
+      packController: packController,
+    ),
   );
 }
 
+Future<void> _openPack(WidgetTester tester) async {
+  await tester.scrollUntilVisible(find.text('导入 ZIP 角色包'), 160);
+  await tester.ensureVisible(find.text('导入 ZIP 角色包'));
+  await tester.tap(find.text('导入 ZIP 角色包'));
+  await tester.pumpAndSettle();
+}
+
 void main() {
+  test(
+    'PetState roundtrips pack metadata and preserves it in normal edits',
+    () {
+      final state = PetState.fromMap({
+        'petPack': {
+          'name': '小龙',
+          'author': '',
+          'license': 'CC0',
+          'animations': {'idle': 3, 'walk': 6},
+        },
+        'petCount': 5,
+      });
+      final edited = state.copyWith(size: 100, fit: 'cover');
+      expect(edited.petPack, state.petPack);
+      expect(PetState.fromMap(edited.toMap()).petPack, state.petPack);
+      expect(edited.copyWith(clearPetPack: true).petPack, isNull);
+      expect(edited.copyWith(clearPetPack: true).petCount, 5);
+    },
+  );
+
+  test('pack channel uses native picker and stage token contract', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('test/pet-pack');
+    final calls = <MethodCall>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'pickPetPack') {
+        return {
+          'token': 'stage-1',
+          'name': '云朵龙',
+          'animations': {'idle': 4},
+          'warnings': <String>[],
+          'previewBytes': Uint8List.fromList(_png),
+        };
+      }
+      if (call.method == 'confirmPetPack') {
+        return {
+          'petPack': {
+            'name': '云朵龙',
+            'animations': {'idle': 4},
+          },
+        };
+      }
+      return <String, Object?>{};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    const controller = MethodChannelPetPackController(channel: channel);
+    final preview = await controller.pickPetPack();
+    expect(preview!.token, 'stage-1');
+    expect(preview.animations, {'idle': 4});
+    expect(preview.previewBytes, Uint8List.fromList(_png));
+    final state = await controller.confirmPetPack(preview.token);
+    expect(state.petPack!['name'], '云朵龙');
+    await controller.cancelPetPack(preview.token);
+    expect((await controller.removePetPack()).petPack, isNull);
+    expect(calls.map((call) => call.method), [
+      'pickPetPack',
+      'confirmPetPack',
+      'cancelPetPack',
+      'removePetPack',
+    ]);
+    expect(calls[0].arguments, isNull);
+    expect(calls[1].arguments, {'token': 'stage-1'});
+    expect(calls[2].arguments, {'token': 'stage-1'});
+    expect(calls[3].arguments, isNull);
+  });
+
+  testWidgets('cancelled system picker never confirms or changes active pack', (
+    tester,
+  ) async {
+    const oldPack = <String, Object?>{'name': '旧角色'};
+    final pet = _FakeController(state: const PetState(petPack: oldPack));
+    final pack = _FakePackController(pet);
+    await tester.pumpWidget(_screen(controller: pet, packController: pack));
+    await tester.pumpAndSettle();
+    await _openPack(tester);
+    expect(pack.picks, 1);
+    expect(pack.confirmed, isEmpty);
+    expect(pack.cancelled, isEmpty);
+    expect(pet.state.petPack, oldPack);
+    expect(find.text('预览动画角色包'), findsNothing);
+  });
+
+  testWidgets('pack preview shows credits and mappings without activation', (
+    tester,
+  ) async {
+    final pet = _FakeController();
+    final pack = _FakePackController(pet, preview: _packPreview());
+    await tester.pumpWidget(_screen(controller: pet, packController: pack));
+    await tester.pumpAndSettle();
+    await _openPack(tester);
+    expect(pet.state.petPack, isNull);
+    expect(pack.confirmed, isEmpty);
+    expect(find.text('名称：云朵龙'), findsOneWidget);
+    expect(find.text('作者：未注明'), findsOneWidget);
+    expect(find.text('许可：未注明'), findsOneWidget);
+    expect(find.text('idle：4 帧'), findsOneWidget);
+    expect(find.text('walk：8 帧'), findsOneWidget);
+    expect(find.text('fly → idle（缺省）'), findsOneWidget);
+    expect(find.text('• 忽略不支持的 sound 字段'), findsOneWidget);
+
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(pack.cancelled, ['stage-1']);
+    expect(pack.confirmed, isEmpty);
+    expect(pet.state.petPack, isNull);
+  });
+
+  testWidgets('back from pack preview cancels the stage', (tester) async {
+    final pet = _FakeController();
+    final pack = _FakePackController(pet, preview: _packPreview());
+    await tester.pumpWidget(_screen(controller: pet, packController: pack));
+    await tester.pumpAndSettle();
+    await _openPack(tester);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(pack.cancelled, ['stage-1']);
+    expect(pack.confirmed, isEmpty);
+  });
+
+  testWidgets('pack confirmation saves and refreshes current state', (
+    tester,
+  ) async {
+    final pet = _FakeController(
+      state: const PetState(petCount: 7, feedCount: 2),
+    );
+    final pack = _FakePackController(pet, preview: _packPreview());
+    await tester.pumpWidget(_screen(controller: pet, packController: pack));
+    await tester.pumpAndSettle();
+    await _openPack(tester);
+    await tester.tap(find.text('确认使用角色包'));
+    await tester.pumpAndSettle();
+    expect(pack.confirmed, ['stage-1']);
+    expect(pack.cancelled, isEmpty);
+    expect(pet.reads, 2);
+    await tester.scrollUntilVisible(find.text('当前角色包：云朵龙'), -120);
+    expect(find.text('当前角色包：云朵龙'), findsOneWidget);
+    expect(pet.state.petCount, 7);
+    expect(pet.state.feedCount, 2);
+  });
+
+  testWidgets('rapid confirmation only commits once and keeps settings route', (
+    tester,
+  ) async {
+    final pet = _FakeController();
+    final pack = _FakePackController(pet, preview: _packPreview());
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) =>
+                    PetSettingsScreen(controller: pet, packController: pack),
+              ),
+            ),
+            child: const Text('打开设置'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开设置'));
+    await tester.pumpAndSettle();
+    await _openPack(tester);
+    final confirm = tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, '确认使用角色包'))
+        .onPressed!;
+    confirm();
+    confirm();
+    await tester.pumpAndSettle();
+    expect(pack.confirmed, ['stage-1']);
+    expect(find.byType(PetSettingsScreen), findsOneWidget);
+    expect(find.text('预览动画角色包'), findsNothing);
+  });
+
+  testWidgets(
+    'pack confirmation failure retains old character and cancels stage',
+    (tester) async {
+      const oldPack = <String, Object?>{'name': '旧角色'};
+      final pet = _FakeController(state: const PetState(petPack: oldPack));
+      final pack = _FakePackController(
+        pet,
+        preview: _packPreview(),
+        error: StateError('storage full'),
+      );
+      await tester.pumpWidget(_screen(controller: pet, packController: pack));
+      await tester.pumpAndSettle();
+      await _openPack(tester);
+      await tester.tap(find.text('确认使用角色包'));
+      await tester.pumpAndSettle();
+      expect(pet.state.petPack, oldPack);
+      expect(pack.cancelled, ['stage-1']);
+      await tester.scrollUntilVisible(find.text('当前角色包：旧角色'), -120);
+      expect(find.text('当前角色包：旧角色'), findsOneWidget);
+      await tester.scrollUntilVisible(find.textContaining('角色包导入失败'), 200);
+      expect(find.textContaining('角色包导入失败'), findsOneWidget);
+    },
+  );
+
+  testWidgets('disposing a preview cancels stage without confirmation', (
+    tester,
+  ) async {
+    final pet = _FakeController();
+    final pack = _FakePackController(pet, preview: _packPreview());
+    await tester.pumpWidget(_screen(controller: pet, packController: pack));
+    await tester.pumpAndSettle();
+    await _openPack(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(pack.cancelled, ['stage-1']);
+    expect(pack.confirmed, isEmpty);
+  });
+
+  testWidgets(
+    'busy picker blocks repeat clicks and late result cancels on dispose',
+    (tester) async {
+      final pet = _FakeController();
+      final result = Completer<PetPackPreview?>();
+      final pack = _FakePackController(pet, pickFuture: result.future);
+      await tester.pumpWidget(_screen(controller: pet, packController: pack));
+      await tester.pumpAndSettle();
+      await _openPack(tester);
+      await tester.tap(find.text('导入 ZIP 角色包'));
+      await tester.pump();
+      expect(pack.picks, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+      result.complete(_packPreview());
+      await tester.pumpAndSettle();
+      expect(pack.cancelled, ['stage-1']);
+      expect(pack.confirmed, isEmpty);
+    },
+  );
+
+  testWidgets('normal appearance save retains pack and remove keeps counters', (
+    tester,
+  ) async {
+    const oldPack = <String, Object?>{'name': '旧角色'};
+    final pet = _FakeController(
+      state: const PetState(petPack: oldPack, petCount: 7, feedCount: 3),
+    );
+    final pack = _FakePackController(pet);
+    await tester.pumpWidget(_screen(controller: pet, packController: pack));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('保存外观设置'), 200);
+    await tester.tap(find.text('保存外观设置'));
+    await tester.pumpAndSettle();
+    expect(pet.lastSave!['resetImage'], isNull);
+    expect(pet.lastSave!['imageBytes'], isNull);
+    expect(pet.state.petPack, oldPack);
+    await tester.scrollUntilVisible(find.text('移除角色包，恢复静态外观'), -160);
+    await tester.ensureVisible(find.text('移除角色包，恢复静态外观'));
+    await tester.tap(find.text('移除角色包，恢复静态外观'));
+    await tester.pumpAndSettle();
+    expect(pack.removals, 1);
+    expect(pet.state.petPack, isNull);
+    expect(pet.state.petCount, 7);
+    expect(pet.state.feedCount, 3);
+    await tester.scrollUntilVisible(find.text('当前使用静态外观'), -120);
+    expect(find.text('当前使用静态外观'), findsOneWidget);
+  });
+
+  for (final reset in [false, true]) {
+    testWidgets(
+      '${reset ? 'reset' : 'single image import'} accepts native pack deactivation',
+      (tester) async {
+        final pet = _FakeController(
+          state: const PetState(petPack: {'name': '旧角色'}, petCount: 7),
+        );
+        await tester.pumpWidget(
+          _screen(
+            controller: pet,
+            picker: _FakePicker(
+              XFile.fromData(
+                Uint8List.fromList(_png),
+                name: 'pet.png',
+                path: 'pet.png',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(reset ? '恢复默认' : '导入图片'));
+        await tester.pumpAndSettle();
+        if (!reset) {
+          expect(pet.state.petPack, isNotNull);
+          await tester.tap(find.text('确认导入'));
+          await tester.pumpAndSettle();
+        }
+        expect(pet.state.petPack, isNull);
+        expect(pet.state.petCount, 7);
+        await tester.scrollUntilVisible(find.text('当前使用静态外观'), 120);
+        expect(find.text('当前使用静态外观'), findsOneWidget);
+      },
+    );
+  }
+
   testWidgets('cancelled gallery import leaves the old image unchanged', (
     tester,
   ) async {

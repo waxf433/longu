@@ -20,6 +20,7 @@ object PetAppearanceStore {
         mapOf(
             "enabled" to enabled,
             "imageBytes" to loadImageBytes(context),
+            "petPack" to PetPackStore.active(context)?.metadata(),
             "size" to prefs.getInt("size", DEFAULT_SIZE).coerceIn(48, 128),
             "fit" to normalizeFit(prefs.getString("fit", "contain")),
             "longPressMenu" to prefs.getBoolean("longPressMenu", false),
@@ -52,6 +53,7 @@ object PetAppearanceStore {
             val image = customImageFile(context)
             if (image.exists() && !image.delete()) throw IllegalStateException("Could not reset pet image")
         }
+        if (imageBytes != null || resetImage) PetPackStore.deactivate(context)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt("size", normalizedSize)
             .putString("fit", normalizedFit)
@@ -96,6 +98,7 @@ object PetAppearanceStore {
     private fun customImageFile(context: Context): File = File(context.filesDir, IMAGE_FILE)
 
     private fun loadImageBytes(context: Context): ByteArray? {
+        PetPackStore.previewBytes(context)?.let { return it }
         val custom = customImageFile(context)
         if (custom.isFile) {
             try {

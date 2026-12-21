@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -17,6 +19,7 @@ class PetState {
     this.petCount = 0,
     this.feedCount = 0,
     this.message = '',
+    this.petPack,
   });
 
   final bool enabled;
@@ -28,6 +31,7 @@ class PetState {
   final int petCount;
   final int feedCount;
   final String message;
+  final Map<String, Object?>? petPack;
 
   PetState copyWith({
     bool? enabled,
@@ -40,6 +44,8 @@ class PetState {
     int? petCount,
     int? feedCount,
     String? message,
+    Map<String, Object?>? petPack,
+    bool clearPetPack = false,
   }) {
     return PetState(
       enabled: enabled ?? this.enabled,
@@ -51,6 +57,7 @@ class PetState {
       petCount: (petCount ?? this.petCount).clamp(0, 1 << 31),
       feedCount: (feedCount ?? this.feedCount).clamp(0, 1 << 31),
       message: message ?? this.message,
+      petPack: clearPetPack ? null : (petPack ?? this.petPack),
     );
   }
 
@@ -64,6 +71,7 @@ class PetState {
     'petCount': petCount,
     'feedCount': feedCount,
     'message': message,
+    'petPack': petPack,
   };
 
   factory PetState.fromMap(Object? value) {
@@ -94,6 +102,9 @@ class PetState {
       petCount: _nonNegative(rawPetCount is num ? rawPetCount.toInt() : 0),
       feedCount: _nonNegative(rawFeedCount is num ? rawFeedCount.toInt() : 0),
       message: value['message'] is String ? value['message'] as String : '',
+      petPack: value['petPack'] is Map
+          ? _packMetadata(value['petPack'] as Map)
+          : null,
     );
   }
 
@@ -101,6 +112,125 @@ class PetState {
   static int _nonNegative(int value) => value < 0 ? 0 : value;
   static String _validFit(String value) =>
       value == 'cover' ? 'cover' : 'contain';
+}
+
+const _petPackActions = <String>[
+  'idle',
+  'walk',
+  'jump',
+  'fall',
+  'fly',
+  'drag',
+  'pet',
+  'feed',
+  'play',
+];
+
+Map<String, int> _packAnimations(Object? value) => <String, int>{
+  if (value is Map)
+    for (final action in _petPackActions)
+      if (value[action] is int && (value[action] as int) > 0)
+        action: value[action] as int,
+};
+
+Map<String, Object?> _packMetadata(Map value) => <String, Object?>{
+  'name': value['name'] is String ? value['name'] as String : '未命名角色包',
+  'author': value['author'] is String ? value['author'] as String : '',
+  'license': value['license'] is String ? value['license'] as String : '',
+  'animations': _packAnimations(value['animations']),
+};
+
+/// A native-validated ZIP stage. Picking and previewing never activate the pack.
+class PetPackPreview {
+  const PetPackPreview({
+    required this.token,
+    required this.name,
+    this.author = '',
+    this.license = '',
+    this.animations = const {},
+    this.warnings = const [],
+    required this.previewBytes,
+  });
+
+  final String token;
+  final String name;
+  final String author;
+  final String license;
+  final Map<String, int> animations;
+  final List<String> warnings;
+  final Uint8List previewBytes;
+
+  factory PetPackPreview.fromMap(Map value) {
+    final token = value['token'];
+    final bytes = value['previewBytes'];
+    if (token is! String || token.isEmpty || bytes is! Uint8List) {
+      throw const FormatException('角色包预览数据无效');
+    }
+    final metadata = _packMetadata(value);
+    return PetPackPreview(
+      token: token,
+      name: metadata['name']! as String,
+      author: metadata['author']! as String,
+      license: metadata['license']! as String,
+      animations: metadata['animations']! as Map<String, int>,
+      warnings: value['warnings'] is List
+          ? (value['warnings'] as List).whereType<String>().toList()
+          : const [],
+      previewBytes: bytes,
+    );
+  }
+}
+
+/// Separate from [PetController] so existing integrations remain compatible.
+abstract class PetPackController {
+  const PetPackController();
+
+  Future<PetPackPreview?> pickPetPack();
+  Future<PetState> confirmPetPack(String token);
+  Future<void> cancelPetPack(String token);
+  Future<PetState> removePetPack();
+}
+
+class MethodChannelPetPackController extends PetPackController {
+  const MethodChannelPetPackController({
+    this.channel = const MethodChannel(_petChannelName),
+  });
+
+  final MethodChannel channel;
+
+  @override
+  Future<PetPackPreview?> pickPetPack() async {
+    final value = await channel.invokeMethod<Object?>('pickPetPack');
+    if (value == null) return null;
+    if (value is! Map) throw const FormatException('角色包预览数据无效');
+    try {
+      return PetPackPreview.fromMap(value);
+    } catch (_) {
+      final token = value['token'];
+      if (token is String && token.isNotEmpty) {
+        try {
+          await cancelPetPack(token);
+        } catch (_) {
+          // Preserve the original validation error.
+        }
+      }
+      rethrow;
+    }
+  }
+
+  @override
+  Future<PetState> confirmPetPack(String token) async => PetState.fromMap(
+    await channel.invokeMethod<Object?>('confirmPetPack', {'token': token}),
+  );
+
+  @override
+  Future<void> cancelPetPack(String token) async {
+    await channel.invokeMethod<void>('cancelPetPack', {'token': token});
+  }
+
+  @override
+  Future<PetState> removePetPack() async =>
+      PetState.fromMap(await channel.invokeMethod<Object?>('removePetPack'));
 }
 
 /// Pet operations used by [PetSettingsScreen]. Implement this interface in
@@ -210,11 +340,13 @@ class PetSettingsScreen extends StatefulWidget {
     this.controller,
     this.imagePicker,
     this.pickImage,
+    this.packController,
   });
 
   final PetController? controller;
   final PetImagePicker? imagePicker;
   final Future<XFile?> Function()? pickImage;
+  final PetPackController? packController;
 
   @override
   State<PetSettingsScreen> createState() => _PetSettingsScreenState();
@@ -223,6 +355,8 @@ class PetSettingsScreen extends StatefulWidget {
 class _PetSettingsScreenState extends State<PetSettingsScreen> {
   late final PetController _controller;
   late final PetImagePicker _imagePicker;
+  late final PetPackController _packController;
+  String? _stagedPackToken;
   PetState _state = const PetState();
   Uint8List? _pendingImage;
   bool _loading = true;
@@ -234,7 +368,164 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
     super.initState();
     _controller = widget.controller ?? const MethodChannelPetController();
     _imagePicker = widget.imagePicker ?? const GalleryPetImagePicker();
+    _packController =
+        widget.packController ?? const MethodChannelPetPackController();
     _loadState();
+  }
+
+  @override
+  void dispose() {
+    unawaited(_cancelStagedPack());
+    super.dispose();
+  }
+
+  Future<void> _cancelPackToken(String token) async {
+    try {
+      await _packController.cancelPetPack(token);
+    } catch (_) {
+      // Cancellation must never replace the active character or escape dispose.
+    }
+  }
+
+  Future<void> _cancelStagedPack() async {
+    final token = _stagedPackToken;
+    _stagedPackToken = null;
+    if (token != null) await _cancelPackToken(token);
+  }
+
+  Future<void> _choosePack() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _notice = null;
+    });
+    try {
+      final preview = await _packController.pickPetPack();
+      if (preview == null) return;
+      if (!mounted) {
+        await _cancelPackToken(preview.token);
+        return;
+      }
+      _stagedPackToken = preview.token;
+      var previewClosed = false;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) =>
+            _buildPackDialog(dialogContext, preview, (confirmed) {
+              if (previewClosed) return;
+              previewClosed = true;
+              Navigator.of(dialogContext).pop(confirmed);
+            }),
+      );
+      if (!mounted || confirmed != true) {
+        await _cancelStagedPack();
+        return;
+      }
+      _stagedPackToken = null;
+      PetState state;
+      try {
+        state = await _packController.confirmPetPack(preview.token);
+      } catch (_) {
+        await _cancelPackToken(preview.token);
+        rethrow;
+      }
+      if (!mounted) return;
+      _pendingImage = null;
+      await _acceptPackState(state, '动画角色包已启用');
+    } catch (error) {
+      await _cancelStagedPack();
+      if (mounted) {
+        setState(() => _notice = '角色包导入失败，已保留原角色：$error');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _removePack() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _notice = null;
+    });
+    try {
+      final state = await _packController.removePetPack();
+      if (mounted) await _acceptPackState(state, '已移除角色包，恢复静态外观');
+    } catch (error) {
+      if (mounted) setState(() => _notice = '移除失败，已保留原角色：$error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _acceptPackState(PetState saved, String notice) async {
+    setState(() {
+      _state = saved;
+      _notice = notice;
+    });
+    try {
+      final refreshed = await _controller.getPetState();
+      if (mounted) setState(() => _state = refreshed);
+    } catch (_) {
+      if (mounted) setState(() => _notice = '$notice；暂时无法刷新状态');
+    }
+  }
+
+  Widget _buildPackDialog(
+    BuildContext context,
+    PetPackPreview preview,
+    ValueChanged<bool> close,
+  ) {
+    String credit(String value) => value.trim().isEmpty ? '未注明' : value;
+    return AlertDialog(
+      title: const Text('预览动画角色包'),
+      content: SizedBox(
+        width: 360,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Image.memory(
+                preview.previewBytes,
+                height: 120,
+                width: double.infinity,
+                fit: BoxFit.contain,
+                errorBuilder: _fallbackImage,
+              ),
+              const SizedBox(height: 12),
+              Text('名称：${preview.name}'),
+              Text('作者：${credit(preview.author)}'),
+              Text('许可：${credit(preview.license)}'),
+              const SizedBox(height: 12),
+              const Text('动画映射（ZIP 动作帧）'),
+              for (final action in _petPackActions)
+                Text(
+                  preview.animations.containsKey(action)
+                      ? '$action：${preview.animations[action]} 帧'
+                      : '$action → idle（缺省）',
+                ),
+              const SizedBox(height: 12),
+              const Text('不支持内容说明'),
+              const Text('仅支持项目自有 ZIP 动作帧格式；不支持 Shimeji XML、脚本或命令。'),
+              if (preview.warnings.isEmpty)
+                const Text('未发现其他不支持内容')
+              else
+                for (final warning in preview.warnings) Text('• $warning'),
+              const SizedBox(height: 8),
+              const Text('请核查素材许可；确认后才替换当前角色外观。'),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => close(false), child: const Text('取消')),
+        FilledButton(
+          onPressed: () => close(true),
+          child: const Text('确认使用角色包'),
+        ),
+      ],
+    );
   }
 
   Future<void> _loadState() async {
@@ -470,9 +761,36 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                 ],
                 const SizedBox(height: 16),
                 Text(
-                  '仅使用你选取的图片（不超过 10 MB）；GIF 仅导入单帧。恢复默认只清除自定义图片，不影响人格与记忆。',
+                  '仅使用你选取的图片（不超过 10 MB）；GIF 仅导入单帧。导入单图或恢复默认会停用动画角色包，不影响人格与记忆。',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
+                const SizedBox(height: 20),
+                Text('动画角色包', style: Theme.of(context).textTheme.titleMedium),
+                Text(
+                  _state.petPack == null
+                      ? '当前使用静态外观'
+                      : '当前角色包：${_state.petPack!['name']}',
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  '导入项目自有 ZIP 动作帧包，先预览再确认。缺省动作使用 idle；不支持现成 Shimeji XML 包。',
+                ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : _choosePack,
+                      icon: const Icon(Icons.folder_zip_outlined),
+                      label: const Text('导入 ZIP 角色包'),
+                    ),
+                    if (_state.petPack != null)
+                      TextButton(
+                        onPressed: _busy ? null : _removePack,
+                        child: const Text('移除角色包，恢复静态外观'),
+                      ),
+                  ],
+                ),
+                const Text('移除仅恢复角色外观，不删除人格、对话、记忆或互动计数。'),
                 const SizedBox(height: 16),
                 Text(
                   '大小：${_state.size}',

@@ -1,0 +1,270 @@
+package com.longu.ll
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.AtomicFile
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.InputStream
+import java.util.UUID
+
+/** App-private, data-only character packages. The active pointer is the sole activation commit. */
+object PetPackStore {
+    data class Frame(val file: File, val durationMs: Int)
+    data class Pack(val token: String, val name: String, val author: String, val license: String,
+                    val animations: Map<String, List<Frame>>) {
+        fun metadata(): Map<String, Any> = mapOf("name" to name, "author" to author, "license" to license,
+            "animations" to animations.mapValues { it.value.size })
+    }
+    private val lock = Any()
+    private var loaded = false
+    private var current: Pack? = null
+    private var staged: Pack? = null
+    private var importingToken: String? = null
+    private val tokenPattern = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+    fun active(context: Context): Pack? = synchronized(lock) {
+        if (!loaded) {
+            current = try {
+                val token = pointer(context).openRead().use {
+                    val bytes = ByteArray(37)
+                    val size = it.read(bytes)
+                    require(size == 36 && it.read() == -1)
+                    String(bytes, 0, size, Charsets.UTF_8)
+                }
+                require(tokenPattern.matches(token))
+                readPack(packDirectory(context, token), token)
+            } catch (_: Exception) { null }
+            loaded = true
+        }
+        current
+    }
+
+    fun previewBytes(context: Context): ByteArray? = active(context)?.animations?.get("idle")?.firstOrNull()?.file?.let {
+        try { if (it.length() <= PetPackRules.MAX_FILE_BYTES) it.readBytes() else null } catch (_: Exception) { null }
+    }
+
+    /** Runs on the activity's single import executor. Input lifetime is owned by the caller. */
+    fun stage(context: Context, input: InputStream): Map<String, Any> {
+        val token = UUID.randomUUID().toString()
+        synchronized(lock) {
+            active(context)
+            staged?.let { deletePack(context, it.token) }
+            staged = null
+            check(importingToken == null) { "Another pet pack import is running" }
+            importingToken = token
+            cleanupUnused(context)
+        }
+        var completed = false
+        try {
+            val directory = packDirectory(context, token)
+            check(directory.mkdir()) { "Could not create private pack stage" }
+            val zip = File(directory, "source.zip")
+            PetPackArchive.copyZip(input, zip)
+            val contents = PetPackArchive.scan(zip)
+            val json = JSONObject(String(contents.manifest, Charsets.UTF_8))
+            require(json.opt("formatVersion") is Number && json.getDouble("formatVersion") == 1.0) { "Unsupported formatVersion" }
+            requireKeys(json, setOf("formatVersion", "name", "author", "license", "animations"))
+            val name = text(json, "name", 80, true)
+            val author = text(json, "author", 120, false)
+            val license = text(json, "license", 500, false)
+            val animationsJson = json.optJSONObject("animations") ?: throw IllegalArgumentException("animations must be an object")
+            requireKeys(animationsJson, PetPackRules.actions)
+            val animations = linkedMapOf<String, List<Frame>>()
+            val normalized = linkedMapOf<String, File>()
+            var normalizedBytes = 0L
+            val warnings = mutableListOf<String>()
+            if (author == "未注明") warnings.add("作者未注明")
+            if (license == "未注明") warnings.add("许可未注明；导入不代表已获授权")
+            for (action in animationsJson.keys()) {
+                val array = animationsJson.optJSONArray(action) ?: throw IllegalArgumentException("Animation must be a frame array: $action")
+                require(array.length() in 1..PetPackRules.MAX_FRAMES) { "Each action requires 1..32 frames" }
+                val frames = mutableListOf<Frame>()
+                for (index in 0 until array.length()) {
+                    val frame = array.optJSONObject(index) ?: throw IllegalArgumentException("Invalid frame")
+                    requireKeys(frame, setOf("file", "durationMs"))
+                    val path = frame.opt("file") as? String ?: throw IllegalArgumentException("Frame file is required")
+                    require(PetPackRules.imagePath(path)) { "Invalid frame image path" }
+                    val duration = PetPackRules.duration(frame.opt("durationMs") as? Number
+                        ?: throw IllegalArgumentException("Frame durationMs is required"))
+                    val image = normalized.getOrPut(path) {
+                        val bytes = contents.images[path] ?: throw IllegalArgumentException("Missing frame image: $path")
+                        val target = File(directory, "frame_${normalized.size}.png")
+                        if (normalizeImage(bytes, target)) warnings.add("图片已缩小至512像素以内：$path")
+                        normalizedBytes += target.length()
+                        require(normalizedBytes <= PetPackRules.MAX_TOTAL_BYTES - PetPackRules.MAX_MANIFEST_BYTES) {
+                            "Normalized pack exceeds 24 MB"
+                        }
+                        target
+                    }
+                    frames.add(Frame(image, duration))
+                }
+                animations[action] = frames
+            }
+            require(animations.containsKey("idle")) { "idle animation is required" }
+            if (contents.images.size > normalized.size) warnings.add("未使用的图片不会导入")
+            val pack = Pack(token, name, author, license, animations)
+            writePack(directory, pack)
+            check(zip.canonicalFile.parentFile == directory.canonicalFile)
+            check(zip.delete()) { "Could not remove temporary ZIP" }
+            if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("Import cancelled")
+            val preview = pack.animations.getValue("idle").first().file.readBytes()
+            synchronized(lock) { staged = pack }
+            completed = true
+            return pack.metadata() + mapOf("token" to token, "warnings" to warnings.distinct(), "previewBytes" to preview)
+        } finally {
+            synchronized(lock) {
+                if (importingToken == token) importingToken = null
+                if (!completed) deletePack(context, token)
+            }
+        }
+    }
+
+    fun confirm(context: Context, token: String) = synchronized(lock) {
+        val pack = staged?.takeIf { it.token == token } ?: throw IllegalArgumentException("Pet pack preview expired")
+        val atomic = pointer(context)
+        val output = atomic.startWrite()
+        try {
+            output.write(token.toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(output)
+        } catch (error: Exception) {
+            atomic.failWrite(output)
+            throw error
+        }
+        current = pack
+        loaded = true
+        staged = null
+        cleanupUnused(context)
+    }
+
+    fun cancel(context: Context, token: String) = synchronized(lock) {
+        val pack = staged?.takeIf { it.token == token } ?: return@synchronized
+        deletePack(context, pack.token)
+        staged = null
+    }
+
+    fun deactivate(context: Context) = synchronized(lock) {
+        active(context)
+        val atomic = pointer(context)
+        val output = atomic.startWrite()
+        try {
+            output.write(ByteArray(0))
+            atomic.finishWrite(output)
+        } catch (error: Exception) {
+            atomic.failWrite(output)
+            throw error
+        }
+        current = null
+        loaded = true
+        cleanupUnused(context)
+    }
+
+    private fun requireKeys(json: JSONObject, allowed: Set<String>) {
+        for (key in json.keys()) require(key in allowed) { "Unsupported manifest field: $key" }
+    }
+
+    private fun text(json: JSONObject, key: String, max: Int, required: Boolean): String {
+        if (!json.has(key)) {
+            require(!required) { "$key is required" }
+            return "未注明"
+        }
+        val value = json.get(key) as? String ?: throw IllegalArgumentException("$key must be text")
+        require(value.length <= max) { "$key is too long" }
+        if (value.isBlank()) {
+            require(!required) { "$key is required" }
+            return "未注明"
+        }
+        return value
+    }
+
+    private fun normalizeImage(source: ByteArray, target: File): Boolean {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(source, 0, source.size, bounds)
+        require(bounds.outWidth in 1..32768 && bounds.outHeight in 1..32768) { "Invalid or excessive image dimensions" }
+        require(bounds.outMimeType in setOf("image/png", "image/jpeg", "image/webp")) { "Unsupported encoded image" }
+        var sample = 1
+        while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) sample *= 2
+        val bitmap = try {
+            BitmapFactory.decodeByteArray(source, 0, source.size, BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            })
+        } catch (error: OutOfMemoryError) { throw IllegalArgumentException("Image cannot be safely decoded", error) }
+            ?: throw IllegalArgumentException("Invalid frame image")
+        try {
+            require(bitmap.width <= 512 && bitmap.height <= 512) { "Decoded frame exceeds 512 pixels" }
+            target.outputStream().use { require(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Could not encode frame" } }
+            require(target.length() <= PetPackRules.MAX_FILE_BYTES) { "Normalized frame is too large" }
+        } finally { bitmap.recycle() }
+        return sample > 1
+    }
+
+    private fun writePack(directory: File, pack: Pack) {
+        val animations = JSONObject()
+        pack.animations.forEach { (action, frames) ->
+            animations.put(action, JSONArray().apply { frames.forEach { frame ->
+                put(JSONObject().put("file", frame.file.name).put("durationMs", frame.durationMs))
+            } })
+        }
+        File(directory, "validated.json").writeText(JSONObject().put("name", pack.name).put("author", pack.author)
+            .put("license", pack.license).put("animations", animations).toString())
+    }
+
+    private fun readPack(directory: File, token: String): Pack {
+        val manifest = File(directory, "validated.json")
+        require(manifest.length() <= PetPackRules.MAX_MANIFEST_BYTES)
+        val json = JSONObject(manifest.readText())
+        val animations = linkedMapOf<String, List<Frame>>()
+        val actions = json.getJSONObject("animations")
+        for (action in actions.keys()) {
+            require(action in PetPackRules.actions)
+            val frames = actions.getJSONArray(action)
+            require(frames.length() in 1..PetPackRules.MAX_FRAMES)
+            animations[action] = (0 until frames.length()).map { index ->
+                val frame = frames.getJSONObject(index)
+                val filename = frame.getString("file")
+                require(Regex("frame_[0-9]{1,2}\\.png").matches(filename))
+                val file = File(directory, filename)
+                require(file.isFile && file.length() <= PetPackRules.MAX_FILE_BYTES)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                require(bounds.outWidth in 1..512 && bounds.outHeight in 1..512)
+                Frame(file, PetPackRules.duration(frame.get("durationMs") as Number))
+            }
+        }
+        require(animations.containsKey("idle"))
+        return Pack(token, text(json, "name", 80, true), text(json, "author", 120, false), text(json, "license", 500, false), animations)
+    }
+
+    private fun root(context: Context): File = File(context.filesDir, "pet_packs").apply {
+        check(isDirectory || mkdir()) { "Could not create private pack directory" }
+        check(canonicalFile.parentFile == context.filesDir.canonicalFile) { "Invalid pack root" }
+    }
+    private fun pointer(context: Context) = AtomicFile(File(root(context), "active"))
+    private fun packDirectory(context: Context, token: String): File {
+        require(tokenPattern.matches(token)) { "Invalid pack token" }
+        val root = root(context).canonicalFile
+        return File(root, token).also { require(it.canonicalFile.parentFile == root) { "Invalid pack target" } }
+    }
+    private fun deletePack(context: Context, token: String) {
+        val directory = packDirectory(context, token)
+        if (!directory.exists()) return
+        // Generated directories contain only generated flat files; never follow nested links or supplied paths.
+        directory.listFiles()?.forEach { child ->
+            check(child.canonicalFile.parentFile == directory.canonicalFile && child.isFile) { "Unsafe pack cleanup target" }
+            check(child.delete()) { "Could not delete pack file" }
+        }
+        check(directory.delete()) { "Could not delete pack directory" }
+    }
+    private fun cleanupUnused(context: Context) {
+        val keep = setOfNotNull(current?.token, staged?.token, importingToken)
+        // Cleanup failure must not turn a committed activation into a reported failure.
+        try {
+            root(context).listFiles()?.filter { tokenPattern.matches(it.name) && it.name !in keep }?.forEach {
+                try { deletePack(context, it.name) } catch (_: Exception) { }
+            }
+        } catch (_: Exception) { }
+    }
+}

@@ -83,6 +83,11 @@ jobs:
         env:
           DRAGONBONE_KEYSTORE_PASSWORD: ${{ secrets.DRAGONBONE_KEYSTORE_PASSWORD }}
         run: flutter build apk --release --build-name="$DRAGONBONE_VERSION_NAME" --build-number="$DRAGONBONE_BUILD_NUMBER" --dart-define="DRAGONBONE_VERSION_NAME=$DRAGONBONE_VERSION_NAME" --dart-define="DRAGONBONE_BUILD_NUMBER=$DRAGONBONE_BUILD_NUMBER"
+      - name: Run native pet package tests
+        working-directory: android
+        env:
+          DRAGONBONE_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.DRAGONBONE_KEYSTORE_PASSWORD || '' }}
+        run: ./gradlew :app:testDebugUnitTest
       - name: Verify distribution APK identity
         if: github.event_name != 'pull_request'
         shell: bash

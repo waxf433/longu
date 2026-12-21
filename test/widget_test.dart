@@ -107,9 +107,45 @@ void main() {
       expect(calls, contains('interactWithPet'));
       await tester.tap(find.text('外观与互动'));
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('自由活动'), 160);
       expect(find.text('自由活动'), findsOneWidget);
     },
   );
+
+  testWidgets('pet chat shortcut is consumed once without duplicate pages', (
+    tester,
+  ) async {
+    const channel = MethodChannel('com.longu.ll/pet');
+    var pending = true;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'consumePendingPetAction') {
+            if (!pending) return null;
+            pending = false;
+            return 'chat';
+          }
+          return <String, Object>{'enabled': false};
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null),
+    );
+    await tester.pumpWidget(const DragonboneApp());
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatScreen), findsOneWidget);
+    tester.binding.channelBuffers.push(
+      'com.longu.ll/pet',
+      const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('openChat'),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatScreen), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatScreen), findsNothing);
+  });
 
   testWidgets(
     'model connection fields persist and keep the key in secure store',
