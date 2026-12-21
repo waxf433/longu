@@ -53,7 +53,13 @@ flutter build apk --release
 
 项目使用 Flutter 3.47.7、Java 17、Android Gradle Plugin 9.1.0、Kotlin 2.4.0、Gradle 9.3.1 和 Android API 36。Linux/macOS/Windows 构建机还需要安装与主机系统匹配的 Android SDK Command-line Tools、API 36、Build Tools 36.0.0，并设置 `ANDROID_HOME`。本仓库不提交 SDK、JDK 或本地 `android/local.properties`。
 
-`.github/workflows/android.yml` 固定 Flutter 3.47.7 与 Java 17，并在 GitHub Actions 安装 API 36 / Build Tools 36.0.0，运行检查和测试。代码 push / PR 时产出 debug APK；另可手动触发 Beta build，每周一北京时间 20:00（UTC 12:00）自动生成带递增构建号的 release-mode Beta APK artifact。当前 Beta 使用 debug signing，仅适合测试安装，不是商店发布签名。
+`.github/workflows/android.yml` 固定 Flutter 3.47.7 与 Java 17，并在 GitHub Actions 安装 API 36 / Build Tools 36.0.0，运行检查和测试。代码 push 时产出 debug APK；PR 只验证构建，不提供私钥或分发安装包。另可手动触发 Beta build，每周一北京时间 20:00（UTC 12:00）自动生成 release-mode Beta APK artifact。
+
+从固定签名基线开始，所有 CI 分发的测试版和 Beta 版共用包名 `com.longu.ll` 和专用持久密钥。CI 通过 `DRAGONBONE_KEYSTORE_BASE64`、`DRAGONBONE_KEYSTORE_PASSWORD` 两个仓库 Secret 恢复密钥，缺失时构建失败，不生成随机签名的替代安装包；上传前核对证书 SHA-256 为 `613953e72be3caa5d247cd468dbc6ab3c216104b8b9fb7ca45de8a1b0a182762`。私钥不提交到 Git，维护者需要保留独立的安全备份。
+
+每次 CI 构建的测试版本名为 `1.0.0-test.<run_number>.<run_attempt>`，Beta 为 `1.0.0-beta.<run_number>.<run_attempt>`；Android `versionCode = run_number * 1000 + run_attempt`。重试同一次构建也递增；后续更新始终使用较新运行号的产物，不重新发布旧运行号的包。同包名、同签名的较新版可覆盖更新，保留模型渠道、密钥、人格和长期记忆。固定签名之前的临时调试包签名不同，不能直接覆盖，本流程不会卸载应用或清空其数据。当前对话与图片仍只存于页面内存，不属于持久化更新数据。
+
+本地生成可分发包需设置 `DRAGONBONE_KEYSTORE_PATH` 和 `DRAGONBONE_KEYSTORE_PASSWORD`，同时显式传入递增的 `--build-name` / `--build-number`。不带签名环境变量的本地 debug 包仅用于开发，不能替代 CI 固定签名包；release 构建缺少固定签名时会报错。
 
 ```sh
 flutter doctor -v

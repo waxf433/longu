@@ -8,7 +8,6 @@ on:
     - cron: '0 12 * * 1'
 
 permissions:
-  actions: write
   contents: read
 
 jobs:
@@ -42,14 +41,69 @@ jobs:
         run: flutter analyze
       - name: Run Flutter tests
         run: flutter test
+      - name: Restore persistent distribution key
+        if: github.event_name != 'pull_request'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.DRAGONBONE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.DRAGONBONE_KEYSTORE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_BASE64" || { echo 'Missing persistent signing key'; exit 1; }
+          test -n "$KEYSTORE_PASSWORD" || { echo 'Missing signing password'; exit 1; }
+          umask 077
+          key_path="$RUNNER_TEMP/dragonbone.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key_path"
+          echo "DRAGONBONE_KEYSTORE_PATH=$key_path" >> "$GITHUB_ENV"
+      - name: Set increasing test version
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" -lt 1000
+          build_number=$((GITHUB_RUN_NUMBER * 1000 + GITHUB_RUN_ATTEMPT))
+          test "$build_number" -le 2100000000
+          if [[ "$GITHUB_EVENT_NAME" == 'push' || "$GITHUB_EVENT_NAME" == 'pull_request' ]]; then
+            version_name="1.0.0-test.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          else
+            version_name="1.0.0-beta.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          fi
+          echo "DRAGONBONE_BUILD_NUMBER=$build_number" >> "$GITHUB_ENV"
+          echo "DRAGONBONE_VERSION_NAME=$version_name" >> "$GITHUB_ENV"
+          echo "Version: $version_name ($build_number)" >> "$GITHUB_STEP_SUMMARY"
       - name: Build debug APK
-        if: github.event_name == 'push' || github.event_name == 'pull_request'
-        run: flutter build apk --debug
+        if: github.event_name == 'push'
+        env:
+          DRAGONBONE_KEYSTORE_PASSWORD: ${{ secrets.DRAGONBONE_KEYSTORE_PASSWORD }}
+        run: flutter build apk --debug --build-name="$DRAGONBONE_VERSION_NAME" --build-number="$DRAGONBONE_BUILD_NUMBER"
+      - name: Validate PR debug build without distribution key
+        if: github.event_name == 'pull_request'
+        run: flutter build apk --debug --build-name="$DRAGONBONE_VERSION_NAME" --build-number="$DRAGONBONE_BUILD_NUMBER"
       - name: Build weekly beta APK
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: flutter build apk --release --build-name="1.0.0-beta.${GITHUB_RUN_NUMBER}" --build-number="${GITHUB_RUN_NUMBER}"
+        env:
+          DRAGONBONE_KEYSTORE_PASSWORD: ${{ secrets.DRAGONBONE_KEYSTORE_PASSWORD }}
+        run: flutter build apk --release --build-name="$DRAGONBONE_VERSION_NAME" --build-number="$DRAGONBONE_BUILD_NUMBER"
+      - name: Verify distribution APK identity
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == 'push' ]]; then
+            apk=build/app/outputs/flutter-apk/app-debug.apk
+          else
+            apk=build/app/outputs/flutter-apk/app-release.apk
+          fi
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          certificate="$($tools/apksigner verify --print-certs "$apk")"
+          printf '%s\n' "$certificate"
+          expected=613953e72be3caa5d247cd468dbc6ab3c216104b8b9fb7ca45de8a1b0a182762
+          actual="$(printf '%s\n' "$certificate" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')"
+          test "$actual" = "$expected" || { echo 'Signing identity changed'; exit 1; }
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/dragonbone-badging.txt"
+          grep -F "package: name='com.longu.ll' versionCode='$DRAGONBONE_BUILD_NUMBER' versionName='$DRAGONBONE_VERSION_NAME'" "$RUNNER_TEMP/dragonbone-badging.txt"
+          echo "Certificate SHA-256: $actual" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        if: github.event_name == 'push'
         with:
           name: dragonbone-debug-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
@@ -60,3 +114,11 @@ jobs:
           name: dragonbone-beta-apk-${{ github.run_number }}
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
+      - name: Remove runner signing key
+        if: always()
+        shell: bash
+        run: |
+          key_path="$RUNNER_TEMP/dragonbone.jks"
+          if [[ -f "$key_path" ]]; then
+            rm -- "$key_path"
+          fi

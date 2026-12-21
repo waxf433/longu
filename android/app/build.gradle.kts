@@ -4,6 +4,15 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val distributionKeystore = providers.environmentVariable("DRAGONBONE_KEYSTORE_PATH").orNull?.takeIf { it.isNotBlank() }
+val distributionPassword = providers.environmentVariable("DRAGONBONE_KEYSTORE_PASSWORD").orNull?.takeIf { it.isNotBlank() }
+if ((distributionKeystore == null) != (distributionPassword == null)) {
+    throw GradleException("Both Dragonbone signing environment variables are required.")
+}
+if (distributionKeystore == null && gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }) {
+    throw GradleException("Release builds require the persistent Dragonbone signing key.")
+}
+
 android {
     namespace = "com.longu.ll"
     compileSdk = flutter.compileSdkVersion
@@ -15,7 +24,7 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
+        // Keep this ID stable so signed updates retain the installed app's data.
         applicationId = "com.longu.ll"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
@@ -29,11 +38,29 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (distributionKeystore != null) {
+            create("distribution") {
+                storeFile = file(distributionKeystore)
+                storePassword = distributionPassword
+                keyAlias = "dragonbone"
+                keyPassword = distributionPassword
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (distributionKeystore != null) {
+                signingConfig = signingConfigs.getByName("distribution")
+            }
+        }
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (distributionKeystore != null) {
+                signingConfigs.getByName("distribution")
+            } else {
+                null
+            }
         }
     }
 }
