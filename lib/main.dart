@@ -1809,6 +1809,16 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
           ],
         ),
         const SizedBox(height: 12),
+        TextField(
+          controller: _provider,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(
+            labelText: '渠道名称',
+            hintText: '例如：工作用 DeepSeek',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
         DropdownButtonFormField<String>(
           initialValue: _protocol,
           decoration: const InputDecoration(
@@ -1831,12 +1841,6 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
             if (value == null) return;
             setState(() {
               _protocol = value;
-              _provider.text = switch (value) {
-                'anthropic' => 'Anthropic',
-                'gemini' => 'Google Gemini',
-                'ollama' => 'Ollama',
-                _ => 'OpenAI 兼容',
-              };
             });
           },
         ),

@@ -93,9 +93,10 @@ void main() {
       await tester.pumpAndSettle();
 
       final fields = find.byType(TextField);
-      await tester.enterText(fields.at(0), 'https://example.com/v1');
-      await tester.enterText(fields.at(1), 'dragon-model');
-      await tester.enterText(fields.at(2), 'secret-test-key');
+      await tester.enterText(fields.at(0), 'Dragonbone 测试');
+      await tester.enterText(fields.at(1), 'https://example.com/v1');
+      await tester.enterText(fields.at(2), 'dragon-model');
+      await tester.enterText(fields.at(3), 'secret-test-key');
       await tester.scrollUntilVisible(
         find.text('保存配置'),
         180,
@@ -108,6 +109,16 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('model.endpoint'), 'https://example.com/v1');
       expect(prefs.getString('model.name'), 'dragon-model');
+      expect(
+        (await ModelProfileStore.open()).loadActiveProfile(),
+        completion(
+          isA<ModelProfile>().having(
+            (profile) => profile.label,
+            'label',
+            'Dragonbone 测试',
+          ),
+        ),
+      );
       expect(keyStore.value, 'secret-test-key');
       expect(find.text('配置已保存在本机'), findsOneWidget);
 
@@ -162,12 +173,18 @@ void main() {
     await tester.tap(find.text('Google Gemini'));
     await tester.pumpAndSettle();
     final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'Gemini 测试');
     await tester.enterText(
-      fields.at(0),
+      fields.at(1),
       'https://generativelanguage.googleapis.com/v1beta',
     );
-    await tester.enterText(fields.at(1), 'gemini-test');
-    await tester.enterText(fields.at(2), 'gemini-key');
+    await tester.enterText(fields.at(2), 'gemini-test');
+    await tester.enterText(fields.at(3), 'gemini-key');
+    await tester.scrollUntilVisible(
+      find.text('测试连接'),
+      160,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.tap(find.text('测试连接'));
     await tester.pumpAndSettle();
 
@@ -209,7 +226,7 @@ void main() {
       MaterialApp(home: ModelSettingsScreen(keyStore: keyStore)),
     );
     await tester.pumpAndSettle();
-    expect(find.text('第一渠道'), findsOneWidget);
+    expect(find.text('第一渠道'), findsNWidgets(2));
     final channelDropdown = find.byType(DropdownButtonFormField<String>).first;
     await tester.tap(channelDropdown);
     await tester.pumpAndSettle();
@@ -217,9 +234,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(profileStore.loadActiveId(), completion('second'));
-    expect(find.text('第二渠道'), findsOneWidget);
+    expect(find.text('第二渠道'), findsNWidgets(2));
     expect(
-      tester.widget<TextField>(find.byType(TextField).first).controller?.text,
+      tester.widget<TextField>(find.byType(TextField).at(1)).controller?.text,
       'https://second.example',
     );
     expect(find.text('已安全保存；留空则保持不变'), findsOneWidget);
