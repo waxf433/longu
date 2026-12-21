@@ -65,7 +65,11 @@ object PetPackStore {
             PetPackArchive.copyZip(input, zip)
             val contents = PetPackArchive.scan(zip)
             PetPackRules.validateManifestStructure(contents.manifest)
-            val json = JSONObject(String(contents.manifest, Charsets.UTF_8))
+            val json = try {
+                JSONObject(String(contents.manifest, Charsets.UTF_8))
+            } catch (error: StackOverflowError) {
+                throw IllegalArgumentException("Manifest nesting exceeds parser limits", error)
+            }
             require(json.opt("formatVersion") is Number && json.getDouble("formatVersion") == 1.0) { "Unsupported formatVersion" }
             requireKeys(json, setOf("formatVersion", "name", "author", "license", "animations"))
             val name = text(json, "name", 80, true)

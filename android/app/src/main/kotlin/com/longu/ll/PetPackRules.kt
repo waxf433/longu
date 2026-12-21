@@ -39,6 +39,14 @@ internal object PetPackRules {
         var quoted = false
         var escaped = false
         var depth = 0
+        val token = StringBuilder()
+        val number = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
+        fun flushToken() {
+            if (token.isEmpty()) return
+            val value = token.toString()
+            require(value in setOf("true", "false", "null") || number.matches(value)) { "Invalid JSON token" }
+            token.setLength(0)
+        }
         for (byte in bytes) {
             val char = byte.toInt().toChar()
             if (quoted) {
@@ -46,6 +54,11 @@ internal object PetPackRules {
                 else if (char == '\\') escaped = true
                 else if (char == '"') quoted = false
             } else {
+                if (token.isNotEmpty() && char !in "{}[]:, \t\r\n") {
+                    token.append(char)
+                    continue
+                }
+                flushToken()
                 when (char) {
                     '\'', '/', '#' -> throw IllegalArgumentException("Manifest must use standard JSON strings without comments")
                     '"' -> quoted = true
@@ -57,9 +70,12 @@ internal object PetPackRules {
                         depth--
                         require(depth >= 0) { "Unbalanced manifest" }
                     }
+                    ':', ',', ' ', '\t', '\r', '\n' -> Unit
+                    else -> token.append(char)
                 }
             }
         }
+        flushToken()
         require(!quoted && depth == 0) { "Incomplete manifest" }
     }
 }

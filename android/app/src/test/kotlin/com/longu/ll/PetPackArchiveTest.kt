@@ -165,6 +165,7 @@ class PetPackArchiveTest {
         rejected { PetPackRules.validateManifestStructure("{\"name\":\"unfinished".toByteArray()) }
         rejected { PetPackRules.validateManifestStructure("{'name':'legacy'}".toByteArray()) }
         rejected { PetPackRules.validateManifestStructure("{/* comment */}".toByteArray()) }
+        rejected { PetPackRules.validateManifestStructure("""{"x":a", "y":[[[0]]], "z":b"}""".toByteArray()) }
     }
 
     @Test fun manifestDepthScanIgnoresQuotedAndEscapedBrackets() {
