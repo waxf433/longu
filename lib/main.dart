@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' show ImageFilter;
 
@@ -16,6 +17,9 @@ export 'chat_client.dart';
 import 'model_catalog.dart';
 import 'model_profile_store.dart';
 import 'pet_settings.dart';
+import 'voice_controller.dart';
+
+final _voiceRouteObserver = RouteObserver<PageRoute<void>>();
 
 const _appVersion = String.fromEnvironment(
   'DRAGONBONE_VERSION_NAME',
@@ -98,6 +102,7 @@ class _DragonboneAppState extends State<DragonboneApp> {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: '龙骨',
+    navigatorObservers: [_voiceRouteObserver],
     debugShowCheckedModeBanner: false,
     themeMode: _themeMode,
     theme: _buildTheme(Brightness.light),
@@ -125,17 +130,20 @@ class ChatScreen extends StatefulWidget {
     this.client = const DefaultChatClient(),
     this.keyStore = const SecureApiKeyStore(),
     this.historyStore = const ChatHistoryStore(),
+    this.voiceController,
   });
 
   final ChatClient client;
   final ApiKeyStore keyStore;
   final ChatHistoryStore historyStore;
+  final VoiceController? voiceController;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatScreenState extends State<ChatScreen>
+    with WidgetsBindingObserver, RouteAware {
   final _input = TextEditingController();
   final _scroll = ScrollController();
   final _messages = <_ChatMessage>[];
@@ -151,11 +159,129 @@ class _ChatScreenState extends State<ChatScreen> {
   _ChatMessage? _outgoing;
   _ChatMessage? _partial;
   String? _historyStatus;
+  late final VoiceController _voice;
+  late final SpeechPlayback _speech;
+  PageRoute<void>? _route;
+  bool _recognizing = false;
+  bool _voiceUsed = false;
+  int _recognitionEpoch = 0;
+  String? _lastSpeechError;
 
   @override
   void initState() {
     super.initState();
+    _voice = widget.voiceController ?? MethodChannelVoiceController();
+    _speech = SpeechPlayback(_voice)..addListener(_speechChanged);
+    WidgetsBinding.instance.addObserver(this);
     _loadHistory();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final modalRoute = ModalRoute.of(context);
+    final route = modalRoute is PageRoute<void> ? modalRoute : null;
+    if (_route != route) {
+      if (_route != null) _voiceRouteObserver.unsubscribe(this);
+      _route = route;
+      if (route != null) _voiceRouteObserver.subscribe(this, route);
+    }
+  }
+
+  @override
+  void didPushNext() {
+    // The observer only includes PageRoutes, so local dialogs keep playing.
+    unawaited(_speech.stop());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused) {
+      unawaited(_speech.stop());
+    }
+    // Opening Android's visible recognition Activity pauses Flutter too;
+    // recognition remains pending until its result or explicit cancellation.
+  }
+
+  void _speechChanged() {
+    if (!mounted || _disposed) return;
+    setState(() {});
+    if (_speech.error != null && _speech.error != _lastSpeechError) {
+      _lastSpeechError = _speech.error;
+      _notice(_speech.error!);
+    }
+    if (_speech.error == null) _lastSpeechError = null;
+  }
+
+  Future<void> _recognize() async {
+    if (_sending || _recognizing || !_historyReady) return;
+    final epoch = ++_recognitionEpoch;
+    setState(() => _recognizing = true);
+    unawaited(_speech.stop());
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('使用系统语音输入？'),
+        content: const Text('将打开系统语音识别界面，系统服务可能联网；结果只填入草稿，点发送才发给已配置模型。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('打开系统识别'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || _disposed || epoch != _recognitionEpoch) return;
+    if (confirmed != true) {
+      setState(() => _recognizing = false);
+      return;
+    }
+    _voiceUsed = true;
+    try {
+      final capabilities = await _voice.capabilities().timeout(
+        const Duration(seconds: 10),
+      );
+      if (!mounted || _disposed || epoch != _recognitionEpoch) return;
+      if (!capabilities.recognitionAvailable) {
+        throw const VoiceFailure('当前设备或平台没有可用的系统语音识别服务，请使用文字输入');
+      }
+      final result = await _voice.recognize().timeout(
+        const Duration(minutes: 2),
+      );
+      if (!mounted || _disposed || epoch != _recognitionEpoch) return;
+      final text = result?.trim() ?? '';
+      if (text.isNotEmpty) {
+        final current = _input.text;
+        _input.text = current.isEmpty ? text : '$current\n$text';
+        _input.selection = TextSelection.collapsed(offset: _input.text.length);
+      }
+    } catch (error) {
+      if (mounted && !_disposed && epoch == _recognitionEpoch) {
+        _notice(error is VoiceFailure ? error.message : '语音识别未能完成，请重试或使用文字输入');
+        unawaited(_cancelNativeRecognition());
+      }
+    } finally {
+      if (mounted && !_disposed && epoch == _recognitionEpoch) {
+        setState(() => _recognizing = false);
+      }
+    }
+  }
+
+  Future<void> _cancelNativeRecognition() async {
+    try {
+      await _voice.cancelRecognition().timeout(const Duration(seconds: 2));
+    } catch (_) {}
+  }
+
+  void _cancelRecognition() {
+    ++_recognitionEpoch;
+    setState(() => _recognizing = false);
+    if (_voiceUsed) unawaited(_cancelNativeRecognition());
   }
 
   Future<void> _loadHistory() async {
@@ -219,6 +345,12 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     _disposed = true;
+    ++_recognitionEpoch;
+    WidgetsBinding.instance.removeObserver(this);
+    _voiceRouteObserver.unsubscribe(this);
+    _speech.removeListener(_speechChanged);
+    _speech.dispose();
+    if (_voiceUsed) unawaited(_cancelNativeRecognition());
     _requestEpoch++;
     _cancellation?.cancel();
     final hadActiveTurn = _outgoing != null || _partial != null;
@@ -241,11 +373,13 @@ class _ChatScreenState extends State<ChatScreen> {
     final text = _input.text.trim();
     if (!_historyReady ||
         _sending ||
+        _recognizing ||
         (text.isEmpty && _pendingImages.isEmpty)) {
       return;
     }
     // Lock the composer before any configuration reads can yield.
     final epoch = ++_requestEpoch;
+    unawaited(_speech.stop());
     final cancellation = ChatCancellation();
     _cancellation = cancellation;
     setState(() => _sending = true);
@@ -446,6 +580,8 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    unawaited(_speech.stop());
+    if (_recognizing) _cancelRecognition();
     ++_requestEpoch;
     final epoch = ++_historyEpoch;
     _cancellation?.cancel();
@@ -557,6 +693,32 @@ class _ChatScreenState extends State<ChatScreen> {
                 style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
               ),
             ],
+            if (!message.isUser && message.text.trim().isNotEmpty)
+              TextButton.icon(
+                onPressed: _sending || _recognizing
+                    ? null
+                    : () {
+                        if (identical(_speech.owner, message) &&
+                            _speech.active) {
+                          unawaited(_speech.stop());
+                        } else {
+                          unawaited(_speech.play(message, message.text));
+                        }
+                      },
+                icon: Icon(
+                  identical(_speech.owner, message) && _speech.active
+                      ? Icons.stop_rounded
+                      : Icons.volume_up_outlined,
+                  size: 18,
+                ),
+                label: Text(
+                  identical(_speech.owner, message) && _speech.active
+                      ? (_speech.phase == SpeechPhase.speaking
+                            ? '正在朗读 · 停止'
+                            : '准备朗读 · 停止')
+                      : '朗读',
+                ),
+              ),
           ],
         ),
       ),
@@ -624,6 +786,11 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
         if (_sending)
           const Padding(padding: EdgeInsets.only(top: 4), child: Text('正在回复…')),
+        if (_recognizing)
+          const Padding(
+            padding: EdgeInsets.only(top: 4),
+            child: Text('正在等待系统语音识别，可继续编辑草稿或取消'),
+          ),
         SafeArea(
           top: false,
           child: Padding(
@@ -656,6 +823,17 @@ class _ChatScreenState extends State<ChatScreen> {
                       tooltip: '添加图片',
                       icon: const Icon(Icons.add_photo_alternate_outlined),
                     ),
+                    IconButton(
+                      onPressed: _recognizing
+                          ? _cancelRecognition
+                          : (_sending || !_historyReady ? null : _recognize),
+                      tooltip: _recognizing ? '取消语音识别' : '语音输入',
+                      icon: Icon(
+                        _recognizing
+                            ? Icons.mic_off_outlined
+                            : Icons.mic_none_rounded,
+                      ),
+                    ),
                     Expanded(
                       child: TextField(
                         controller: _input,
@@ -674,7 +852,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     IconButton.filled(
                       onPressed: _sending
                           ? _stop
-                          : (_historyReady ? _send : null),
+                          : (_historyReady && !_recognizing ? _send : null),
                       icon: Icon(
                         _sending ? Icons.stop_rounded : Icons.send_rounded,
                       ),
@@ -686,6 +864,48 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
         ),
+      ],
+    ),
+  );
+}
+
+class VoiceInfoScreen extends StatelessWidget {
+  const VoiceInfoScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('语音输入与朗读')),
+    body: ListView(
+      padding: const EdgeInsets.all(24),
+      children: const [
+        Text(
+          '手动语音输入',
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+        ),
+        SizedBox(height: 12),
+        Text(
+          '在聊天页点麦克风，每次确认后打开系统语音识别界面。系统服务可能联网；识别结果只追加到草稿，点发送才会发给已配置模型。取消不改变草稿。',
+        ),
+        SizedBox(height: 24),
+        Text(
+          '手动离线朗读',
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+        ),
+        SizedBox(height: 12),
+        Text(
+          '在已完成或中断的回复下点“朗读”，使用系统已安装的离线中文语音，语速为标准速度。没有可用语音时会提示，不会自动下载。系统引擎的实际可用性需要设备确认；网页版暂不支持。',
+        ),
+        SizedBox(height: 12),
+        Text(
+          '长回复按句末优先分段，每段完成后才继续。单条回复最多 60000 个 UTF-16 字符单位，超过会提示，内容不会被静默截断。发送、识别、清空会话、离开聊天页或应用进入后台时停止朗读。',
+        ),
+        SizedBox(height: 24),
+        Text(
+          '后台唤醒未实现',
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+        ),
+        SizedBox(height: 12),
+        Text('没有唤醒词、后台聆听或持续麦克风服务。应用不新增麦克风权限；系统识别服务自行处理它需要的权限。'),
       ],
     ),
   );
@@ -732,7 +952,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     (
       Icons.shield_outlined,
       '权限在需要时再开启',
-      '首次启动不会集中索取权限。只有你点“启用悬浮桌宠”时，Android 才会打开悬浮窗授权页；语音等尚未接入的能力不会申请权限。',
+      '首次启动不会集中索取权限。点“启用悬浮桌宠”时打开悬浮窗授权页；语音输入每次确认后才打开系统识别界面，后台唤醒未实现。',
     ),
   ];
 
@@ -1195,8 +1415,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 const _InfoCard(
                   icon: Icons.mic_none_rounded,
                   title: '语音唤醒',
-                  detail: '尚未启用麦克风服务',
-                  tag: '后续开放',
+                  detail: '手动语音输入 / 离线朗读已接入，设备可用性由系统决定；后台唤醒未启用',
+                  tag: '手动使用',
                 ),
                 const SizedBox(height: 10),
                 const _InfoCard(
@@ -1387,10 +1607,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 rows: [
                   _SettingsEntry(
                     icon: Icons.mic_none_rounded,
-                    title: '语音唤醒',
-                    subtitle: '唤醒词与后台聆听',
-                    status: '未开启',
-                    onTap: () => _openDetail(context, '语音唤醒'),
+                    title: '语音输入与朗读',
+                    subtitle: '手动输入、离线朗读与隐私说明',
+                    status: '手动使用',
+                    onTap: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const VoiceInfoScreen(),
+                      ),
+                    ),
                   ),
                   _SettingsEntry(
                     icon: Icons.pets_rounded,

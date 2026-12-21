@@ -17,6 +17,7 @@ import java.util.concurrent.Future
 class MainActivity : FlutterActivity() {
     private val channelName = "com.longu.ll/pet"
     private var petChannel: MethodChannel? = null
+    private var voiceBridge: VoiceBridge? = null
     private val packExecutor = Executors.newSingleThreadExecutor()
     private val packHandler = Handler(Looper.getMainLooper())
     private var pendingPackResult: MethodChannel.Result? = null
@@ -38,6 +39,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        voiceBridge?.destroy()
+        voiceBridge = VoiceBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         petChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         petChannel!!
             .setMethodCallHandler { call, result ->
@@ -203,6 +206,7 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Uses the platform document picker result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (voiceBridge?.onActivityResult(requestCode, resultCode, data) == true) return
         if (requestCode != PICK_PET_PACK || pendingPackResult == null) return
         val uri = data?.data
         if (resultCode != RESULT_OK || uri == null) {
@@ -256,8 +260,16 @@ class MainActivity : FlutterActivity() {
             "imageBytes" to PetPackStore.previewBytes(applicationContext))
     }
 
+    override fun onStop() {
+        // Stop reading in the background, but retain system recognition Activity results.
+        voiceBridge?.stop()
+        super.onStop()
+    }
+
     override fun onDestroy() {
         activityDestroyed = true
+        voiceBridge?.destroy()
+        voiceBridge = null
         pendingPackResult?.error("pack_cancelled", "Activity was destroyed", null)
         pendingPackResult = null
         packFuture?.cancel(true)

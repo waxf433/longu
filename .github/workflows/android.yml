@@ -37,6 +37,17 @@ jobs:
         run: yes | sdkmanager --licenses >/dev/null
       - name: Install Flutter dependencies
         run: flutter pub get
+      - name: Verify shared Android permissions
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('android/app/src/main/AndroidManifest.xml').getroot()
+          attr = '{http://schemas.android.com/apk/res/android}name'
+          permissions = {node.get(attr) for node in root.findall('uses-permission')}
+          assert 'android.permission.INTERNET' in permissions, 'All build modes need online model access'
+          assert 'android.permission.RECORD_AUDIO' not in permissions, 'Manual system recognition must not record in the app'
+          PY
       - name: Analyze Dart sources
         run: flutter analyze
       - name: Run Flutter tests
@@ -83,7 +94,7 @@ jobs:
         env:
           DRAGONBONE_KEYSTORE_PASSWORD: ${{ secrets.DRAGONBONE_KEYSTORE_PASSWORD }}
         run: flutter build apk --release --build-name="$DRAGONBONE_VERSION_NAME" --build-number="$DRAGONBONE_BUILD_NUMBER" --dart-define="DRAGONBONE_VERSION_NAME=$DRAGONBONE_VERSION_NAME" --dart-define="DRAGONBONE_BUILD_NUMBER=$DRAGONBONE_BUILD_NUMBER"
-      - name: Run native pet package tests
+      - name: Run native unit tests
         working-directory: android
         env:
           DRAGONBONE_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.DRAGONBONE_KEYSTORE_PASSWORD || '' }}
@@ -106,6 +117,11 @@ jobs:
           test "$actual" = "$expected" || { echo 'Signing identity changed'; exit 1; }
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/dragonbone-badging.txt"
           grep -F "package: name='com.longu.ll' versionCode='$DRAGONBONE_BUILD_NUMBER' versionName='$DRAGONBONE_VERSION_NAME'" "$RUNNER_TEMP/dragonbone-badging.txt"
+          "$tools/aapt" dump permissions "$apk" > "$RUNNER_TEMP/dragonbone-permissions.txt"
+          grep -F "name='android.permission.INTERNET'" "$RUNNER_TEMP/dragonbone-permissions.txt"
+          if grep -Fq "name='android.permission.RECORD_AUDIO'" "$RUNNER_TEMP/dragonbone-permissions.txt"; then
+            echo 'Unexpected app microphone permission in manual voice build'; exit 1
+          fi
           echo "Certificate SHA-256: $actual" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'
