@@ -13,6 +13,7 @@ class ModelProfile {
     required this.protocol,
     required this.endpoint,
     required this.model,
+    this.models = const [],
   });
 
   final String id;
@@ -20,6 +21,13 @@ class ModelProfile {
   final String protocol;
   final String endpoint;
   final String model;
+  final List<String> models;
+
+  /// All configured model IDs, including the current model for older profiles.
+  List<String> get availableModels => <String>{
+    for (final value in [...models, model])
+      if (value.trim().isNotEmpty) value.trim(),
+  }.toList();
 
   factory ModelProfile.fromJson(Object? value) {
     if (value is! Map) {
@@ -30,6 +38,7 @@ class ModelProfile {
     if (id is! String || id.isEmpty) {
       throw const FormatException('A model profile must have a non-empty id');
     }
+    final models = value['models'];
 
     return ModelProfile(
       id: id,
@@ -37,15 +46,19 @@ class ModelProfile {
       protocol: _stringValue(value['protocol'], fallback: 'openai'),
       endpoint: _stringValue(value['endpoint']),
       model: _stringValue(value['model']),
+      models: models is Iterable<Object?>
+          ? models.whereType<String>().toList()
+          : const [],
     );
   }
 
-  Map<String, String> toJson() => {
+  Map<String, Object> toJson() => {
     'id': id,
     'label': label,
     'protocol': protocol,
     'endpoint': endpoint,
     'model': model,
+    'models': availableModels,
   };
 
   ModelProfile copyWith({
@@ -54,12 +67,14 @@ class ModelProfile {
     String? protocol,
     String? endpoint,
     String? model,
+    List<String>? models,
   }) => ModelProfile(
     id: id ?? this.id,
     label: label ?? this.label,
     protocol: protocol ?? this.protocol,
     endpoint: endpoint ?? this.endpoint,
     model: model ?? this.model,
+    models: models ?? availableModels,
   );
 
   @override
@@ -69,10 +84,18 @@ class ModelProfile {
       other.label == label &&
       other.protocol == protocol &&
       other.endpoint == endpoint &&
-      other.model == model;
+      other.model == model &&
+      _sameModels(other.availableModels, availableModels);
 
   @override
-  int get hashCode => Object.hash(id, label, protocol, endpoint, model);
+  int get hashCode => Object.hash(
+    id,
+    label,
+    protocol,
+    endpoint,
+    model,
+    Object.hashAll(availableModels),
+  );
 
   @override
   String toString() =>
@@ -81,6 +104,14 @@ class ModelProfile {
 
   static String _stringValue(Object? value, {String fallback = ''}) =>
       value is String ? value : fallback;
+
+  static bool _sameModels(List<String> first, List<String> second) {
+    if (first.length != second.length) return false;
+    for (var index = 0; index < first.length; index++) {
+      if (first[index] != second[index]) return false;
+    }
+    return true;
+  }
 }
 
 /// Persists model profiles in SharedPreferences.
@@ -182,6 +213,13 @@ class ModelProfileStore {
   Future<void> saveProfile(ModelProfile profile) async {
     final preferences = await _getPreferences();
     final profiles = List<ModelProfile>.of(await loadProfiles());
+    final models = profile.availableModels;
+    profile = profile.copyWith(
+      models: models,
+      model: profile.model.trim().isEmpty && models.isNotEmpty
+          ? models.first
+          : profile.model,
+    );
     final index = profiles.indexWhere((item) => item.id == profile.id);
     if (index == -1) {
       profiles.add(profile);

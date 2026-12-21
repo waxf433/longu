@@ -66,6 +66,8 @@ flutter build apk --release
 
 设置 → 在线模型统一显示已保存渠道；点击“添加渠道”，在同一填写页选择协议并填写渠道名称、Base URL、模型名称和密钥，无需预先进入协议分类。取消添加不创建渠道；已有渠道保留独立配置和密钥。也可读取服务端模型列表或直接手动填写型号。已支持：
 
+添加/编辑页将渠道名称放在最上方，使用圆角描边输入框、卡片和按钮。读取模型后可多选或全选本次返回的列表，再统一添加到同一渠道；取消选择不会改动已有模型。已添加模型去重保存，可选择当前模型并移除不需要的条目，手动输入的型号也会在保存时加入。一个渠道共用一份地址、协议和密钥，聊天只使用其当前模型。模型列表保存在 `model.profiles` 的 `models` 字段；旧版单个 `model` 自动兼容，无需重新填写密钥。部分服务端提供分页，当前全选仅针对本次读取返回的型号，不保证遍历服务商的全部分页。
+
 - **OpenAI 兼容**：`/chat/completions` 与 `/models`，Bearer Key；可连接 OpenAI 及兼容服务（例如 DeepSeek、Qwen、Moonshot，具体以服务商 API 兼容范围为准）。
 - **Anthropic Messages**：`/v1/messages` 与 `/v1/models`，`x-api-key` 和 `anthropic-version`。
 - **Google Gemini**：`/models/{model}:generateContent` 与 `/models`，`x-goog-api-key`。

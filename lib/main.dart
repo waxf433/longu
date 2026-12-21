@@ -1949,10 +1949,17 @@ class ModelSettingsScreen extends StatefulWidget {
     super.key,
     this.keyStore = const SecureApiKeyStore(),
     this.connectionProbe = _defaultModelConnectionProbe,
+    this.modelLoader,
   });
 
   final ApiKeyStore keyStore;
   final ModelConnectionProbe connectionProbe;
+  final Future<List<AvailableModel>> Function({
+    required String protocol,
+    required Uri baseUri,
+    required String apiKey,
+  })?
+  modelLoader;
 
   @override
   State<ModelSettingsScreen> createState() => _ModelSettingsScreenState();
@@ -1967,14 +1974,23 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
   bool _saving = false;
   bool _checking = false;
   bool _loadingModels = false;
+  bool _selectingModels = false;
+  bool _initializing = true;
   String? _storageWarning;
   String _protocol = 'openai';
   String _activeProfileId = 'default';
   String _editingProfileId = 'default';
   List<ModelProfile> _profiles = const [];
+  List<String> _selectedModels = [];
+  bool _expandModels = false;
   bool _showEditor = false;
 
-  bool get _busy => _saving || _checking || _loadingModels;
+  bool get _busy => _initializing || _saving || _checking || _loadingModels;
+
+  List<String> get _modelsInDraft => {
+    for (final model in [..._selectedModels, _model.text])
+      if (model.trim().isNotEmpty) model.trim(),
+  }.toList();
 
   @override
   void initState() {
@@ -1983,73 +1999,95 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
   }
 
   Future<void> _load() async {
-    final prefs = await SharedPreferences.getInstance();
-    final store = await ModelProfileStore.open();
-    final profiles = await store.loadProfiles();
-    final profile = await store.loadActiveProfile();
-    final activeId = profile?.id ?? 'default';
-    String? key;
+    if (mounted) setState(() => _initializing = true);
     try {
-      key = await widget.keyStore.read(profileId: activeId);
+      final prefs = await SharedPreferences.getInstance();
+      final store = await ModelProfileStore.open();
+      final profiles = await store.loadProfiles();
+      final profile = await store.loadActiveProfile();
+      final activeId = profile?.id ?? 'default';
+      String? key;
+      try {
+        key = await widget.keyStore.read(profileId: activeId);
+      } catch (_) {
+        key = null;
+        _storageWarning = '安全存储暂不可用；已有 API Key 未被更改。';
+      }
+      if (!mounted) return;
+      setState(() {
+        _profiles = profiles;
+        _activeProfileId = activeId;
+        _editingProfileId = activeId;
+        _provider.text =
+            profile?.label ?? prefs.getString('model.provider') ?? '默认渠道';
+        _protocol =
+            profile?.protocol ?? prefs.getString('model.protocol') ?? 'openai';
+        _endpoint.text =
+            profile?.endpoint ?? prefs.getString('model.endpoint') ?? '';
+        _model.text = profile?.model ?? prefs.getString('model.name') ?? '';
+        _selectedModels =
+            profile?.availableModels.toList() ??
+            [if (_model.text.trim().isNotEmpty) _model.text.trim()];
+        _expandModels = false;
+        _hasSavedKey = key?.isNotEmpty ?? false;
+      });
     } catch (_) {
-      key = null;
-      _storageWarning = '安全存储暂不可用；已有 API Key 未被更改。';
+      _notice('无法读取渠道配置，请稍后重试');
+    } finally {
+      if (mounted) setState(() => _initializing = false);
     }
-    if (!mounted) return;
-    setState(() {
-      _profiles = profiles;
-      _activeProfileId = activeId;
-      _editingProfileId = activeId;
-      _provider.text =
-          profile?.label ?? prefs.getString('model.provider') ?? '默认渠道';
-      _protocol =
-          profile?.protocol ?? prefs.getString('model.protocol') ?? 'openai';
-      _endpoint.text =
-          profile?.endpoint ?? prefs.getString('model.endpoint') ?? '';
-      _model.text = profile?.model ?? prefs.getString('model.name') ?? '';
-      _hasSavedKey = key?.isNotEmpty ?? false;
-    });
   }
 
   Future<void> _selectProfile(String id) async {
+    if (_busy) return;
     final profile = _profiles.where((item) => item.id == id).firstOrNull;
     if (profile == null) return;
-    String? key;
-    String? storageWarning;
+    setState(() => _initializing = true);
     try {
-      key = await widget.keyStore.read(profileId: id);
-    } catch (_) {
-      storageWarning = '安全存储暂不可用；已有 API Key 未被更改，可重新输入后保存。';
+      String? key;
+      String? storageWarning;
+      try {
+        key = await widget.keyStore.read(profileId: id);
+      } catch (_) {
+        storageWarning = '安全存储暂不可用；已有 API Key 未被更改，可重新输入后保存。';
+      }
+      try {
+        final store = await ModelProfileStore.open();
+        await store.selectProfile(id);
+      } catch (_) {
+        _notice('无法切换渠道，请重试');
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _activeProfileId = id;
+        _editingProfileId = id;
+        _provider.text = profile.label;
+        _protocol = profile.protocol;
+        _endpoint.text = profile.endpoint;
+        _model.text = profile.model;
+        _selectedModels = profile.availableModels.toList();
+        _expandModels = false;
+        _apiKey.clear();
+        _hasSavedKey = key?.isNotEmpty ?? false;
+        _storageWarning = storageWarning;
+        _showEditor = true;
+      });
+    } finally {
+      if (mounted) setState(() => _initializing = false);
     }
-    try {
-      final store = await ModelProfileStore.open();
-      await store.selectProfile(id);
-    } catch (_) {
-      _notice('无法切换渠道，请重试');
-      return;
-    }
-    if (!mounted) return;
-    setState(() {
-      _activeProfileId = id;
-      _editingProfileId = id;
-      _provider.text = profile.label;
-      _protocol = profile.protocol;
-      _endpoint.text = profile.endpoint;
-      _model.text = profile.model;
-      _apiKey.clear();
-      _hasSavedKey = key?.isNotEmpty ?? false;
-      _storageWarning = storageWarning;
-      _showEditor = true;
-    });
   }
 
   void _openNewProfile() {
+    if (_busy) return;
     setState(() {
       _editingProfileId = 'channel-${DateTime.now().microsecondsSinceEpoch}';
       _provider.clear();
       _protocol = 'openai';
       _endpoint.clear();
       _model.clear();
+      _selectedModels = [];
+      _expandModels = false;
       _apiKey.clear();
       _hasSavedKey = false;
       _storageWarning = null;
@@ -2065,6 +2103,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
   }
 
   Future<void> _deleteProfile() async {
+    if (_busy) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -2107,6 +2146,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
   }
 
   Future<void> _save() async {
+    if (_busy) return;
     final endpoint = _endpoint.text.trim();
     final model = _model.text.trim();
     final uri = Uri.tryParse(endpoint);
@@ -2135,6 +2175,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
         protocol: _protocol,
         endpoint: endpoint,
         model: model,
+        models: _modelsInDraft,
       );
       await store.saveProfile(profile);
       await store.selectProfile(_editingProfileId);
@@ -2161,6 +2202,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
   }
 
   Future<void> _checkConnection() async {
+    if (_busy) return;
     final endpoint = _endpoint.text.trim();
     final uri = Uri.tryParse(endpoint);
     if (uri == null ||
@@ -2213,6 +2255,8 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
   }
 
   Future<void> _loadModels() async {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
     final uri = Uri.tryParse(_endpoint.text.trim());
     if (uri == null ||
         !uri.hasAuthority ||
@@ -2221,7 +2265,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       return;
     }
     setState(() => _loadingModels = true);
-    final catalog = ModelCatalogService();
+    final catalog = widget.modelLoader == null ? ModelCatalogService() : null;
     try {
       final key = _apiKey.text.trim().isNotEmpty
           ? _apiKey.text.trim()
@@ -2232,47 +2276,60 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
         _notice('请先填写 API Key');
         return;
       }
-      final models = await catalog.listModels(
+      final fetched = await (widget.modelLoader ?? catalog!.listModels)(
         protocol: _protocol,
         baseUri: uri,
         apiKey: key,
       );
       if (!mounted) return;
-      final selected = await showModalBottomSheet<AvailableModel>(
+      final byId = <String, AvailableModel>{};
+      for (final model in fetched) {
+        final id = model.id.trim();
+        if (id.isNotEmpty) {
+          byId.putIfAbsent(
+            id,
+            () => AvailableModel(id: id, displayName: model.displayName),
+          );
+        }
+      }
+      if (byId.isEmpty) {
+        _notice('服务已响应，但未找到可用模型');
+        return;
+      }
+      setState(() => _selectingModels = true);
+      final selected = await showModalBottomSheet<Set<String>>(
         context: context,
         showDragHandle: true,
-        builder: (context) => SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            padding: const EdgeInsets.only(bottom: 16),
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-                child: Text(
-                  '选择模型',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
-              for (final model in models)
-                ListTile(
-                  title: Text(model.displayName ?? model.id),
-                  subtitle: model.displayName == null ? null : Text(model.id),
-                  onTap: () => Navigator.of(context).pop(model),
-                ),
-            ],
+        isScrollControlled: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        builder: (context) => Theme(
+          data: _modelSettingsTheme(Theme.of(context)),
+          child: _ModelSelectionSheet(
+            models: byId.values.toList(),
+            initialSelection: _modelsInDraft.toSet(),
           ),
         ),
       );
-      if (selected != null && mounted) {
-        setState(() => _model.text = selected.id);
+      if (selected != null && selected.isNotEmpty && mounted) {
+        setState(() {
+          _selectedModels = {..._modelsInDraft, ...selected}.toList();
+          if (_model.text.trim().isEmpty) _model.text = selected.first;
+        });
       }
     } on ModelCatalogException catch (error) {
       _notice(error.message);
     } catch (_) {
       _notice('读取模型列表失败，请检查服务和安全存储状态');
     } finally {
-      catalog.close();
-      if (mounted) setState(() => _loadingModels = false);
+      catalog?.close();
+      if (mounted) {
+        setState(() {
+          _loadingModels = false;
+          _selectingModels = false;
+        });
+      }
     }
   }
 
@@ -2301,7 +2358,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       ),
       const SizedBox(height: 18),
       FilledButton.icon(
-        onPressed: _openNewProfile,
+        onPressed: _busy ? null : _openNewProfile,
         icon: const Icon(Icons.add_rounded),
         label: const Text('添加渠道'),
       ),
@@ -2336,13 +2393,21 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
               for (var index = 0; index < _profiles.length; index++) ...[
                 if (index > 0) const Divider(height: 1),
                 ListTile(
-                  leading: CircleAvatar(
+                  leading: Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: Theme.of(context).colorScheme.outlineVariant,
+                      ),
+                    ),
                     child: Icon(_protocolIcon(_profiles[index].protocol)),
                   ),
                   title: Text(_profiles[index].label),
                   subtitle: Text(
                     '${_protocolName(_profiles[index].protocol)} · '
-                    '${_profiles[index].model.isEmpty ? '尚未配置模型' : _profiles[index].model}',
+                    '已添加 ${_profiles[index].availableModels.length} 个模型\n'
+                    '当前模型：${_profiles[index].model.isEmpty ? '尚未配置' : _profiles[index].model}',
                   ),
                   trailing: _profiles[index].id == _activeProfileId
                       ? const Tooltip(
@@ -2350,7 +2415,9 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
                           child: Icon(Icons.check_circle_rounded),
                         )
                       : const Icon(Icons.chevron_right_rounded),
-                  onTap: () => _selectProfile(_profiles[index].id),
+                  onTap: _busy
+                      ? null
+                      : () => _selectProfile(_profiles[index].id),
                 ),
               ],
             ],
@@ -2374,61 +2441,61 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
   };
 
   @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !_showEditor,
-    onPopInvokedWithResult: (didPop, result) {
-      if (!didPop && _showEditor) _backToChannels();
-    },
-    child: Scaffold(
-      appBar: AppBar(
-        title: Text(
-          !_showEditor
-              ? '在线模型'
-              : _profiles.any((p) => p.id == _editingProfileId)
-              ? '配置模型渠道'
-              : '添加渠道',
+  Widget build(BuildContext context) => Theme(
+    data: _modelSettingsTheme(Theme.of(context)),
+    child: Builder(
+      builder: (context) => PopScope(
+        canPop: !_showEditor,
+        onPopInvokedWithResult: (didPop, result) {
+          if (!didPop && _showEditor) _backToChannels();
+        },
+        child: Scaffold(
+          appBar: AppBar(
+            title: Text(
+              !_showEditor
+                  ? '在线模型'
+                  : _profiles.any((p) => p.id == _editingProfileId)
+                  ? '配置模型渠道'
+                  : '添加渠道',
+            ),
+            leading: _showEditor
+                ? IconButton(
+                    tooltip: '返回渠道列表',
+                    onPressed: _busy ? null : _backToChannels,
+                    icon: const Icon(Icons.arrow_back_rounded),
+                  )
+                : null,
+            actions: [
+              if (_showEditor &&
+                  _profiles.any((p) => p.id == _editingProfileId))
+                IconButton(
+                  tooltip: '删除当前渠道',
+                  onPressed: _busy ? null : _deleteProfile,
+                  icon: const Icon(Icons.delete_outline_rounded),
+                ),
+            ],
+            backgroundColor: Colors.transparent,
+          ),
+          body: _initializing
+              ? const Center(child: CircularProgressIndicator())
+              : _showEditor
+              ? AbsorbPointer(absorbing: _busy, child: _buildEditor(context))
+              : _buildChannelCatalog(context),
         ),
-        leading: _showEditor
-            ? IconButton(
-                tooltip: '返回渠道列表',
-                onPressed: _busy ? null : _backToChannels,
-                icon: const Icon(Icons.arrow_back_rounded),
-              )
-            : null,
-        backgroundColor: Colors.transparent,
       ),
-      body: _showEditor
-          ? AbsorbPointer(absorbing: _busy, child: _buildEditor(context))
-          : _buildChannelCatalog(context),
     ),
   );
 
   Widget _buildEditor(BuildContext context) => ListView(
     padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
     children: [
-      const _FormIntro(
-        icon: Icons.auto_awesome_rounded,
-        title: '连接在线或本地模型',
-        detail: '支持 OpenAI 兼容、Anthropic Messages、Google Gemini 和 Ollama。API Key 使用系统安全存储。',
-      ),
-      const SizedBox(height: 18),
-      Align(
-        alignment: Alignment.centerRight,
-        child: IconButton(
-          onPressed: _profiles.any((p) => p.id == _editingProfileId)
-              ? _deleteProfile
-              : null,
-          tooltip: '删除当前渠道',
-          icon: const Icon(Icons.delete_outline_rounded),
-        ),
-      ),
       TextField(
+        key: const ValueKey('channel-label'),
         controller: _provider,
         textCapitalization: TextCapitalization.sentences,
         decoration: const InputDecoration(
           labelText: '渠道名称',
           hintText: '例如：工作用 DeepSeek',
-          border: OutlineInputBorder(),
         ),
       ),
       const SizedBox(height: 12),
@@ -2436,18 +2503,23 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
         key: ValueKey(_editingProfileId),
         initialValue: _protocol,
         isExpanded: true,
-        decoration: const InputDecoration(
-          labelText: '模型协议',
-          border: OutlineInputBorder(),
-        ),
+        decoration: const InputDecoration(labelText: '模型协议'),
         items: const [
           DropdownMenuItem(
             value: 'openai',
-            child: Text('OpenAI 兼容（DeepSeek、Qwen 等）'),
+            child: Text(
+              'OpenAI 兼容（DeepSeek、Qwen 等）',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
           DropdownMenuItem(
             value: 'anthropic',
-            child: Text('Anthropic Messages'),
+            child: Text(
+              'Anthropic Messages',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
           DropdownMenuItem(value: 'gemini', child: Text('Google Gemini')),
           DropdownMenuItem(value: 'ollama', child: Text('Ollama 本地服务')),
@@ -2461,6 +2533,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       ),
       const SizedBox(height: 12),
       TextField(
+        key: const ValueKey('channel-endpoint'),
         controller: _endpoint,
         keyboardType: TextInputType.url,
         autocorrect: false,
@@ -2472,24 +2545,33 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
             'ollama' => 'http://127.0.0.1:11434',
             _ => 'https://api.openai.com/v1',
           },
-          border: OutlineInputBorder(),
         ),
       ),
       const SizedBox(height: 12),
       TextField(
+        key: const ValueKey('channel-current-model'),
         controller: _model,
         autocorrect: false,
         decoration: const InputDecoration(
           labelText: '模型名称',
           hintText: '例如 gpt-4o-mini',
-          border: OutlineInputBorder(),
         ),
       ),
+      ValueListenableBuilder<TextEditingValue>(
+        valueListenable: _model,
+        builder: (context, value, child) => _modelsInDraft.isEmpty
+            ? const SizedBox.shrink()
+            : Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: _buildDraftModels(context),
+              ),
+      ),
+      const SizedBox(height: 8),
       Align(
         alignment: Alignment.centerLeft,
         child: TextButton.icon(
-          onPressed: _loadingModels ? null : _loadModels,
-          icon: _loadingModels
+          onPressed: _busy ? null : _loadModels,
+          icon: _loadingModels && !_selectingModels
               ? const SizedBox(
                   width: 16,
                   height: 16,
@@ -2501,6 +2583,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       ),
       const SizedBox(height: 12),
       TextField(
+        key: const ValueKey('channel-api-key'),
         controller: _apiKey,
         obscureText: true,
         autocorrect: false,
@@ -2512,19 +2595,18 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
               : _protocol == 'ollama'
               ? '本地服务留空；Ollama Cloud 填写 Key'
               : '粘贴服务商提供的 Key',
-          border: const OutlineInputBorder(),
           prefixIcon: const Icon(Icons.key_rounded),
         ),
       ),
       const SizedBox(height: 18),
       OutlinedButton.icon(
-        onPressed: _checking ? null : _checkConnection,
+        onPressed: _busy ? null : _checkConnection,
         icon: const Icon(Icons.wifi_tethering_rounded),
         label: Text(_checking ? '正在检查连接…' : '测试连接'),
       ),
       const SizedBox(height: 8),
       FilledButton.icon(
-        onPressed: _saving ? null : _save,
+        onPressed: _busy ? null : _save,
         icon: const Icon(Icons.save_outlined),
         label: Text(_saving ? '正在保存…' : '保存配置'),
       ),
@@ -2546,6 +2628,238 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       ),
     ],
   );
+
+  Widget _buildDraftModels(BuildContext context) {
+    final models = _modelsInDraft;
+    final visible = _expandModels ? models : models.take(6);
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '已添加 ${models.length} 个模型',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '当前模型：${_model.text.trim().isEmpty ? '尚未选择' : _model.text.trim()}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            LayoutBuilder(
+              builder: (context, constraints) => Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final model in visible)
+                    InputChip(
+                      key: ValueKey('added-model-$model'),
+                      label: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: (constraints.maxWidth - 100).clamp(
+                            40,
+                            double.infinity,
+                          ),
+                        ),
+                        child: Text(
+                          model,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      selected: _model.text.trim() == model,
+                      onSelected: (_) => setState(() => _model.text = model),
+                      onDeleted: () => setState(() {
+                        _selectedModels = models
+                            .where((item) => item != model)
+                            .toList();
+                        if (_model.text.trim() == model) {
+                          _model.text = _selectedModels.firstOrNull ?? '';
+                        }
+                      }),
+                      deleteButtonTooltipMessage: '移除 $model',
+                    ),
+                ],
+              ),
+            ),
+            if (models.length > 6)
+              TextButton.icon(
+                onPressed: () => setState(() => _expandModels = !_expandModels),
+                icon: Icon(
+                  _expandModels ? Icons.expand_less : Icons.expand_more,
+                ),
+                label: Text(
+                  _expandModels ? '收起模型' : '展开全部 ${models.length} 个模型',
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+ThemeData _modelSettingsTheme(ThemeData base) {
+  final outline = BorderSide(color: base.colorScheme.outlineVariant);
+  final border = OutlineInputBorder(
+    borderRadius: BorderRadius.circular(20),
+    borderSide: outline,
+  );
+  final buttonStyle = ButtonStyle(
+    shape: const WidgetStatePropertyAll(StadiumBorder()),
+    side: WidgetStatePropertyAll(outline),
+    padding: const WidgetStatePropertyAll(
+      EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+    ),
+  );
+  return base.copyWith(
+    inputDecorationTheme: base.inputDecorationTheme.copyWith(
+      border: border,
+      enabledBorder: border,
+      disabledBorder: border,
+      focusedBorder: border.copyWith(
+        borderSide: BorderSide(color: base.colorScheme.primary, width: 2),
+      ),
+      errorBorder: border.copyWith(
+        borderSide: BorderSide(color: base.colorScheme.error),
+      ),
+      focusedErrorBorder: border.copyWith(
+        borderSide: BorderSide(color: base.colorScheme.error, width: 2),
+      ),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
+    ),
+    cardTheme: base.cardTheme.copyWith(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: outline,
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(style: buttonStyle),
+    outlinedButtonTheme: OutlinedButtonThemeData(style: buttonStyle),
+    textButtonTheme: TextButtonThemeData(style: buttonStyle),
+    chipTheme: base.chipTheme.copyWith(
+      shape: const StadiumBorder(),
+      side: outline,
+    ),
+  );
+}
+
+class _ModelSelectionSheet extends StatefulWidget {
+  const _ModelSelectionSheet({
+    required this.models,
+    required this.initialSelection,
+  });
+
+  final List<AvailableModel> models;
+  final Set<String> initialSelection;
+
+  @override
+  State<_ModelSelectionSheet> createState() => _ModelSelectionSheetState();
+}
+
+class _ModelSelectionSheetState extends State<_ModelSelectionSheet> {
+  late final Set<String> _selected = widget.models
+      .map((model) => model.id)
+      .where(widget.initialSelection.contains)
+      .toSet();
+
+  @override
+  Widget build(BuildContext context) {
+    final allSelected = _selected.length == widget.models.length;
+    return SafeArea(
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * .78,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '选择模型',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '取消选择模型',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '本次读取 ${widget.models.length} 个 · 已选 ${_selected.length} 个',
+                  ),
+                  TextButton(
+                    onPressed: () => setState(() {
+                      if (allSelected) {
+                        _selected.clear();
+                      } else {
+                        _selected.addAll(
+                          widget.models.map((model) => model.id),
+                        );
+                      }
+                    }),
+                    child: Text(allSelected ? '取消全选' : '全选'),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView.builder(
+                itemCount: widget.models.length,
+                itemBuilder: (context, index) {
+                  final model = widget.models[index];
+                  return CheckboxListTile(
+                    key: ValueKey('catalog-model-${model.id}'),
+                    value: _selected.contains(model.id),
+                    controlAffinity: ListTileControlAffinity.leading,
+                    checkboxShape: const CircleBorder(),
+                    title: Text(model.displayName ?? model.id),
+                    subtitle: model.displayName == null ? null : Text(model.id),
+                    onChanged: (checked) => setState(() {
+                      if (checked == true) {
+                        _selected.add(model.id);
+                      } else {
+                        _selected.remove(model.id);
+                      }
+                    }),
+                  );
+                },
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: FilledButton.icon(
+                onPressed: _selected.isEmpty
+                    ? null
+                    : () => Navigator.pop(context, Set<String>.of(_selected)),
+                icon: const Icon(Icons.add_rounded),
+                label: Text('添加 ${_selected.length} 个模型'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 typedef ModelConnectionProbe = Future<int> Function(
