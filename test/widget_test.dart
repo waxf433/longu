@@ -170,12 +170,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('已加入'), findsOneWidget);
-      expect(find.text('准备加入'), findsOneWidget);
+      expect(find.text('我的渠道'), findsOneWidget);
+      expect(find.text('准备加入'), findsNothing);
       expect(find.byType(TextField), findsNothing);
-      await tester.tap(find.text('准备加入'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('OpenAI 兼容').last);
+      await tester.tap(find.text('添加渠道'));
       await tester.pumpAndSettle();
 
       final fields = find.byType(TextField);
@@ -268,9 +266,11 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('准备加入'));
+    await tester.tap(find.text('添加渠道'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Google Gemini'));
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Google Gemini').last);
     await tester.pumpAndSettle();
     final fields = find.byType(TextField);
     await tester.enterText(fields.at(0), 'Gemini 测试');
@@ -293,6 +293,25 @@ void main() {
       'https://generativelanguage.googleapis.com/v1beta/models',
     );
     expect(checkedProtocol, 'gemini');
+    await tester.scrollUntilVisible(
+      find.text('保存配置'),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('保存配置'));
+    await tester.pumpAndSettle();
+    final store = await ModelProfileStore.open();
+    expect((await store.loadActiveProfile())!.protocol, 'gemini');
+    await tester.tap(find.text('Gemini 测试'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<DropdownButtonFormField<String>>(
+            find.byType(DropdownButtonFormField<String>),
+          )
+          .initialValue,
+      'gemini',
+    );
   });
 
   testWidgets('model settings switch between isolated saved channels', (
@@ -326,7 +345,7 @@ void main() {
       MaterialApp(home: ModelSettingsScreen(keyStore: keyStore)),
     );
     await tester.pumpAndSettle();
-    expect(find.text('已加入'), findsOneWidget);
+    expect(find.text('我的渠道'), findsOneWidget);
     expect(find.text('第一渠道'), findsOneWidget);
     await tester.tap(find.text('第一渠道'));
     await tester.pumpAndSettle();
@@ -346,7 +365,7 @@ void main() {
   });
 
   testWidgets(
-    'channel categories stay separate and cancelled drafts do not join',
+    'unified channel list adds with inline protocol and discards cancelled drafts',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(360, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -367,20 +386,37 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('常用渠道'), findsOneWidget);
       expect(find.text('Google Gemini'), findsNothing);
-      await tester.tap(find.text('准备加入'));
+      expect(find.text('准备加入'), findsNothing);
+      expect(find.text('自定义渠道'), findsNothing);
+      await tester.tap(find.text('添加渠道'));
       await tester.pumpAndSettle();
       expect(find.text('常用渠道'), findsNothing);
-      await tester.tap(find.text('Google Gemini'));
+      expect(find.byType(TextField), findsNWidgets(4));
+      await tester.tap(find.byType(DropdownButtonFormField<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Google Gemini').last);
       await tester.pumpAndSettle();
       expect(await store.loadActiveId(), 'existing');
       expect(await store.loadProfiles(), hasLength(1));
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.text('准备加入'), findsOneWidget);
+      expect(find.text('添加渠道'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
-      await tester.tap(find.text('已加入'));
-      await tester.pumpAndSettle();
       expect(find.text('常用渠道'), findsOneWidget);
+      await tester.tap(find.text('添加渠道'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<DropdownButtonFormField<String>>(
+              find.byType(DropdownButtonFormField<String>),
+            )
+            .initialValue,
+        'openai',
+      );
+      expect(
+        tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+        isEmpty,
+      );
       expect(tester.takeException(), isNull);
     },
   );

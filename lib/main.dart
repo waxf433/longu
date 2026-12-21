@@ -1973,7 +1973,6 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
   String _editingProfileId = 'default';
   List<ModelProfile> _profiles = const [];
   bool _showEditor = false;
-  bool _addingChannel = false;
 
   bool get _busy => _saving || _checking || _loadingModels;
 
@@ -2044,11 +2043,11 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     });
   }
 
-  void _openNewProfile({required String label, required String protocol}) {
+  void _openNewProfile() {
     setState(() {
       _editingProfileId = 'channel-${DateTime.now().microsecondsSinceEpoch}';
-      _provider.text = label;
-      _protocol = protocol;
+      _provider.clear();
+      _protocol = 'openai';
       _endpoint.clear();
       _model.clear();
       _apiKey.clear();
@@ -2063,37 +2062,6 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     _apiKey.clear();
     FocusScope.of(context).unfocus();
     setState(() => _showEditor = false);
-  }
-
-  Future<void> _createProfile() async {
-    final name = TextEditingController();
-    final label = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('新建模型渠道'),
-        content: TextField(
-          controller: name,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: '渠道名称',
-            hintText: '例如：工作用 DeepSeek',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, name.text.trim()),
-            child: const Text('创建'),
-          ),
-        ],
-      ),
-    );
-    name.dispose();
-    if (label == null || label.isEmpty || !mounted) return;
-    _openNewProfile(label: label, protocol: 'openai');
   }
 
   Future<void> _deleteProfile() async {
@@ -2181,7 +2149,6 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       setState(() {
         _activeProfileId = _editingProfileId;
         _showEditor = false;
-        _addingChannel = false;
         _hasSavedKey = _hasSavedKey || _apiKey.text.trim().isNotEmpty;
         _apiKey.clear();
       });
@@ -2330,124 +2297,65 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       const _FormIntro(
         icon: Icons.hub_outlined,
         title: '模型渠道',
-        detail: '管理已加入的渠道，或添加新的模型服务。',
+        detail: '管理模型服务，添加渠道时选择协议。',
       ),
       const SizedBox(height: 18),
-      SegmentedButton<bool>(
-        segments: const [
-          ButtonSegment(
-            value: false,
-            label: Text('已加入'),
-            icon: Icon(Icons.check_circle_outline),
+      FilledButton.icon(
+        onPressed: _openNewProfile,
+        icon: const Icon(Icons.add_rounded),
+        label: const Text('添加渠道'),
+      ),
+      const SizedBox(height: 18),
+      Row(
+        children: [
+          Expanded(
+            child: Text('我的渠道', style: Theme.of(context).textTheme.titleMedium),
           ),
-          ButtonSegment(
-            value: true,
-            label: Text('准备加入'),
-            icon: Icon(Icons.add_rounded),
+          Text(
+            '${_profiles.length}',
+            style: Theme.of(context).textTheme.bodySmall,
           ),
         ],
-        selected: {_addingChannel},
-        onSelectionChanged: (selection) =>
-            setState(() => _addingChannel = selection.single),
       ),
-      const SizedBox(height: 18),
-      if (!_addingChannel) ...[
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                '我的渠道',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-            ),
-            Text(
-              '${_profiles.length}',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        if (_profiles.isEmpty)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(
-                '还没有已加入的渠道。前往“准备加入”选择模型服务。',
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-            ),
-          )
-        else
-          Card(
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              children: [
-                for (var index = 0; index < _profiles.length; index++) ...[
-                  if (index > 0) const Divider(height: 1),
-                  ListTile(
-                    leading: CircleAvatar(
-                      child: Icon(_protocolIcon(_profiles[index].protocol)),
-                    ),
-                    title: Text(_profiles[index].label),
-                    subtitle: Text(
-                      '${_protocolName(_profiles[index].protocol)} · '
-                      '${_profiles[index].model.isEmpty ? '尚未配置模型' : _profiles[index].model}',
-                    ),
-                    trailing: _profiles[index].id == _activeProfileId
-                        ? const Tooltip(
-                            message: '当前使用',
-                            child: Icon(Icons.check_circle_rounded),
-                          )
-                        : const Icon(Icons.chevron_right_rounded),
-                    onTap: () => _selectProfile(_profiles[index].id),
-                  ),
-                ],
-              ],
+      const SizedBox(height: 8),
+      if (_profiles.isEmpty)
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(
+              '还没有模型渠道，点击“添加渠道”开始配置。',
+              style: Theme.of(context).textTheme.bodyMedium,
             ),
           ),
-      ] else ...[
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                '选择协议类型',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-            ),
-            Text('按协议分类', style: Theme.of(context).textTheme.bodySmall),
-          ],
-        ),
-        const SizedBox(height: 8),
+        )
+      else
         Card(
           clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
-              for (final item in const [
-                ('openai', 'OpenAI 兼容', 'DeepSeek、Qwen 等兼容服务'),
-                ('anthropic', 'Anthropic Messages', 'Anthropic 兼容服务'),
-                ('gemini', 'Google Gemini', 'Google Generative Language API'),
-                ('ollama', 'Ollama 本地服务', '连接本机或局域网 Ollama'),
-              ]) ...[
-                if (item.$1 != 'openai') const Divider(height: 1),
+              for (var index = 0; index < _profiles.length; index++) ...[
+                if (index > 0) const Divider(height: 1),
                 ListTile(
-                  leading: CircleAvatar(child: Icon(_protocolIcon(item.$1))),
-                  title: Text(item.$2),
-                  subtitle: Text(item.$3),
-                  trailing: const Icon(Icons.add_circle_outline_rounded),
-                  onTap: () =>
-                      _openNewProfile(label: item.$2, protocol: item.$1),
+                  leading: CircleAvatar(
+                    child: Icon(_protocolIcon(_profiles[index].protocol)),
+                  ),
+                  title: Text(_profiles[index].label),
+                  subtitle: Text(
+                    '${_protocolName(_profiles[index].protocol)} · '
+                    '${_profiles[index].model.isEmpty ? '尚未配置模型' : _profiles[index].model}',
+                  ),
+                  trailing: _profiles[index].id == _activeProfileId
+                      ? const Tooltip(
+                          message: '当前使用',
+                          child: Icon(Icons.check_circle_rounded),
+                        )
+                      : const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _selectProfile(_profiles[index].id),
                 ),
               ],
             ],
           ),
         ),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(
-          onPressed: _createProfile,
-          icon: const Icon(Icons.add_rounded),
-          label: const Text('自定义渠道'),
-        ),
-      ],
     ],
   );
 
@@ -2473,7 +2381,13 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     },
     child: Scaffold(
       appBar: AppBar(
-        title: Text(_showEditor ? '配置模型渠道' : '在线模型'),
+        title: Text(
+          !_showEditor
+              ? '在线模型'
+              : _profiles.any((p) => p.id == _editingProfileId)
+              ? '配置模型渠道'
+              : '添加渠道',
+        ),
         leading: _showEditor
             ? IconButton(
                 tooltip: '返回渠道列表',
@@ -2519,6 +2433,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       ),
       const SizedBox(height: 12),
       DropdownButtonFormField<String>(
+        key: ValueKey(_editingProfileId),
         initialValue: _protocol,
         isExpanded: true,
         decoration: const InputDecoration(

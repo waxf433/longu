@@ -64,7 +64,7 @@ flutter build apk --release
 
 ## 在线模型协议
 
-设置 → 在线模型中保存多个渠道，分别选择协议并填写 Base URL、模型名称和密钥；也可读取服务端模型列表或直接手动填写型号。已支持：
+设置 → 在线模型统一显示已保存渠道；点击“添加渠道”，在同一填写页选择协议并填写渠道名称、Base URL、模型名称和密钥，无需预先进入协议分类。取消添加不创建渠道；已有渠道保留独立配置和密钥。也可读取服务端模型列表或直接手动填写型号。已支持：
 
 - **OpenAI 兼容**：`/chat/completions` 与 `/models`，Bearer Key；可连接 OpenAI 及兼容服务（例如 DeepSeek、Qwen、Moonshot，具体以服务商 API 兼容范围为准）。
 - **Anthropic Messages**：`/v1/messages` 与 `/v1/models`，`x-api-key` 和 `anthropic-version`。
