@@ -1,7 +1,10 @@
 package com.longu.ll
 
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -10,9 +13,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
+import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
@@ -22,8 +27,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import kotlin.math.abs
-import kotlin.random.Random
 
 /** A small, local movement engine. No scripts or external character code are executed. */
 class FloatingPetService : Service() {
@@ -39,12 +42,19 @@ class FloatingPetService : Service() {
     private var mode = "idle"
     private var positionX = 0f
     private var positionY = 0f
-    private var velocityX = 0f
     private var velocityY = 0f
     private var facing = 1f
-    private var lastFrame = 0L
-    private var nextDecision = 0L
-    private var permissionCheck = 0L
+    private val motion = PetMotionEngine()
+    private val pacer = PetFramePacer()
+    private lateinit var choreographer: Choreographer
+    private var framePosted = false
+    private var frameRate = 60
+    private var screenOn = true
+    private var receiverRegistered = false
+    private var idleSince = 0L
+    private var imageInitialized = false
+    private var imageToken: String? = null
+    private var imageBytes: ByteArray? = null
     private var pendingTap: Runnable? = null
     private var velocityTracker: VelocityTracker? = null
     private var packPlayer: PetPackPlayer? = null
@@ -52,36 +62,62 @@ class FloatingPetService : Service() {
     private var interactionAction = ""
     private var interactionUntil = 0L
 
-    private val frame = object : Runnable {
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            screenOn = intent?.action != Intent.ACTION_SCREEN_OFF
+            syncFrames()
+        }
+    }
+
+    private val maintenance = object : Runnable {
         override fun run() {
             if (destroyed || petView == null) return
             val now = SystemClock.uptimeMillis()
-            if (now >= permissionCheck) {
-                permissionCheck = now + 1000L
-                if (!overlayAllowed()) { stopSafely(); return }
-            }
-            val dt = ((now - lastFrame).coerceIn(1L, 50L)) / 1000f
-            lastFrame = now
-            if (freeMovement && !touching && menuView == null) advanceMovement(now, dt)
+            if (!overlayAllowed()) { stopSafely(); return }
+            if (canMove() && motion.resting) {
+                if (idleSince != 0L) motion.wakeResting((now - idleSince) / 1000.0)
+                idleSince = now
+            } else idleSince = 0L
             updateAnimation(now)
-            val params = petParams
-            val resting = mode == "idle" && params != null && positionY >= maxY(params.height) && abs(velocityY) < 1f
-            val delay = if (!freeMovement || touching || menuView != null || resting) 250L else 33L
-            if (!destroyed) handler.postDelayed(this, delay)
+            syncFrames()
+            if (!destroyed) handler.postDelayed(this, 500L)
         }
+    }
+
+    private val frame = Choreographer.FrameCallback { time ->
+        framePosted = false
+        if (!destroyed && canMove() && !motion.resting) {
+            pacer.configure(frameRate, displayHz())
+            pacer.frame(time)?.let { dt ->
+                motion.advance(dt)
+                copyMotion()
+                renderMotion()
+                updateAnimation(SystemClock.uptimeMillis())
+            }
+        }
+        syncFrames()
     }
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        choreographer = Choreographer.getInstance()
+        screenOn = (getSystemService(POWER_SERVICE) as PowerManager).isInteractive
         try {
             if (!overlayAllowed()) { stopSafely(); return }
             showPet()
             instance = this
             running = true
-            lastFrame = SystemClock.uptimeMillis()
-            nextDecision = lastFrame + 1400L
-            handler.post(frame)
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            else registerReceiver(screenReceiver, filter)
+            receiverRegistered = true
+            handler.post(maintenance)
+            syncFrames()
         } catch (_: RuntimeException) {
             stopSafely()
         }
@@ -95,6 +131,7 @@ class FloatingPetService : Service() {
         val state = PetAppearanceStore.state(this, false)
         freeMovement = state["freeMovement"] == true
         longPressMenu = state["longPressMenu"] == true
+        frameRate = (state["frameRate"] as? Int ?: 60).coerceIn(15, 120)
         val size = dp(state["size"] as? Int ?: 80)
         val view = ImageView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
@@ -109,6 +146,8 @@ class FloatingPetService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = (state["positionX"] as? Int ?: dp(24)).coerceIn(0, maxX(size))
             y = (state["positionY"] as? Int ?: dp(180)).coerceIn(0, maxY(size))
+            // A request only: the compositor/display may keep a lower actual refresh rate.
+            preferredRefreshRate = frameRate.toFloat()
         }
         positionX = params.x.toFloat()
         positionY = params.y.toFloat()
@@ -116,15 +155,23 @@ class FloatingPetService : Service() {
         windowManager.addView(view, params)
         petView = view
         petParams = params
+        updateBounds()
+        motion.place(positionX / density(), positionY / density())
+        view.pivotY = size.toFloat()
     }
 
     private fun applyImage(view: ImageView, state: Map<String, Any?>) {
         val player = packPlayer ?: PetPackPlayer(view).also { packPlayer = it }
         val pack = PetPackStore.active(this)
-        player.load(pack)
-        if (pack == null) {
-            val bytes = state["imageBytes"] as? ByteArray
-            view.setImageBitmap(bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) })
+        val bytes = if (pack == null) state["imageBytes"] as? ByteArray else null
+        val changed = !imageInitialized || pack?.token != imageToken ||
+            (pack == null && !(bytes?.contentEquals(imageBytes) ?: (imageBytes == null)))
+        if (changed) {
+            player.load(pack)
+            if (pack == null) view.setImageBitmap(bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) })
+            imageInitialized = true
+            imageToken = pack?.token
+            imageBytes = bytes
         }
         view.scaleType = if (state["fit"] == "cover") ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
         view.clipToOutline = true
@@ -151,10 +198,11 @@ class FloatingPetService : Service() {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     touching = true
+                    syncFrames()
                     downRawX = event.rawX
                     downRawY = event.rawY
-                    downX = params.x
-                    downY = params.y
+                    downX = positionX.toInt()
+                    downY = positionY.toInt()
                     dragging = false
                     draggingPet = false
                     held = false
@@ -180,6 +228,7 @@ class FloatingPetService : Service() {
                     if (dragging) {
                         positionX = (downX + dx).coerceIn(0f, maxX(params.width).toFloat())
                         positionY = (downY + dy).coerceIn(0f, maxY(params.height).toFloat())
+                        motion.place(positionX / density(), positionY / density())
                         updatePosition()
                     }
                 }
@@ -189,11 +238,13 @@ class FloatingPetService : Service() {
                     draggingPet = false
                     if (dragging) {
                         trackRawMovement(event)
-                        velocityTracker?.computeCurrentVelocity(1000, dp(1200).toFloat())
-                        velocityX = if (freeMovement) velocityTracker?.xVelocity ?: 0f else 0f
-                        velocityY = if (freeMovement) velocityTracker?.yVelocity ?: 0f else 0f
-                        mode = "jump"
-                        nextDecision = SystemClock.uptimeMillis() + 1500L
+                        val cancelled = event.actionMasked == MotionEvent.ACTION_CANCEL || !freeMovement
+                        if (!cancelled) velocityTracker?.computeCurrentVelocity(1000, dp(1400).toFloat())
+                        motion.release(
+                            (velocityTracker?.xVelocity ?: 0f) / density(),
+                            (velocityTracker?.yVelocity ?: 0f) / density(), cancelled
+                        )
+                        copyMotion()
                         savePosition()
                     } else if (!held && event.actionMasked == MotionEvent.ACTION_UP) {
                         if (secondTap) interact("play") else scheduleSingleTap()
@@ -201,6 +252,7 @@ class FloatingPetService : Service() {
                     velocityTracker?.recycle()
                     velocityTracker = null
                     updateAnimation(SystemClock.uptimeMillis())
+                    syncFrames()
                 }
             }
             true
@@ -225,44 +277,50 @@ class FloatingPetService : Service() {
         animateInteraction(action, state["message"] as? String ?: "")
     }
 
-    private fun advanceMovement(now: Long, dt: Float) {
-        val params = petParams ?: return
-        val floor = maxY(params.height).toFloat()
-        if (now >= nextDecision) {
-            mode = listOf("idle", "walk", "jump", "fly").random()
-            val direction = if (Random.nextBoolean()) 1f else -1f
-            velocityX = when (mode) {
-                "idle" -> 0f
-                "walk" -> dp(34) * direction
-                "jump" -> dp(75) * direction
-                else -> dp(95) * direction
-            }
-            velocityY = when (mode) {
-                "jump" -> -dp(340).toFloat()
-                "fly" -> -dp(100).toFloat()
-                else -> velocityY.coerceAtLeast(0f)
-            }
-            nextDecision = now + Random.nextLong(1600L, 3600L)
+    private fun canMove() = !destroyed && screenOn && freeMovement && !touching && menuView == null
+
+    private fun syncFrames() {
+        if (destroyed) return
+        val active = canMove() && !motion.resting && petView != null
+        if (!active) {
+            if (framePosted) choreographer.removeFrameCallback(frame)
+            framePosted = false
+            pacer.reset()
+            motion.pause()
+            if (canMove() && motion.resting) {
+                if (idleSince == 0L) idleSince = SystemClock.uptimeMillis()
+            } else idleSince = 0L
+        } else if (!framePosted) {
+            idleSince = 0L
+            framePosted = true
+            choreographer.postFrameCallback(frame)
         }
-        if (mode == "fly") {
-            if (positionY < dp(20)) velocityY = dp(80).toFloat()
-            if (positionY > floor * 0.75f) velocityY = -dp(95).toFloat()
-        } else if (positionY < floor || velocityY < 0) {
-            velocityY += dp(720) * dt
+    }
+
+    private fun density() = resources.displayMetrics.density.coerceAtLeast(0.1f)
+    @Suppress("DEPRECATION")
+    private fun displayHz(): Float = windowManager.defaultDisplay.refreshRate.let {
+        if (it.isFinite() && it >= 1f) it else 60f
+    }
+
+    private fun updateBounds() {
+        petParams?.let { motion.setBounds(maxX(it.width) / density(), maxY(it.height) / density()) }
+    }
+
+    private fun copyMotion() {
+        positionX = motion.x * density()
+        positionY = motion.y * density()
+        velocityY = motion.vy * density()
+        facing = motion.facing
+        mode = motion.mode
+    }
+
+    private fun renderMotion() {
+        petView?.let {
+            // Compress upward from the feet without expanding outside the safe window bounds.
+            it.scaleX = facing
+            it.scaleY = 1f - motion.squash
         }
-        positionX += velocityX * dt
-        positionY += velocityY * dt
-        val right = maxX(params.width).toFloat()
-        if (positionX <= 0f || positionX >= right) velocityX = -velocityX
-        positionX = positionX.coerceIn(0f, right)
-        if (positionY >= floor) {
-            positionY = floor
-            velocityY = 0f
-            if (mode == "jump") { mode = "idle"; velocityX = 0f; savePosition() }
-        }
-        if (positionY <= 0f) { positionY = 0f; velocityY = abs(velocityY) }
-        if (abs(velocityX) > 1f) facing = if (velocityX >= 0f) 1f else -1f
-        petView?.scaleX = facing * abs(petView?.scaleX ?: 1f)
         updatePosition()
     }
 
@@ -271,9 +329,15 @@ class FloatingPetService : Service() {
         val params = petParams ?: return
         positionX = positionX.coerceIn(0f, maxX(params.width).toFloat())
         positionY = positionY.coerceIn(0f, maxY(params.height).toFloat())
-        params.x = positionX.toInt()
-        params.y = positionY.toInt()
-        try { windowManager.updateViewLayout(view, params) } catch (_: RuntimeException) { stopSafely() }
+        val x = positionX.toInt()
+        val y = positionY.toInt()
+        view.translationX = positionX - x
+        view.translationY = positionY - y
+        if (params.x != x || params.y != y) {
+            params.x = x
+            params.y = y
+            try { windowManager.updateViewLayout(view, params) } catch (_: RuntimeException) { stopSafely() }
+        }
     }
 
     private fun showMenu(params: WindowManager.LayoutParams) {
@@ -324,28 +388,40 @@ class FloatingPetService : Service() {
         try {
             windowManager.addView(menu, menuParams)
             menuView = menu
+            syncFrames()
         } catch (_: RuntimeException) { stopSafely() }
     }
 
     private fun removeMenu() {
         menuView?.let { try { windowManager.removeView(it) } catch (_: RuntimeException) {} }
         menuView = null
+        syncFrames()
     }
 
     private fun refreshAppearance() {
         if (destroyed) return
         val view = petView ?: return
         val state = PetAppearanceStore.state(this, true)
+        view.animate().cancel()
         freeMovement = state["freeMovement"] == true
         longPressMenu = state["longPressMenu"] == true
+        frameRate = (state["frameRate"] as? Int ?: 60).coerceIn(15, 120)
         if (!longPressMenu) removeMenu()
         applyImage(view, state)
         petParams?.let {
             val size = dp(state["size"] as? Int ?: 80)
             it.width = size
             it.height = size
+            it.preferredRefreshRate = frameRate.toFloat()
+            view.pivotY = size.toFloat()
+            try { windowManager.updateViewLayout(view, it) } catch (_: RuntimeException) { stopSafely() }
         }
-        updatePosition()
+        updateBounds()
+        copyMotion()
+        renderMotion()
+        pacer.reset()
+        updateAnimation(SystemClock.uptimeMillis())
+        syncFrames()
     }
 
     private fun animateInteraction(action: String, message: String) {
@@ -354,17 +430,18 @@ class FloatingPetService : Service() {
         val view = petView ?: return
         interactionAction = action
         interactionUntil = SystemClock.uptimeMillis() + 1600L
+        if (action == "play" && freeMovement) {
+            motion.play()
+            copyMotion()
+        }
         updateAnimation(SystemClock.uptimeMillis())
         view.animate().cancel()
-        view.animate().scaleX(facing * 0.86f).scaleY(0.86f).setDuration(90L).withEndAction {
-            if (!destroyed) view.animate().scaleX(facing).scaleY(1f).setDuration(140L).start()
-        }.start()
-        if (action == "play" && freeMovement) {
-            mode = if (Random.nextBoolean()) "jump" else "fly"
-            velocityY = -dp(360).toFloat()
-            velocityX = dp(100) * facing
-            nextDecision = SystemClock.uptimeMillis() + 1800L
+        if (!canMove() || motion.resting) {
+            view.animate().scaleX(facing * 0.86f).scaleY(0.86f).setDuration(90L).withEndAction {
+                if (!destroyed) view.animate().scaleX(facing).scaleY(1f).setDuration(140L).start()
+            }.start()
         }
+        syncFrames()
     }
 
     private fun updateAnimation(now: Long) {
@@ -393,6 +470,12 @@ class FloatingPetService : Service() {
     private fun cleanup() {
         if (destroyed) return
         destroyed = true
+        if (::choreographer.isInitialized) choreographer.removeFrameCallback(frame)
+        framePosted = false
+        if (receiverRegistered) {
+            try { unregisterReceiver(screenReceiver) } catch (_: IllegalArgumentException) {}
+            receiverRegistered = false
+        }
         handler.removeCallbacksAndMessages(null)
         velocityTracker?.recycle()
         velocityTracker = null
@@ -412,7 +495,11 @@ class FloatingPetService : Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         removeMenu()
+        updateBounds()
+        copyMotion()
         updatePosition()
+        pacer.reset()
+        syncFrames()
     }
     override fun onBind(intent: Intent?): IBinder? = null
 

@@ -16,11 +16,12 @@ class PetState {
     this.fit = 'contain',
     this.longPressMenu = false,
     this.freeMovement = true,
+    int frameRate = 60,
     this.petCount = 0,
     this.feedCount = 0,
     this.message = '',
     this.petPack,
-  });
+  }) : frameRate = frameRate < 15 ? 15 : (frameRate > 120 ? 120 : frameRate);
 
   final bool enabled;
   final Uint8List? imageBytes;
@@ -28,6 +29,7 @@ class PetState {
   final String fit;
   final bool longPressMenu;
   final bool freeMovement;
+  final int frameRate;
   final int petCount;
   final int feedCount;
   final String message;
@@ -41,6 +43,7 @@ class PetState {
     String? fit,
     bool? longPressMenu,
     bool? freeMovement,
+    int? frameRate,
     int? petCount,
     int? feedCount,
     String? message,
@@ -54,6 +57,7 @@ class PetState {
       fit: _validFit(fit ?? this.fit),
       longPressMenu: longPressMenu ?? this.longPressMenu,
       freeMovement: freeMovement ?? this.freeMovement,
+      frameRate: frameRate ?? this.frameRate,
       petCount: (petCount ?? this.petCount).clamp(0, 1 << 31),
       feedCount: (feedCount ?? this.feedCount).clamp(0, 1 << 31),
       message: message ?? this.message,
@@ -68,6 +72,7 @@ class PetState {
     'fit': fit,
     'longPressMenu': longPressMenu,
     'freeMovement': freeMovement,
+    'frameRate': frameRate,
     'petCount': petCount,
     'feedCount': feedCount,
     'message': message,
@@ -86,6 +91,7 @@ class PetState {
       );
     }
     final rawSize = value['size'];
+    final rawFrameRate = value['frameRate'];
     final rawPetCount = value['petCount'];
     final rawFeedCount = value['feedCount'];
     return PetState(
@@ -99,6 +105,7 @@ class PetState {
       freeMovement: value['freeMovement'] is bool
           ? value['freeMovement'] as bool
           : true,
+      frameRate: rawFrameRate is num ? rawFrameRate.toInt() : 60,
       petCount: _nonNegative(rawPetCount is num ? rawPetCount.toInt() : 0),
       feedCount: _nonNegative(rawFeedCount is num ? rawFeedCount.toInt() : 0),
       message: value['message'] is String ? value['message'] as String : '',
@@ -247,6 +254,7 @@ abstract class PetController {
     required String fit,
     required bool longPressMenu,
     required bool freeMovement,
+    int frameRate = 60,
   });
 
   Future<PetState> interactWithPet(String action);
@@ -278,6 +286,7 @@ class MethodChannelPetController extends PetController {
     required String fit,
     required bool longPressMenu,
     required bool freeMovement,
+    int frameRate = 60,
   }) async {
     final args = <String, Object?>{
       'imageBytes': ?imageBytes,
@@ -286,6 +295,7 @@ class MethodChannelPetController extends PetController {
       'fit': PetState._validFit(fit),
       'longPressMenu': longPressMenu,
       'freeMovement': freeMovement,
+      'frameRate': frameRate.clamp(15, 120),
     };
     return PetState.fromMap(
       await channel.invokeMethod<Object?>('savePetAppearance', args),
@@ -358,6 +368,7 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
   late final PetPackController _packController;
   String? _stagedPackToken;
   PetState _state = const PetState();
+  PetState _savedState = const PetState();
   Uint8List? _pendingImage;
   bool _loading = true;
   bool _busy = false;
@@ -461,11 +472,17 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
   Future<void> _acceptPackState(PetState saved, String notice) async {
     setState(() {
       _state = saved;
+      _savedState = saved;
       _notice = notice;
     });
     try {
       final refreshed = await _controller.getPetState();
-      if (mounted) setState(() => _state = refreshed);
+      if (mounted) {
+        setState(() {
+          _state = refreshed;
+          _savedState = refreshed;
+        });
+      }
     } catch (_) {
       if (mounted) setState(() => _notice = '$notice；暂时无法刷新状态');
     }
@@ -534,6 +551,7 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
       if (!mounted) return;
       setState(() {
         _state = state;
+        _savedState = state;
         _loading = false;
       });
     } on MissingPluginException {
@@ -646,6 +664,12 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
     await _save(resetImage: true);
   }
 
+  Future<void> _saveFrameRate(int value) async {
+    if (_busy) return;
+    setState(() => _state = _state.copyWith(frameRate: value));
+    await _save();
+  }
+
   Future<bool> _save({Uint8List? imageBytes, bool? resetImage}) async {
     if (_busy) return false;
     setState(() {
@@ -660,20 +684,38 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
         fit: _state.fit,
         longPressMenu: _state.longPressMenu,
         freeMovement: _state.freeMovement,
+        frameRate: _state.frameRate,
       );
       if (!mounted) return false;
       setState(() {
         _state = state;
+        _savedState = state;
         _busy = false;
         _notice = '外观设置已保存';
       });
       return true;
     } on MissingPluginException {
-      _saveFailed('预览环境暂未接入宠物原生插件');
+      await _restoreAfterSaveFailure('预览环境暂未接入宠物原生插件');
     } catch (error) {
-      _saveFailed('保存失败，已保留原图片：$error');
+      await _restoreAfterSaveFailure('保存失败，已恢复已保存的设置：$error');
     }
     return false;
+  }
+
+  Future<void> _restoreAfterSaveFailure(String notice) async {
+    var restored = _savedState;
+    try {
+      restored = await _controller.getPetState();
+    } catch (_) {
+      // Keep the last confirmed settings when the native state is unavailable.
+    }
+    if (!mounted) return;
+    setState(() {
+      _state = restored;
+      _savedState = restored;
+      _busy = false;
+      _notice = notice;
+    });
   }
 
   void _saveFailed(String notice) {
@@ -692,6 +734,7 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
       if (!mounted) return;
       setState(() {
         _state = state;
+        _savedState = state;
         _busy = false;
       });
     } on MissingPluginException {
@@ -831,6 +874,44 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                           _state = _state.copyWith(freeMovement: value);
                         }),
                 ),
+                Text(
+                  '运动刷新率：${_state.frameRate} Hz',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                Slider(
+                  key: const ValueKey('pet-frame-rate'),
+                  min: 15,
+                  max: 120,
+                  divisions: 105,
+                  value: _state.frameRate.toDouble(),
+                  label: '${_state.frameRate} Hz',
+                  onChanged: _busy
+                      ? null
+                      : (value) => setState(() {
+                          _state = _state.copyWith(frameRate: value.round());
+                        }),
+                  onChangeEnd: _busy
+                      ? null
+                      : (value) => _saveFrameRate(value.round()),
+                ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final rate in const [30, 60, 90, 120])
+                      ChoiceChip(
+                        label: Text('$rate Hz'),
+                        selected: _state.frameRate == rate,
+                        onSelected: _busy ? null : (_) => _saveFrameRate(rate),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '可自定义 15–120 Hz，松手或点选后自动保存。目标帧率受屏幕刷新率和系统性能限制，高 Hz 会增加耗电。'
+                  '这是运动刷新率；角色包仍按每帧时长播放，不会加速。',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 8),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('长按菜单'),

@@ -1260,9 +1260,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _SettingsEntry(
                     icon: Icons.pets_rounded,
                     title: '悬浮桌宠',
-                    subtitle: '显示权限、大小与位置',
+                    subtitle: '外观、互动与运动帧率',
                     status: '可设置',
-                    onTap: () => _openDetail(context, '悬浮桌宠'),
+                    onTap: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const PetSettingsScreen(),
+                      ),
+                    ),
                   ),
                 ],
               ),

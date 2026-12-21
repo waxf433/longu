@@ -7,17 +7,25 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
 
 class _FakeController extends PetController {
-  _FakeController({this.state = const PetState(), this.saveError});
+  _FakeController({
+    this.state = const PetState(),
+    this.saveError,
+    this.saveGate,
+  });
 
   PetState state;
   Object? saveError;
+  Object? readError;
+  Completer<void>? saveGate;
   Map<String, Object?>? lastSave;
   int reads = 0;
+  int saves = 0;
   final List<String> interactions = <String>[];
 
   @override
   Future<PetState> getPetState() async {
     reads++;
+    if (readError != null) throw readError!;
     return state;
   }
 
@@ -29,7 +37,9 @@ class _FakeController extends PetController {
     required String fit,
     required bool longPressMenu,
     required bool freeMovement,
+    int frameRate = 60,
   }) async {
+    saves++;
     lastSave = <String, Object?>{
       'imageBytes': imageBytes,
       'resetImage': resetImage,
@@ -37,7 +47,9 @@ class _FakeController extends PetController {
       'fit': fit,
       'longPressMenu': longPressMenu,
       'freeMovement': freeMovement,
+      'frameRate': frameRate,
     };
+    if (saveGate != null) await saveGate!.future;
     if (saveError != null) throw saveError!;
     state = state.copyWith(
       imageBytes: imageBytes,
@@ -47,6 +59,7 @@ class _FakeController extends PetController {
       fit: fit,
       longPressMenu: longPressMenu,
       freeMovement: freeMovement,
+      frameRate: frameRate,
     );
     return state;
   }
@@ -223,6 +236,164 @@ Future<void> _openPack(WidgetTester tester) async {
 }
 
 void main() {
+  test('frame rate defaults, clamps, copies and roundtrips', () {
+    expect(const PetState().frameRate, 60);
+    expect(PetState.fromMap(null).frameRate, 60);
+    expect(PetState.fromMap({}).frameRate, 60);
+    expect(PetState.fromMap({'frameRate': '120'}).frameRate, 60);
+    for (final entry in <int, int>{
+      -1: 15,
+      15: 15,
+      77: 77,
+      120: 120,
+      999: 120,
+    }.entries) {
+      final state = PetState(frameRate: entry.key);
+      expect(state.frameRate, entry.value);
+      expect(PetState.fromMap({'frameRate': entry.key}).frameRate, entry.value);
+      expect(
+        const PetState().copyWith(frameRate: entry.key).frameRate,
+        entry.value,
+      );
+      expect(PetState.fromMap(state.toMap()).frameRate, entry.value);
+      expect(state.copyWith(size: 100, petCount: 4).frameRate, entry.value);
+    }
+  });
+
+  test('appearance channel sends default and clamped frame rates', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('test/pet-frame-rate');
+    final calls = <MethodCall>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return call.arguments;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    const controller = MethodChannelPetController(channel: channel);
+    final initial = await controller.savePetAppearance(
+      size: 80,
+      fit: 'contain',
+      longPressMenu: false,
+      freeMovement: true,
+    );
+    expect(initial.frameRate, 60);
+    expect(calls.single.method, 'savePetAppearance');
+    expect(calls.single.arguments, {
+      'size': 80,
+      'fit': 'contain',
+      'longPressMenu': false,
+      'freeMovement': true,
+      'frameRate': 60,
+    });
+    for (final entry in <int, int>{10: 15, 120: 120, 200: 120}.entries) {
+      final saved = await controller.savePetAppearance(
+        size: 80,
+        fit: 'contain',
+        longPressMenu: false,
+        freeMovement: true,
+        frameRate: entry.key,
+      );
+      expect((calls.last.arguments as Map)['frameRate'], entry.value);
+      expect(saved.frameRate, entry.value);
+    }
+  });
+
+  testWidgets(
+    'custom slider saves only on release and retains character pack',
+    (tester) async {
+      const pack = <String, Object?>{'name': '旧角色'};
+      final pet = _FakeController(state: const PetState(petPack: pack));
+      await tester.pumpWidget(_screen(controller: pet));
+      await tester.pumpAndSettle();
+      final sliderFinder = find.byKey(const ValueKey('pet-frame-rate'));
+      await tester.scrollUntilVisible(sliderFinder, 160);
+      var slider = tester.widget<Slider>(sliderFinder);
+      expect(slider.min, 15);
+      expect(slider.max, 120);
+      expect(slider.divisions, 105);
+      slider.onChanged!(77);
+      await tester.pump();
+      expect(pet.saves, 0);
+      expect(find.text('运动刷新率：77 Hz'), findsOneWidget);
+      slider = tester.widget<Slider>(sliderFinder);
+      slider.onChangeEnd!(77);
+      await tester.pumpAndSettle();
+      expect(pet.lastSave!['frameRate'], 77);
+      expect(pet.state.frameRate, 77);
+      expect(pet.state.petPack, pack);
+      expect(find.text('运动刷新率：77 Hz'), findsOneWidget);
+    },
+  );
+
+  testWidgets('120 Hz preset saves once and disables controls while busy', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    final pet = _FakeController(saveGate: gate);
+    await tester.pumpWidget(_screen(controller: pet));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('120 Hz'), 160);
+    await tester.ensureVisible(find.text('120 Hz'));
+    final select = tester
+        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '120 Hz'))
+        .onSelected!;
+    select(true);
+    select(true);
+    await tester.pump();
+    expect(pet.saves, 1);
+    expect(pet.lastSave!['frameRate'], 120);
+    expect(
+      tester
+          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '90 Hz'))
+          .onSelected,
+      isNull,
+    );
+    final slider = tester.widget<Slider>(
+      find.byKey(const ValueKey('pet-frame-rate')),
+    );
+    expect(slider.onChanged, isNull);
+    expect(slider.onChangeEnd, isNull);
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(pet.state.frameRate, 120);
+    expect(find.text('运动刷新率：120 Hz'), findsOneWidget);
+  });
+
+  for (final readFails in [false, true]) {
+    testWidgets(
+      'failed frame rate save restores ${readFails ? 'last saved state' : 'native state'}',
+      (tester) async {
+        final pet = _FakeController(
+          state: const PetState(frameRate: 90, petPack: {'name': '旧角色'}),
+          saveError: StateError('offline'),
+        );
+        await tester.pumpWidget(_screen(controller: pet));
+        await tester.pumpAndSettle();
+        if (readFails) pet.readError = StateError('read offline');
+        await tester.scrollUntilVisible(find.text('120 Hz'), 160);
+        await tester.ensureVisible(find.text('120 Hz'));
+        await tester.tap(find.text('120 Hz'));
+        await tester.pumpAndSettle();
+        expect(pet.lastSave!['frameRate'], 120);
+        expect(pet.reads, 2);
+        expect(pet.state.frameRate, 90);
+        expect(pet.state.petPack!['name'], '旧角色');
+        expect(find.text('运动刷新率：90 Hz'), findsOneWidget);
+        expect(
+          tester
+              .widget<Slider>(find.byKey(const ValueKey('pet-frame-rate')))
+              .value,
+          90,
+        );
+        await tester.scrollUntilVisible(find.textContaining('保存失败'), 160);
+        expect(find.textContaining('保存失败'), findsOneWidget);
+        expect(find.text('外观设置已保存'), findsNothing);
+      },
+    );
+  }
+
   test(
     'PetState roundtrips pack metadata and preserves it in normal edits',
     () {
@@ -349,7 +520,7 @@ void main() {
     tester,
   ) async {
     final pet = _FakeController(
-      state: const PetState(petCount: 7, feedCount: 2),
+      state: const PetState(frameRate: 120, petCount: 7, feedCount: 2),
     );
     final pack = _FakePackController(pet, preview: _packPreview());
     await tester.pumpWidget(_screen(controller: pet, packController: pack));
@@ -364,6 +535,7 @@ void main() {
     expect(find.text('当前角色包：云朵龙'), findsOneWidget);
     expect(pet.state.petCount, 7);
     expect(pet.state.feedCount, 2);
+    expect(pet.state.frameRate, 120);
   });
 
   testWidgets('rapid confirmation only commits once and keeps settings route', (
@@ -463,7 +635,12 @@ void main() {
   ) async {
     const oldPack = <String, Object?>{'name': '旧角色'};
     final pet = _FakeController(
-      state: const PetState(petPack: oldPack, petCount: 7, feedCount: 3),
+      state: const PetState(
+        frameRate: 120,
+        petPack: oldPack,
+        petCount: 7,
+        feedCount: 3,
+      ),
     );
     final pack = _FakePackController(pet);
     await tester.pumpWidget(_screen(controller: pet, packController: pack));
@@ -474,6 +651,7 @@ void main() {
     expect(pet.lastSave!['resetImage'], isNull);
     expect(pet.lastSave!['imageBytes'], isNull);
     expect(pet.state.petPack, oldPack);
+    expect(pet.lastSave!['frameRate'], 120);
     await tester.scrollUntilVisible(find.text('移除角色包，恢复静态外观'), -160);
     await tester.ensureVisible(find.text('移除角色包，恢复静态外观'));
     await tester.tap(find.text('移除角色包，恢复静态外观'));
@@ -482,6 +660,7 @@ void main() {
     expect(pet.state.petPack, isNull);
     expect(pet.state.petCount, 7);
     expect(pet.state.feedCount, 3);
+    expect(pet.state.frameRate, 120);
     await tester.scrollUntilVisible(find.text('当前使用静态外观'), -120);
     expect(find.text('当前使用静态外观'), findsOneWidget);
   });
@@ -491,7 +670,11 @@ void main() {
       '${reset ? 'reset' : 'single image import'} accepts native pack deactivation',
       (tester) async {
         final pet = _FakeController(
-          state: const PetState(petPack: {'name': '旧角色'}, petCount: 7),
+          state: const PetState(
+            frameRate: 120,
+            petPack: {'name': '旧角色'},
+            petCount: 7,
+          ),
         );
         await tester.pumpWidget(
           _screen(
@@ -515,6 +698,8 @@ void main() {
         }
         expect(pet.state.petPack, isNull);
         expect(pet.state.petCount, 7);
+        expect(pet.lastSave!['frameRate'], 120);
+        expect(pet.state.frameRate, 120);
         await tester.scrollUntilVisible(find.text('当前使用静态外观'), 120);
         expect(find.text('当前使用静态外观'), findsOneWidget);
       },
@@ -561,7 +746,7 @@ void main() {
   testWidgets(
     'appearance save sends all fields and interaction updates message',
     (tester) async {
-      final controller = _FakeController();
+      final controller = _FakeController(state: const PetState(frameRate: 120));
       await tester.pumpWidget(_screen(controller: controller));
       await tester.pumpAndSettle();
 
@@ -582,11 +767,13 @@ void main() {
       expect(controller.lastSave!['fit'], 'contain');
       expect(controller.lastSave!['longPressMenu'], true);
       expect(controller.lastSave!['freeMovement'], false);
+      expect(controller.lastSave!['frameRate'], 120);
 
       await tester.scrollUntilVisible(find.text('喂食'), 160);
       await tester.tap(find.text('喂食'));
       await tester.pumpAndSettle();
       expect(controller.interactions, ['feed']);
+      expect(controller.state.frameRate, 120);
       expect(find.text('feed 完成'), findsOneWidget);
       expect(find.text('摸摸 0 次 · 喂食 1 次'), findsOneWidget);
     },

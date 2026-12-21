@@ -25,6 +25,7 @@ object PetAppearanceStore {
             "fit" to normalizeFit(prefs.getString("fit", "contain")),
             "longPressMenu" to prefs.getBoolean("longPressMenu", false),
             "freeMovement" to prefs.getBoolean("freeMovement", true),
+            "frameRate" to prefs.getInt("frameRate", 60).coerceIn(15, 120),
             "positionX" to prefs.getInt("positionX", 24),
             "positionY" to prefs.getInt("positionY", 180),
             "petCount" to prefs.getInt("petCount", 0).coerceAtLeast(0),
@@ -40,7 +41,8 @@ object PetAppearanceStore {
         size: Int,
         fit: String?,
         longPressMenu: Boolean,
-        freeMovement: Boolean
+        freeMovement: Boolean,
+        frameRate: Int = 60
     ) = synchronized(lock) {
         val normalizedFit = normalizeFitOrThrow(fit)
         val normalizedSize = size.coerceIn(48, 128)
@@ -59,6 +61,7 @@ object PetAppearanceStore {
             .putString("fit", normalizedFit)
             .putBoolean("longPressMenu", longPressMenu)
             .putBoolean("freeMovement", freeMovement)
+            .putInt("frameRate", frameRate.coerceIn(15, 120))
             .apply()
     }
 

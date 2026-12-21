@@ -147,7 +147,14 @@ class MainActivity : FlutterActivity() {
                             val state = PetAppearanceStore.state(this, FloatingPetService.isRunning)
                             val longPressMenu = args["longPressMenu"] as? Boolean ?: (state["longPressMenu"] as? Boolean ?: false)
                             val freeMovement = args["freeMovement"] as? Boolean ?: (state["freeMovement"] as? Boolean ?: true)
-                            PetAppearanceStore.saveAppearance(this, imageBytes, resetImage, size, fit, longPressMenu, freeMovement)
+                            val rawFrameRate = args["frameRate"]
+                            require(rawFrameRate == null || (rawFrameRate is Number &&
+                                rawFrameRate.toDouble().isFinite() && rawFrameRate.toDouble() % 1.0 == 0.0)) {
+                                "frameRate must be an integer"
+                            }
+                            val frameRate = if (rawFrameRate is Number) rawFrameRate.toDouble().coerceIn(15.0, 120.0).toInt()
+                                else state["frameRate"] as? Int ?: 60
+                            PetAppearanceStore.saveAppearance(this, imageBytes, resetImage, size, fit, longPressMenu, freeMovement, frameRate)
                             FloatingPetService.refreshAppearanceIfRunning()
                             result.success(PetAppearanceStore.state(this, FloatingPetService.isRunning))
                         } catch (error: IllegalArgumentException) {
