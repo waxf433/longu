@@ -1,6 +1,6 @@
 # 龙骨 · Dragonbone
 
-面向 Android ARM64 Root 手机的独立语音 AI 桌宠。它是单独的 Flutter/Kotlin 应用和 Git 仓库，不依赖或复制 DSH Go。当前仓库完成了阶段 A 的起步实现：龙骨首页、桌宠预览和 Android 悬浮窗授权/拖动最小实现。
+面向 Android ARM64 Root 手机的独立语音 AI 桌宠，由 Flutter 和 Kotlin 构建。当前仓库完成了阶段 A 的起步实现：龙骨首页、桌宠预览和 Android 悬浮窗授权/拖动最小实现。
 
 ## 架构
 
