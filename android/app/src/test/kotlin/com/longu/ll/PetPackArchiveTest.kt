@@ -157,6 +157,21 @@ class PetPackArchiveTest {
         }
     }
 
+    @Test fun rejectsDeepManifestBeforeRecursiveJsonParsing() {
+        PetPackRules.validateManifestStructure(("[".repeat(16) + "0" + "]".repeat(16)).toByteArray())
+        rejected {
+            PetPackRules.validateManifestStructure(("[".repeat(20_000) + "0" + "]".repeat(20_000)).toByteArray())
+        }
+        rejected { PetPackRules.validateManifestStructure("{\"name\":\"unfinished".toByteArray()) }
+        rejected { PetPackRules.validateManifestStructure("{'name':'legacy'}".toByteArray()) }
+        rejected { PetPackRules.validateManifestStructure("{/* comment */}".toByteArray()) }
+    }
+
+    @Test fun manifestDepthScanIgnoresQuotedAndEscapedBrackets() {
+        PetPackRules.validateManifestStructure("""{"name":"[[[{}]]][[", "author":"a\"[{\\]"}""".toByteArray())
+        PetPackRules.validateManifestStructure("""{"name":"小芽龙", "animations":{"idle":[{"file":"a.png","durationMs":100}]}}""".toByteArray())
+    }
+
     private fun archive(vararg entries: Pair<String, ByteArray>, block: (File) -> Unit) {
         val directory = Files.createTempDirectory("pet-pack-test").toFile()
         val file = File(directory, "source.zip")

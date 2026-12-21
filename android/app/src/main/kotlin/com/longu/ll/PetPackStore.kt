@@ -64,6 +64,7 @@ object PetPackStore {
             val zip = File(directory, "source.zip")
             PetPackArchive.copyZip(input, zip)
             val contents = PetPackArchive.scan(zip)
+            PetPackRules.validateManifestStructure(contents.manifest)
             val json = JSONObject(String(contents.manifest, Charsets.UTF_8))
             require(json.opt("formatVersion") is Number && json.getDouble("formatVersion") == 1.0) { "Unsupported formatVersion" }
             requireKeys(json, setOf("formatVersion", "name", "author", "license", "animations"))

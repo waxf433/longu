@@ -32,4 +32,34 @@ internal object PetPackRules {
         require(millis.isFinite() && millis in 50.0..2000.0 && millis % 1.0 == 0.0) { "Frame durationMs must be an integer from 50 to 2000" }
         return millis.toInt()
     }
+
+    /** Bound parser recursion before handing untrusted JSON to Android's JSONTokener. */
+    fun validateManifestStructure(bytes: ByteArray) {
+        require(bytes.size <= MAX_MANIFEST_BYTES) { "Manifest is too large" }
+        var quoted = false
+        var escaped = false
+        var depth = 0
+        for (byte in bytes) {
+            val char = byte.toInt().toChar()
+            if (quoted) {
+                if (escaped) escaped = false
+                else if (char == '\\') escaped = true
+                else if (char == '"') quoted = false
+            } else {
+                when (char) {
+                    '\'', '/', '#' -> throw IllegalArgumentException("Manifest must use standard JSON strings without comments")
+                    '"' -> quoted = true
+                    '{', '[' -> {
+                        depth++
+                        require(depth <= 16) { "Manifest nesting is too deep" }
+                    }
+                    '}', ']' -> {
+                        depth--
+                        require(depth >= 0) { "Unbalanced manifest" }
+                    }
+                }
+            }
+        }
+        require(!quoted && depth == 0) { "Incomplete manifest" }
+    }
 }
