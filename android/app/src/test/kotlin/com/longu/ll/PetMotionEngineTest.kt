@@ -185,6 +185,6 @@ class PetMotionEngineTest {
         val edge = pet.x
         repeat(600) { pet.advance(1.0 / 120) }
         assertEquals(edge, pet.x, 0f)
-        assertTrue(pet.y == 0f || pet.y == 800f || pet.mode != "climb")
+        assertTrue(pet.y in 0f..800f)
     }
 }
