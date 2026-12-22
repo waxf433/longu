@@ -20,6 +20,16 @@ typedef DashboardCatalogLoader = Future<List<AvailableModel>> Function(
   http.Client client,
 );
 
+enum DashboardCard {
+  runtime('运行状态', Icons.monitor_heart_outlined),
+  model('模型连接', Icons.hub_outlined),
+  chroot('chroot', Icons.terminal_rounded);
+
+  const DashboardCard(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
 /// Live information about this app. Credentials leave storage only on a tap.
 class RuntimeDashboard extends StatefulWidget {
   const RuntimeDashboard({
@@ -31,6 +41,8 @@ class RuntimeDashboard extends StatefulWidget {
     this.chatClient,
     this.onManageModels,
     this.selection,
+    this.cards = DashboardCard.values,
+    this.onRemove,
   });
 
   final RuntimeStatusLoader? runtimeLoader;
@@ -40,6 +52,8 @@ class RuntimeDashboard extends StatefulWidget {
   final StreamingChatClient? chatClient;
   final VoidCallback? onManageModels;
   final ModelProfile? selection;
+  final List<DashboardCard> cards;
+  final ValueChanged<DashboardCard>? onRemove;
 
   @override
   State<RuntimeDashboard> createState() => _RuntimeDashboardState();
@@ -83,6 +97,19 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
   @override
   void didUpdateWidget(RuntimeDashboard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!widget.cards.contains(DashboardCard.model) && _checking) {
+      _cancelCheck();
+    }
+    if (!widget.cards.contains(DashboardCard.runtime)) {
+      _baseline = null;
+      _cpu = null;
+      _runtime = null;
+    }
+    if (!identical(oldWidget.cards, widget.cards)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _tick();
+      });
+    }
     if (widget.selection != oldWidget.selection) {
       _acceptProfile(widget.selection);
     }
@@ -115,8 +142,10 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
       _baseline = null;
       _cpu = null;
     }
-    unawaited(_sampleRuntime());
-    unawaited(_loadProfile());
+    if (widget.cards.contains(DashboardCard.runtime)) {
+      unawaited(_sampleRuntime());
+    }
+    if (widget.cards.contains(DashboardCard.model)) unawaited(_loadProfile());
   }
 
   void _cancelCheck() {
@@ -160,7 +189,10 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
       final data =
           await (widget.runtimeLoader?.call() ??
               _channel.invokeMapMethod<String, dynamic>('getRuntimeStatus'));
-      if (!_valid(generation)) return;
+      if (!_valid(generation) ||
+          !widget.cards.contains(DashboardCard.runtime)) {
+        return;
+      }
       if (data == null ||
           ![
             'pssKb',
@@ -466,137 +498,147 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
     final runtime = _runtime;
     final profile = _profile;
     final configured = profile != null && profile.endpoint.trim().isNotEmpty;
+    Widget? remove(DashboardCard card) => widget.onRemove == null
+        ? null
+        : IconButton(
+            tooltip: '移出${card.label}',
+            onPressed: () => widget.onRemove!(card),
+            icon: const Icon(Icons.remove_circle_outline_rounded, size: 19),
+          );
+    Widget card(DashboardCard type) => switch (type) {
+      DashboardCard.runtime => SettingsGroup(
+        title: '运行状态',
+        trailing: remove(type),
+        icon: Icons.monitor_heart_outlined,
+        children: [
+          if (runtime == null)
+            Text(_runtimeUnavailable ? '运行指标仅 Android 可用' : '正在读取运行指标…')
+          else ...[
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final wide =
+                    constraints.maxWidth >=
+                    MediaQuery.textScalerOf(context).scale(260);
+                final width = wide
+                    ? (constraints.maxWidth - 10) / 2
+                    : constraints.maxWidth;
+                return Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    SizedBox(
+                      width: width,
+                      child: _metric(
+                        '内存 · PSS',
+                        '${((runtime['pssKb'] as int) / 1024).toStringAsFixed(1)} MiB',
+                      ),
+                    ),
+                    SizedBox(
+                      width: width,
+                      child: _metric(
+                        'CPU 占用',
+                        _cpu == null ? '采样中…' : '${_cpu!.toStringAsFixed(1)}%',
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 12),
+            _detail('进程运行时长', _uptime(runtime['uptimeMs'] as int)),
+            Text(
+              '龙骨进程 · 3 秒刷新 · CPU 以单核基准计',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ],
+      ),
+      DashboardCard.model => SettingsGroup(
+        title: '模型连接',
+        trailing: remove(type),
+        icon: Icons.hub_outlined,
+        children: [
+          Text(
+            _checking
+                ? '检查中…'
+                : _connection ??
+                      (!_profileLoaded
+                          ? '正在读取模型配置…'
+                          : configured
+                          ? '已配置 · 尚未检查'
+                          : '尚未配置模型服务'),
+          ),
+          if (profile != null) ...[
+            const SizedBox(height: 12),
+            _detail(
+              profile.label.isEmpty ? '未命名渠道' : profile.label,
+              profile.model.isEmpty ? '未选择' : profile.model,
+            ),
+            _detail(profile.protocol, _host(profile.endpoint)),
+          ],
+          if (_checkedAt != null) Text('检查时间 ${_time(_checkedAt!)}'),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              if (!configured && widget.onManageModels != null)
+                FilledButton.tonalIcon(
+                  onPressed: widget.onManageModels,
+                  icon: const Icon(Icons.add_rounded),
+                  label: const Text('添加模型'),
+                )
+              else
+                OutlinedButton.icon(
+                  onPressed: configured && !_checking ? _checkConnection : null,
+                  icon: const Icon(Icons.network_check),
+                  label: const Text('检查连接'),
+                ),
+              if (configured && profile.model.isNotEmpty)
+                FilledButton.tonalIcon(
+                  onPressed: _checking ? null : () => _confirmChat(profile),
+                  icon: const Icon(Icons.chat_outlined),
+                  label: const Text('测试对话'),
+                ),
+            ],
+          ),
+          if (configured) ...[
+            const SizedBox(height: 8),
+            Text(
+              '检查目录不计入对话，测试对话需确认发送。',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ],
+      ),
+      DashboardCard.chroot => Card(
+        margin: EdgeInsets.zero,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+        ),
+        child: ExpansionTile(
+          leading: const Icon(Icons.terminal_rounded),
+          title: const Text('chroot'),
+          subtitle: const Text('尚未接入'),
+          trailing: remove(type),
+          shape: const Border(),
+          collapsedShape: const Border(),
+          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+          children: const [Text('龙骨暂不管理 chroot，无法判断外部环境是否在运行。')],
+        ),
+      ),
+    };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SettingsGroup(
-          title: '运行状态',
-          icon: Icons.monitor_heart_outlined,
-          children: [
-            if (runtime == null)
-              Text(_runtimeUnavailable ? '运行指标仅 Android 可用' : '正在读取运行指标…')
-            else ...[
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final wide =
-                      constraints.maxWidth >=
-                      MediaQuery.textScalerOf(context).scale(260);
-                  final width = wide
-                      ? (constraints.maxWidth - 10) / 2
-                      : constraints.maxWidth;
-                  return Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      SizedBox(
-                        width: width,
-                        child: _metric(
-                          '内存 · PSS',
-                          '${((runtime['pssKb'] as int) / 1024).toStringAsFixed(1)} MiB',
-                        ),
-                      ),
-                      SizedBox(
-                        width: width,
-                        child: _metric(
-                          'CPU 占用',
-                          _cpu == null
-                              ? '采样中…'
-                              : '${_cpu!.toStringAsFixed(1)}%',
-                        ),
-                      ),
-                    ],
-                  );
-                },
-              ),
-              const SizedBox(height: 12),
-              _detail('进程运行时长', _uptime(runtime['uptimeMs'] as int)),
-              Text(
-                '龙骨进程 · 3 秒刷新 · CPU 以单核基准计',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 12),
-        SettingsGroup(
-          title: '模型连接',
-          icon: Icons.hub_outlined,
-          children: [
-            Text(
-              _checking
-                  ? '检查中…'
-                  : _connection ??
-                        (!_profileLoaded
-                            ? '正在读取模型配置…'
-                            : configured
-                            ? '已配置 · 尚未检查'
-                            : '尚未配置模型服务'),
-            ),
-            if (profile != null) ...[
-              const SizedBox(height: 12),
-              _detail(
-                profile.label.isEmpty ? '未命名渠道' : profile.label,
-                profile.model.isEmpty ? '未选择' : profile.model,
-              ),
-              _detail(profile.protocol, _host(profile.endpoint)),
-            ],
-            if (_checkedAt != null) Text('检查时间 ${_time(_checkedAt!)}'),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                if (!configured && widget.onManageModels != null)
-                  FilledButton.tonalIcon(
-                    onPressed: widget.onManageModels,
-                    icon: const Icon(Icons.add_rounded),
-                    label: const Text('添加模型'),
-                  )
-                else
-                  OutlinedButton.icon(
-                    onPressed: configured && !_checking
-                        ? _checkConnection
-                        : null,
-                    icon: const Icon(Icons.network_check),
-                    label: const Text('检查连接'),
-                  ),
-                if (configured && profile.model.isNotEmpty)
-                  FilledButton.tonalIcon(
-                    onPressed: _checking ? null : () => _confirmChat(profile),
-                    icon: const Icon(Icons.chat_outlined),
-                    label: const Text('测试对话'),
-                  ),
-              ],
-            ),
-            if (configured) ...[
-              const SizedBox(height: 8),
-              Text(
-                '检查目录不计入对话，测试对话需确认发送。',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 12),
-        Card(
-          margin: EdgeInsets.zero,
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-            side: BorderSide(
-              color: Theme.of(context).colorScheme.outlineVariant,
-            ),
+        for (final type in widget.cards)
+          Padding(
+            key: ValueKey(type),
+            padding: const EdgeInsets.only(bottom: 12),
+            child: card(type),
           ),
-          child: const ExpansionTile(
-            leading: Icon(Icons.terminal_rounded),
-            title: Text('chroot'),
-            subtitle: Text('尚未接入'),
-            shape: Border(),
-            collapsedShape: Border(),
-            childrenPadding: EdgeInsets.fromLTRB(16, 0, 16, 14),
-            children: [Text('龙骨暂不管理 chroot，无法判断外部环境是否在运行。')],
-          ),
-        ),
       ],
     );
   }

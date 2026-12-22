@@ -21,7 +21,7 @@ import 'model_routes.dart';
 import 'model_profile_store.dart';
 import 'pet_settings.dart';
 import 'permission_settings.dart';
-import 'runtime_dashboard.dart';
+import 'home_panels.dart';
 import 'settings_ui.dart';
 import 'voice_controller.dart';
 
@@ -1485,6 +1485,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted) await Future.wait([_refreshPet(), _readHomeModel()]);
   }
 
+  bool _panelOpen = false;
+  Future<void> _panel(bool details) async {
+    if (_panelOpen || _pickingModel || _openingChat) return;
+    _panelOpen = true;
+    try {
+      final action = await openHomePanel(
+        context,
+        details: details,
+        model: _homeModel,
+      );
+      if (!mounted) return;
+      switch (action) {
+        case HomeAction.models:
+          await _openModels();
+        case HomeAction.chat:
+          await _openConversation();
+        case HomeAction.settings:
+          await _openSettings();
+        case null:
+          break;
+      }
+    } finally {
+      _panelOpen = false;
+    }
+  }
+
   Future<void> _openConversation() async {
     if (_openingChat || _pickingModel) return;
     _openingChat = true;
@@ -1669,238 +1695,296 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: theme.scaffoldBackgroundColor,
-        surfaceTintColor: Colors.transparent,
-        titleSpacing: 16,
-        title: Row(
-          children: [
-            Text(
-              '龙骨',
-              style: theme.textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Flexible(
-              child: TextButton(
-                onPressed: _pickingModel ? null : _openModels,
-                style: TextButton.styleFrom(
-                  backgroundColor: colors.surfaceContainerLow,
-                  foregroundColor: colors.onSurface,
-                  side: BorderSide(color: colors.outlineVariant),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        _homeModel?.model.isNotEmpty == true
-                            ? _homeModel!.model
-                            : '选择模型',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            tooltip: '设置',
-            onPressed: _openSettings,
-            icon: const Icon(Icons.tune_rounded),
+    return PanelSwipe(
+      onSwipe: _panel,
+      child: Scaffold(
+        appBar: AppBar(
+          backgroundColor: theme.scaffoldBackgroundColor,
+          surfaceTintColor: Colors.transparent,
+          leading: IconButton(
+            tooltip: '快捷功能',
+            onPressed: () => _panel(false),
+            icon: const Icon(Icons.menu_rounded),
           ),
-          const SizedBox(width: 6),
-        ],
-      ),
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: Align(
-          heightFactor: 1,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 560),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
-              child: Material(
-                color: colors.surfaceContainer,
-                elevation: 4,
-                shadowColor: Colors.black26,
-                shape: StadiumBorder(
-                  side: BorderSide(color: colors.outlineVariant),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: _openConversation,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 9, 10, 9),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.chat_bubble_outline_rounded,
-                          color: colors.primary,
-                          size: 21,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            '和龙骨聊聊',
-                            style: theme.textTheme.bodyLarge?.copyWith(
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                        CircleAvatar(
-                          radius: 18,
-                          backgroundColor: colors.primary,
-                          child: Icon(
-                            Icons.arrow_upward_rounded,
-                            size: 20,
-                            color: colors.onPrimary,
-                          ),
-                        ),
-                      ],
-                    ),
+          titleSpacing: 0,
+          title: Row(
+            children: [
+              Flexible(
+                child: TextButton(
+                  onPressed: _pickingModel ? null : _openModels,
+                  style: TextButton.styleFrom(
+                    backgroundColor: colors.surfaceContainerLow,
+                    foregroundColor: colors.onSurface,
+                    side: BorderSide(color: colors.outlineVariant),
                   ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-      body: SafeArea(
-        top: false,
-        bottom: false,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 560),
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
-              children: [
-                RuntimeDashboard(
-                  onManageModels: _openModels,
-                  selection: _homeModel,
-                ),
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-                  decoration: BoxDecoration(
-                    color: colors.surfaceContainerLow,
-                    border: Border.all(color: colors.outlineVariant),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '悬浮桌宠',
-                                  style: theme.textTheme.titleMedium?.copyWith(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                const SizedBox(height: 5),
-                                Text(
-                                  _petEnabled ? '已经来到桌面啦' : '安静待命，等你唤醒',
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Semantics(
-                            label: '宠物预览，单击摸摸，双击玩耍',
-                            button: true,
-                            child: GestureDetector(
-                              onTap: () => _interactWithPet('pet'),
-                              onDoubleTap: () => _interactWithPet('play'),
-                              child: _DragonboneAvatar(
-                                size: 72,
-                                imageBytes: _petImage,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.tonalIcon(
-                          onPressed: _busy ? null : _togglePet,
-                          icon: Icon(
-                            _petEnabled
-                                ? Icons.visibility_off_rounded
-                                : Icons.open_in_new_rounded,
-                          ),
-                          label: Text(
-                            _busy
-                                ? '正在处理…'
-                                : _petEnabled
-                                ? '关闭悬浮桌宠'
-                                : '启用悬浮桌宠',
-                          ),
+                      Flexible(
+                        child: Text(
+                          _homeModel?.model.isNotEmpty == true
+                              ? _homeModel!.model
+                              : '选择模型',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      const SizedBox(height: 14),
-                      Text(_petMessage, style: theme.textTheme.bodyMedium),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        children: [
-                          TextButton.icon(
-                            onPressed: _busy
-                                ? null
-                                : () => _interactWithPet('pet'),
-                            icon: const Icon(Icons.favorite_outline_rounded),
-                            label: Text('摸摸 $_petCount'),
-                          ),
-                          TextButton.icon(
-                            onPressed: _busy
-                                ? null
-                                : () => _interactWithPet('feed'),
-                            icon: const Icon(Icons.restaurant_rounded),
-                            label: Text('喂食 $_feedCount'),
-                          ),
-                          TextButton.icon(
-                            onPressed: () async {
-                              await Navigator.of(context).push<void>(
-                                MaterialPageRoute<void>(
-                                  builder: (_) => const PetSettingsScreen(),
-                                ),
-                              );
-                              if (mounted) await _refreshPet();
-                            },
-                            icon: const Icon(Icons.palette_outlined),
-                            label: const Text('外观与互动'),
-                          ),
-                        ],
-                      ),
-                      if (_status != null) ...[
-                        const SizedBox(height: 12),
-                        Text(
-                          _status!,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colors.error,
-                          ),
-                        ),
-                      ],
+                      const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
                     ],
                   ),
                 ),
-              ],
+              ),
+            ],
+          ),
+          actions: [
+            IconButton(
+              tooltip: '状态详情',
+              onPressed: () => _panel(true),
+              icon: const Icon(Icons.space_dashboard_outlined),
+            ),
+            IconButton(
+              tooltip: '设置',
+              onPressed: _openSettings,
+              icon: const Icon(Icons.tune_rounded),
+            ),
+            const SizedBox(width: 6),
+          ],
+        ),
+        bottomNavigationBar: SafeArea(
+          top: false,
+          child: Align(
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+                child: Material(
+                  color: colors.surfaceContainer,
+                  elevation: 4,
+                  shadowColor: Colors.black26,
+                  shape: StadiumBorder(
+                    side: BorderSide(color: colors.outlineVariant),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: _openConversation,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 9, 10, 9),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.chat_bubble_outline_rounded,
+                            color: colors.primary,
+                            size: 21,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              '和龙骨聊聊',
+                              style: theme.textTheme.bodyLarge?.copyWith(
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          CircleAvatar(
+                            radius: 18,
+                            backgroundColor: colors.primary,
+                            child: Icon(
+                              Icons.arrow_upward_rounded,
+                              size: 20,
+                              color: colors.onPrimary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        body: SafeArea(
+          top: false,
+          bottom: false,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
+                children: [
+                  const SizedBox(height: 22),
+                  Text(
+                    '龙骨',
+                    style: theme.textTheme.headlineMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -.5,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _homeModel == null
+                        ? '选择一个模型，开始对话。'
+                        : '${_homeModel!.label} · ${_homeModel!.model}',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      ActionChip(
+                        avatar: const Icon(Icons.add_rounded, size: 18),
+                        label: const Text('新对话'),
+                        onPressed: () => showShellPreview(
+                          context,
+                          ShellPreview.conversation,
+                        ),
+                      ),
+                      ActionChip(
+                        avatar: const Icon(Icons.checklist_rounded, size: 18),
+                        label: const Text('计划模式'),
+                        onPressed: () =>
+                            showShellPreview(context, ShellPreview.plan),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceContainerLow,
+                      border: Border.all(color: colors.outlineVariant),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '悬浮桌宠',
+                                    style: theme.textTheme.titleMedium
+                                        ?.copyWith(fontWeight: FontWeight.w700),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    _petEnabled ? '已经来到桌面啦' : '安静待命，等你唤醒',
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Semantics(
+                              label: '宠物预览，单击摸摸，双击玩耍',
+                              button: true,
+                              child: GestureDetector(
+                                onTap: () => _interactWithPet('pet'),
+                                onDoubleTap: () => _interactWithPet('play'),
+                                child: _DragonboneAvatar(
+                                  size: 72,
+                                  imageBytes: _petImage,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.tonalIcon(
+                            onPressed: _busy ? null : _togglePet,
+                            icon: Icon(
+                              _petEnabled
+                                  ? Icons.visibility_off_rounded
+                                  : Icons.open_in_new_rounded,
+                            ),
+                            label: Text(
+                              _busy
+                                  ? '正在处理…'
+                                  : _petEnabled
+                                  ? '关闭悬浮桌宠'
+                                  : '启用悬浮桌宠',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Text(_petMessage, style: theme.textTheme.bodyMedium),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            TextButton.icon(
+                              onPressed: _busy
+                                  ? null
+                                  : () => _interactWithPet('pet'),
+                              icon: const Icon(Icons.favorite_outline_rounded),
+                              label: Text('摸摸 $_petCount'),
+                            ),
+                            TextButton.icon(
+                              onPressed: _busy
+                                  ? null
+                                  : () => _interactWithPet('feed'),
+                              icon: const Icon(Icons.restaurant_rounded),
+                              label: Text('喂食 $_feedCount'),
+                            ),
+                            TextButton.icon(
+                              onPressed: () async {
+                                await Navigator.of(context).push<void>(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => const PetSettingsScreen(),
+                                  ),
+                                );
+                                if (mounted) await _refreshPet();
+                              },
+                              icon: const Icon(Icons.palette_outlined),
+                              label: const Text('外观与互动'),
+                            ),
+                          ],
+                        ),
+                        if (_status != null) ...[
+                          const SizedBox(height: 12),
+                          Text(
+                            _status!,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.error,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      TextButton.icon(
+                        onPressed: () => _panel(false),
+                        icon: const Icon(Icons.west_rounded, size: 16),
+                        label: const Text('左滑 · 快捷功能'),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => _panel(true),
+                        iconAlignment: IconAlignment.end,
+                        icon: const Icon(Icons.east_rounded, size: 16),
+                        label: const Text('右滑 · 状态详情'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),

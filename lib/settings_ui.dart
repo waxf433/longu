@@ -53,11 +53,13 @@ class SettingsGroup extends StatelessWidget {
     super.key,
     required this.title,
     this.icon,
+    this.trailing,
     required this.children,
   });
 
   final String title;
   final IconData? icon;
+  final Widget? trailing;
   final List<Widget> children;
 
   @override
@@ -86,6 +88,7 @@ class SettingsGroup extends StatelessWidget {
                       ?.copyWith(fontWeight: FontWeight.w700),
                 ),
               ),
+              ?trailing,
             ],
           ),
           const SizedBox(height: 16),

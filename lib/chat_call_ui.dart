@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'call_options.dart';
+import 'home_panels.dart';
 import 'model_profile_store.dart';
 import 'settings_ui.dart';
 
@@ -98,6 +99,12 @@ class _CallOptionsSheetState extends State<CallOptionsSheet> {
                 title: const Text('使用人格与记忆'),
                 value: _persona,
                 onChanged: (value) => setState(() => _persona = value),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('计划模式'),
+                trailing: const Text('预览'),
+                onTap: () => showShellPreview(context, ShellPreview.plan),
               ),
               const SizedBox(height: 10),
               FilledButton(
