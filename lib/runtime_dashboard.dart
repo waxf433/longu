@@ -25,6 +25,7 @@ enum DashboardCard {
   runtime('运行状态', Icons.monitor_heart_outlined),
   model('模型连接', Icons.hub_outlined),
   chroot('chroot', Icons.terminal_rounded),
+  terminal('终端', Icons.code_rounded),
   pet('桌宠与互动', Icons.pets_rounded);
 
   const DashboardCard(this.label, this.icon);
@@ -48,6 +49,7 @@ class RuntimeDashboard extends StatefulWidget {
     this.petCard,
     this.chrootLoader,
     this.onManageChroot,
+    this.terminalCard,
   });
 
   final RuntimeStatusLoader? runtimeLoader;
@@ -62,6 +64,7 @@ class RuntimeDashboard extends StatefulWidget {
   final Widget? petCard;
   final ChrootEnvironmentLoader? chrootLoader;
   final VoidCallback? onManageChroot;
+  final Widget? terminalCard;
 
   @override
   State<RuntimeDashboard> createState() => _RuntimeDashboardState();
@@ -624,6 +627,7 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
         onOpen: widget.onManageChroot,
         trailing: remove(type),
       ),
+      DashboardCard.terminal => widget.terminalCard ?? const SizedBox.shrink(),
       DashboardCard.pet =>
         widget.petCard == null
             ? const SizedBox.shrink()

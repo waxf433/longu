@@ -46,12 +46,14 @@ class PanelSwipe extends StatefulWidget {
     this.petCard,
     this.chrootLoader,
     this.onManageChroot,
+    this.terminalCard,
   });
   final Widget child;
   final ModelProfile? model;
   final Widget? petCard;
   final ChrootEnvironmentLoader? chrootLoader;
   final VoidCallback? onManageChroot;
+  final Widget? terminalCard;
   final ValueChanged<HomeAction> onAction;
   @override
   PanelSwipeState createState() => PanelSwipeState();
@@ -295,6 +297,7 @@ class PanelSwipeState extends State<PanelSwipe>
                                             chrootLoader: widget.chrootLoader,
                                             onManageChroot:
                                                 widget.onManageChroot,
+                                            terminalCard: widget.terminalCard,
                                             onModels: () => _animateTo(
                                               false,
                                               action: HomeAction.models,
@@ -452,11 +455,13 @@ class _DetailsPanel extends StatefulWidget {
     this.petCard,
     this.chrootLoader,
     this.onManageChroot,
+    this.terminalCard,
   });
   final VoidCallback onModels;
   final Widget? petCard;
   final ChrootEnvironmentLoader? chrootLoader;
   final VoidCallback? onManageChroot;
+  final Widget? terminalCard;
   @override
   State<_DetailsPanel> createState() => _DetailsPanelState();
 }
@@ -477,6 +482,7 @@ class _DetailsPanelState extends State<_DetailsPanel> {
       DashboardCard.model,
       DashboardCard.runtime,
       DashboardCard.chroot,
+      DashboardCard.terminal,
       DashboardCard.pet,
     ];
     try {
@@ -588,6 +594,7 @@ class _DetailsPanelState extends State<_DetailsPanel> {
                   petCard: widget.petCard,
                   chrootLoader: widget.chrootLoader,
                   onManageChroot: widget.onManageChroot,
+                  terminalCard: widget.terminalCard,
                   onManageModels: widget.onModels,
                   onRemove: (card) => _save([...cards]..remove(card)),
                 ),

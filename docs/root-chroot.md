@@ -1,6 +1,6 @@
 # 本机 Linux 环境与 chroot（阶段 D）
 
-分支：`feat/root-chroot`。本阶段在应用私有目录内管理 ARM64 **Ubuntu Base 24.04.5** rootfs，并通过受控 Root 包装脚本启动最小挂载的 chroot；命令以应用 UID 运行（`setpriv` 降权 + `env -i`）。模型工具调用尚未接入，当前通过 Linux 环境页手动运行终端与 Git 操作；主页左侧抽屉的 chroot 卡片读取同一接口显示环境/任务状态。
+分支：`feat/root-chroot`。本阶段在应用私有目录内管理 ARM64 **Ubuntu Base 24.04.5** rootfs，并通过受控 Root 包装脚本启动最小挂载的 chroot；命令以应用 UID 运行（`setpriv` 降权 + `env -i`）。模型工具调用（`linux_run`）已接入：模型输出工具块，本地确认后通过共享任务控制器在 chroot 执行，结果回传模型；主页左侧抽屉的 chroot 卡片与完整终端卡片读取同一接口显示环境/任务状态。
 
 ## 组件
 
@@ -10,6 +10,8 @@
 | 终端任务 | `lib/linux_tasks.dart` | 任务状态、事件流、取消与结果未知处理、工作目录与命令校验、风险识别、任务记录持久化、Git 命令构造与 URL 凭据脱敏 |
 | 设置界面 | `lib/linux_settings.dart` | 环境/占用、下载/暂停/继续/更新/卸载确认、chroot 检查/清理、手动终端、Git 工具、任务记录与边界说明 |
 | 抽屉状态卡 | `lib/chroot_status_card.dart` | 主页左侧状态详情的 chroot 卡片：读取 Linux 环境/终端任务状态、刷新、打开 Linux 环境页 |
+| 终端卡片 | `lib/terminal_card.dart` | 主页左侧状态详情的完整终端：命令/工作目录输入、确认运行、取消、输出与状态显示 |
+| 工具协议 | `lib/linux_agent_tools.dart` | 模型 `linux_run` 文本工具块解析、结果构造（截断）与系统提示 |
 | 原生桥接 | `android/app/src/main/kotlin/com/longu/ll/LinuxBridge.kt` | rootfs 环境/安装/卸载、chroot 支持检查、清理、启动任务、输出事件、取消、当前任务状态 |
 | rootfs 安装器 | `RootfsInstaller.kt` | SHA-256 校验、tar 解压到临时目录、Ubuntu 校验、用户与 DNS 配置、原子切换、卸载、占用统计 |
 | tar 解析 | `RootfsTar.kt` | 纯 JVM 流式 tar/PAX/GNU 长名解析、路径与 symlink 穿越防护、条目/大小限制 |
@@ -80,11 +82,13 @@ chroot "$ROOTFS" /usr/bin/setpriv --reuid <应用UID> --regid <应用GID> \
 - 风险提示：删除、重定向覆盖、覆盖/格式化、移动/复制、递归权限修改、包安装、系统配置、Git 写操作、网络访问、提权/挂载尝试。提示只是 UI 辅助，真正的边界是每次确认与原生执行器。
 - Git 工具：状态、差异、暂存差异、日志、分支、远程、新建/切换分支、提交、推送、新建项目。提交使用 `git add -A && git commit`，确认框会说明暂存全部改动；推送前必须先“查看远程”，确认框显示远程目标。
 - 输出中的 URL 用户信息在显示/保存前脱敏为 `***`；不要把令牌放进命令或远程 URL。任务记录保存在独立偏好 `linux.tasks.v1`（最多 20 条，存储输出截断到 4000/2000 字符），不写入人格/对话/长期记忆，也不会自动发送给模型；可清空。
-- 模型工具调用尚未接入；当前通过 Linux 环境页手动发起。`LinuxTaskController` 的状态/取消/风险接口可供后续工具调用复用。
+- 模型工具调用：`ChatScreen._send` 在系统提示中附带 `linuxToolPrompt`；模型输出 `[[DRAGONBONE_TOOL]]` JSON（`linux_run`、`command`、`working_directory`）后，本地解析、校验工作目录，弹出确认框（命令、工作目录、Root 仅用于挂载/chroot、挂载清单、风险、输出会截断发送回当前在线模型）；允许后通过共享 `LinuxTaskController` 执行，结果以 `[[DRAGONBONE_TOOL_RESULT]]` 返回模型继续回答；拒绝则不执行并返回 denied。每次调用都需确认，最多 4 轮，取消/结果未知不自动重试，无效工具块报错而不执行。该协议基于文本，不依赖各厂商原生 function calling；模型实际是否遵循提示取决于模型能力。
 
-## 主页左侧抽屉 chroot 卡片
+## 主页左侧抽屉：chroot 状态卡与终端卡片
 
-`ChrootStatusCard` 在左侧“状态详情”中显示：Ubuntu rootfs 是否安装/版本/占用、项目数量与占用、下载缓存、可用存储、架构，以及当前终端任务（空闲/运行中与命令、工作目录）。它通过 `LinuxBridge.getEnvironment` 读取真实状态，不伪造运行信息；支持刷新和“打开 Linux 环境”（HomeScreen 会先关闭抽屉再进入设置页）。卡片不会挂载任何 Android 目录，也不提供命令执行入口。
+`ChrootStatusCard` 在左侧“状态详情”中显示：Ubuntu rootfs 是否安装/版本/占用、项目数量与占用、下载缓存、可用存储、架构，以及当前终端任务（空闲/运行中与命令、工作目录）。它通过 `LinuxBridge.getEnvironment` 读取真实状态，不伪造运行信息；支持刷新和“打开 Linux 环境”（HomeScreen 会先关闭抽屉再进入设置页）。卡片不会挂载任何 Android 目录。
+
+`TerminalCard` 提供完整终端：命令/工作目录输入、运行确认、取消任务、当前任务状态/退出码/输出与“打开 Linux 环境”。它与 Linux 环境页、模型工具调用共用 `LinuxTaskHub`（同一 `LinuxTaskController` 和原生事件流），因此模型触发或取消的任务会在抽屉实时可见。手动终端与模型工具调用的输出只发送给模型当次请求（模型工具调用时截断后），不写入人格/长期记忆。
 
 ## 数据位置与错误恢复
 
@@ -98,7 +102,7 @@ chroot "$ROOTFS" /usr/bin/setpriv --reuid <应用UID> --regid <应用GID> \
 
 ## 验证记录
 
-- 本地 Flutter：`dart format`、`flutter analyze`、`flutter test`（全量 234 项通过，含 `test/chroot_status_card_test.dart` 与 Sui 授权测试）。
+- 本地 Flutter：`dart format`、`flutter analyze`、`flutter test`（全量 242 项通过，含 `test/chroot_status_card_test.dart`、`test/terminal_card_test.dart`、`test/linux_agent_tools_test.dart`、`test/chat_tool_test.dart` 与 Sui 授权测试）。
 - 本地原生纯逻辑：缓存 Kotlin 编译器 + JUnit 运行 `RootfsTarTest`(10) + `ChrootRulesTest`(10) = 20 项通过；`RootRulesTest` 9 项通过。
 - 本地原生语法：Android API 23 `android.jar` + Flutter 通道桩编译 `RootRules`、`RootBridge`、`RootfsTar`、`ChrootRules`、`RootfsInstaller`、`LinuxBridge`、`SuiBridge`（配合 Shizuku API 13.1.5 classes.jar）通过；`MainActivity` 完整 Android 编译与依赖解析由 CI 执行。
 - 真实 Ubuntu Base 24.04.5 arm64 归档已用 `RootfsTar` 解压并在宿主机 chroot 验证 `setpriv --version`、`/bin/sh`、`env` 路径可用；未在 Android 真机安装或运行。
@@ -118,7 +122,6 @@ chroot "$ROOTFS" /usr/bin/setpriv --reuid <应用UID> --regid <应用GID> \
 
 ## 尚未实现
 
-- 模型工具调用（当前为手动终端/Git 页面）。
 - Android 用户目录手动挂载与路径边界（阶段 E）。
 - Sui/Shizuku 系统操作（阶段 F 仅接入授权申请与状态查询，见 `docs/sui-shizuku.md`）。
 - 后台语音唤醒、持续麦克风服务。

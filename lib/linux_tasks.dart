@@ -573,3 +573,17 @@ String validateProjectName(String raw) {
   }
   return value;
 }
+
+/// Shared Linux task runtime for the whole app. The Linux settings page, the
+/// home drawer terminal card and model tool calls all observe the same task
+/// controller and the same native event stream.
+class LinuxTaskHub {
+  LinuxTaskHub._();
+
+  static final LinuxTaskHub instance = LinuxTaskHub._();
+
+  final LinuxBridge bridge = const LinuxBridge();
+  late final LinuxTaskController controller = LinuxTaskController(
+    executor: NativeLinuxExecutor(bridge),
+  );
+}

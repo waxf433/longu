@@ -32,6 +32,7 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
   late final LinuxRootfsManager _manager;
   late final LinuxTaskController _tasks;
   late final bool _ownsManager;
+  late final bool _ownsTasks;
   final _commandController = TextEditingController();
   final _workdirController = TextEditingController(text: '.');
   final _branchController = TextEditingController();
@@ -57,9 +58,10 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
           release: widget.release,
           clientFactory: widget.clientFactory,
         );
-    _tasks = LinuxTaskController(
-      executor: widget.executor ?? NativeLinuxExecutor(widget.bridge),
-    );
+    _ownsTasks = widget.executor != null;
+    _tasks = widget.executor != null
+        ? LinuxTaskController(executor: widget.executor!)
+        : LinuxTaskHub.instance.controller;
     _manager.addListener(_onChange);
     _tasks.addListener(_onChange);
     unawaited(_manager.refresh());
@@ -71,7 +73,7 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
     _manager.removeListener(_onChange);
     _tasks.removeListener(_onChange);
     if (_ownsManager) _manager.dispose();
-    _tasks.dispose();
+    if (_ownsTasks) _tasks.dispose();
     _commandController.dispose();
     _workdirController.dispose();
     _branchController.dispose();

@@ -1,6 +1,6 @@
 # 龙骨 · Dragonbone
 
-面向 Android ARM64 Root 手机的独立 AI 桌宠，由 Flutter 和 Kotlin 构建。当前包含龙骨首页、自定义图片外观、悬浮桌宠自由活动与本地互动、在线模型协议配置、流式聊天与独立会话、手动语音输入和回复朗读、人格与记忆设置、阶段 C 的 Root 检测，阶段 D 的 Ubuntu Base rootfs 下载/校验/安装、最小挂载 chroot、手动终端与 Git 工具（模型工具调用尚未接入），以及阶段 F 起步的 Sui/Shizuku 授权申请。
+面向 Android ARM64 Root 手机的独立 AI 桌宠，由 Flutter 和 Kotlin 构建。当前包含龙骨首页、自定义图片外观、悬浮桌宠自由活动与本地互动、在线模型协议配置、流式聊天与独立会话、手动语音输入和回复朗读、人格与记忆设置、阶段 C 的 Root 检测，阶段 D 的 Ubuntu Base rootfs 下载/校验/安装、最小挂载 chroot、手动终端与 Git 工具、模型工具调用（linux_run，经用户确认后在 Ubuntu chroot 运行），以及阶段 F 起步的 Sui/Shizuku 授权申请。
 
 ## 架构
 
@@ -9,7 +9,7 @@
 - API Key 使用 Android Keystore 支持的安全存储；模型地址、型号和人格资料保存在本机偏好中。独立会话的文字保存在本机，可切换、恢复和清空；图片附件只在页面内存中保留。
 - 已接入 OpenAI Chat Completions 兼容、Anthropic Messages、Google Gemini generateContent 和 Ollama 原生 `/api/chat` 协议，并支持多渠道保存和切换。OpenAI 兼容协议可用于实现兼容 API 的 DeepSeek、Qwen 等服务；具体参数支持仍由服务商决定。
 - 聊天可附带图片；支持的视觉模型由服务端型号决定。图片只在当前会话内存中保留，并随请求发送至用户配置的服务端。
-- 尚未实现语音唤醒、任意 Root shell、Android 用户目录挂载和模型工具调用。Root 检测与 chroot 环境已接入，边界见下文。
+- 尚未实现语音唤醒、任意 Root shell 和 Android 用户目录挂载。Root 检测、chroot 环境与模型工具调用已接入，边界见下文。
 - Android 悬浮窗在设置 → 权限管理中打开系统授权页。桌宠默认开启：已有授权时打开 App 自动显示，首次授权返回后自动显示；手动关闭会记住选择，不在恢复前台时强制重开。未授权时首页仅提示前往设置；网页预览不提供该能力。
 
 ## 分阶段计划
@@ -17,7 +17,7 @@
 1. **A · 已完成**：独立 Android 工程、龙骨首页、悬浮桌宠基础入口。
 2. **B · 部分完成**：多协议模型、流式输出、手动语音输入/朗读、人格与记忆、独立会话已接入；后台语音唤醒尚未实现。
 3. **C · 已完成**：KernelSU/Root 管理器检测、Root 权限界面和最小受控 Root broker（仅固定只读检查）；任意 Root shell 与系统操作未开放。
-4. **D · 当前**：ARM64 Ubuntu Base rootfs 下载/校验/安装/更新/卸载、最小挂载 chroot、降权终端任务与 Git 工具；左侧抽屉 chroot 状态卡已接入；模型工具调用待接入。
+4. **D · 当前**：ARM64 Ubuntu Base rootfs 下载/校验/安装/更新/卸载、最小挂载 chroot、降权终端任务与 Git 工具；左侧抽屉 chroot 状态卡和完整终端卡片已接入；模型工具调用（linux_run）已接入。
 5. **E–G**：手动挂载边界、可选 Sui/Shizuku 手机工具（已接入授权申请与状态，系统操作未开放）、角色包导入。
 6. **H**：真机验证、诊断、性能优化和清理。
 
@@ -38,9 +38,9 @@ flutter build apk --release
 
 ## 宠物与悬浮互动
 
-主页就是聊天页，底部输入框直接发送，不再打开第二个聊天窗口；空白会话不展示额外引导文案。向右拖出左侧状态详情，向左拖出右侧快捷功能，也可点顶栏对应入口。两侧面板跟手拖动，松手后根据距离和速度展开或收回，动画过程中仍可反向拖动。桌宠与互动卡已移动到左侧状态详情；快捷区各功能独立成条目，不再提供重复的“继续对话”。右侧快捷区提供“对话详情”，可展开查看独立会话列表；点击会话回到主聊天并切换，切换前确认当前生成已停止并保存；“新对话”创建独立会话，不覆盖其他会话。每个会话可绑定自己的模型，切换模型只影响当前会话。计划模式、进度、后台和子代理为独立可展开条目；当前项目未接入相应的计划执行器、后台任务或子代理运行时，因此只显示真实空状态，不伪造活动详情。状态卡片可移出、重新添加并保存布局。左侧状态详情的 chroot 卡片读取 Linux 环境与终端任务状态（Ubuntu rootfs 版本/占用、项目、存储、运行中任务），可刷新并打开 Linux 环境页。
+主页就是聊天页，底部输入框直接发送，不再打开第二个聊天窗口；空白会话不展示额外引导文案。向右拖出左侧状态详情，向左拖出右侧快捷功能，也可点顶栏对应入口。两侧面板跟手拖动，松手后根据距离和速度展开或收回，动画过程中仍可反向拖动。桌宠与互动卡已移动到左侧状态详情；快捷区各功能独立成条目，不再提供重复的“继续对话”。右侧快捷区提供“对话详情”，可展开查看独立会话列表；点击会话回到主聊天并切换，切换前确认当前生成已停止并保存；“新对话”创建独立会话，不覆盖其他会话。每个会话可绑定自己的模型，切换模型只影响当前会话。计划模式、进度、后台和子代理为独立可展开条目；当前项目未接入相应的计划执行器、后台任务或子代理运行时，因此只显示真实空状态，不伪造活动详情。状态卡片可移出、重新添加并保存布局。左侧状态详情的 chroot 卡片读取 Linux 环境与终端任务状态（Ubuntu rootfs 版本/占用、项目、存储、运行中任务），可刷新并打开 Linux 环境页。左侧状态详情还提供完整“终端”卡片（命令/工作目录输入、运行确认、取消、输出），与 Linux 环境页和模型工具调用共享同一任务状态。
 
-设置总览、桌宠、人格、语音说明、权限管理及功能说明页统一使用圆角描边分组、输入框和按钮。运行状态卡显示 Android 进程 PSS 内存、两次采样计算的 CPU 占用（单核为 100%，多核可超过 100%）及进程运行时间，前台可见时约每 3 秒刷新。模型状态区分已配置与实际连接检查，只有点击检查才读取用户配置服务的模型目录；目录可达不保证当前型号可完成推理。chroot 管理尚未接入，页面不会把本机宿主环境当作龙骨安装或启动的 chroot。系统权限介绍集中在设置，不在主页重复展示。
+设置总览、桌宠、人格、语音说明、权限管理及功能说明页统一使用圆角描边分组、输入框和按钮。运行状态卡显示 Android 进程 PSS 内存、两次采样计算的 CPU 占用（单核为 100%，多核可超过 100%）及进程运行时间，前台可见时约每 3 秒刷新。模型状态区分已配置与实际连接检查，只有点击检查才读取用户配置服务的模型目录；目录可达不保证当前型号可完成推理。Linux 环境页管理 Ubuntu rootfs 与 chroot；页面不会把本机宿主环境当作龙骨安装或启动的 chroot。系统权限介绍集中在设置，不在主页重复展示。
 
 首页“外观与互动”可从系统相册选择 PNG/JPEG/WebP/GIF 图片，在本地预览确认后导入；GIF 当前只导入静态帧。文件上限 10 MB，原生层校验解码并规范化为最长边 512 像素的 PNG；无效图片保留旧外观。可恢复默认图片、调节 48–128 dp 大小、选择完整显示或填满裁切。
 
@@ -85,7 +85,7 @@ flutter build apk --release
 - **Google Gemini**：`/models/{model}:generateContent` 与 `/models`，`x-goog-api-key`。
 - **Ollama**：`/api/chat` 与 `/api/tags`，本地服务可不填 Key，Ollama Cloud 可填 Bearer Key。
 
-四种协议支持流式文字：OpenAI 兼容、Anthropic、Gemini 使用 SSE，Ollama 使用 NDJSON。回复逐步显示，可停止生成；中止或断线时保留已收到的部分并标记中断，尚未收到正文的失败/停止恢复图文草稿。离开聊天页会取消请求并保存已有文字。不会在流式失败后自动重试整包请求。图片按各自格式传入；实际看图能力和流式支持取决于服务商和所选模型，真实连接仍需配置凭据后验证。工具调用尚未接入。Ollama 运行在手机本机时填写 `127.0.0.1:11434`；远端 Ollama 应填写手机可访问的局域网地址，并自行配置服务端网络访问。
+四种协议支持流式文字：OpenAI 兼容、Anthropic、Gemini 使用 SSE，Ollama 使用 NDJSON。回复逐步显示，可停止生成；中止或断线时保留已收到的部分并标记中断，尚未收到正文的失败/停止恢复图文草稿。离开聊天页会取消请求并保存已有文字。不会在流式失败后自动重试整包请求。图片按各自格式传入；实际看图能力和流式支持取决于服务商和所选模型，真实连接仍需配置凭据后验证。模型可通过文本工具块请求 linux_run（见下方模型工具调用章节）；其他系统工具调用尚未接入。Ollama 运行在手机本机时填写 `127.0.0.1:11434`；远端 Ollama 应填写手机可访问的局域网地址，并自行配置服务端网络访问。
 
 每个阶段应先增加针对性测试，再运行静态检查与构建，并在交付记录命令和结果。KernelSU、Root chroot、后台唤醒、悬浮窗与 Sui 能力需要在对应真机上验证；模拟器/网页预览不能代替真机结论。模型协议请求已做本地 UI/适配测试，真实服务商凭据、网络和具体模型仍需用户自行配置后验证。
 
@@ -113,9 +113,15 @@ chroot 检查会通过 `su` 运行固定只读命令，确认 Root、ARM64 以�
 
 终端任务会显示工作目录、完整命令、运行中/成功/失败/已取消/结果未知状态、输出、退出码、是否经过 Root 与挂载项；可取消任务。取消后如果无法确认进程结束，会显示结果未知且不会自动重试；超时/取消/失败都不会自动重放命令。命令风险检查会提示删除/覆盖、递归权限修改、包安装、系统配置、Git 写操作、网络访问和提权/挂载尝试，但这些只是提示，本地确认和执行器才是强制边界。Git 工具提供状态、差异、暂存差异、日志、分支、远程查看、新建/切换分支、提交、推送和新建项目；分支/提交/推送等写操作先确认，提交会暂存当前项目全部改动（`git add -A`），推送前必须先“查看远程”并在确认框中显示目标远程。输出中的 URL 用户信息会脱敏为 `***` 后显示和保存；不要把令牌放进命令或远程 URL。任务记录保存在独立偏好 `linux.tasks.v1`（最多 20 条，输出截断），不写入人格/对话/长期记忆，也不会自动发给模型；页面可清空。
 
-rootfs 安装时会在 rootfs 内写入 `dragon` 用户（UID/GID 为应用 UID）和 `/etc/resolv.conf`（优先读取 Android `net.dns1-4`，取不到时使用 `1.1.1.1` / `8.8.8.8`），chroot 共享手机网络。rootfs 内的包管理器（如 `apt-get install`）只影响该 rootfs；Ubuntu Base 自带 bash、apt 等基础组件，Git、Python、Node 和编译工具可在 rootfs 内按需安装（真实设备上的包管理器权限需验证）。模型工具调用尚未接入，当前终端和 Git 操作在 Linux 环境页面手动发起；`LinuxTaskController` 与风险/确认接口已为后续工具调用准备。详细架构、挂载表与真机清单见 [Linux 环境与 chroot](docs/root-chroot.md)。
+rootfs 安装时会在 rootfs 内写入 `dragon` 用户（UID/GID 为应用 UID）和 `/etc/resolv.conf`（优先读取 Android `net.dns1-4`，取不到时使用 `1.1.1.1` / `8.8.8.8`），chroot 共享手机网络。rootfs 内的包管理器（如 `apt-get install`）只影响该 rootfs；Ubuntu Base 自带 bash、apt 等基础组件，Git、Python、Node 和编译工具可在 rootfs 内按需安装（真实设备上的包管理器权限需验证）。模型工具调用已接入：系统提示要求模型在需要时输出 `[[DRAGONBONE_TOOL]]` JSON（`tool: linux_run`）工具块；本地解析后先向用户展示命令、工作目录、挂载、风险及“输出会截断后发送回当前在线模型”的影响，允许后通过共享 `LinuxTaskController` 在 Ubuntu chroot 中执行，结果以 `[[DRAGONBONE_TOOL_RESULT]]` 返回模型并继续回答；拒绝则不执行并返回 denied。每次调用都需确认，取消/结果未知不自动重试，最多 4 轮；无效工具块报错而不执行。终端和 Git 仍可在 Linux 环境页或左侧终端卡片手动使用。详细架构、挂载表与真机清单见 [Linux 环境与 chroot](docs/root-chroot.md)。
 
-主页左侧状态详情的 chroot 卡片读取同一接口，显示 Ubuntu rootfs/终端任务状态，可刷新并打开本页。测试：Dart `test/linux_environment_test.dart`（目录元数据、下载暂停/续传/大小不符/HTTP 错误/不完整、存储与 ABI 检查、安装失败保留环境、卸载）、`test/linux_tasks_test.dart`（流式输出、工作目录/命令校验、取消与结果未知、不自动重试、输出上限与持久化、风险识别、Git 命令构造与凭据脱敏）、`test/linux_settings_test.dart`（下载确认与暂停/继续、卸载确认、chroot 检查、终端确认/取消、Git 远程与推送确认、大字号窄屏）。另有 `test/chroot_status_card_test.dart` 与 `test/root_settings_test.dart` 的抽屉卡片/Sui 授权测试。原生 `RootfsTarTest` 覆盖 tar/PAX/GNU 长路径、路径穿越与 symlink 穿越拒绝、设备节点跳过、校验和、截断与大小限制；`ChrootRulesTest` 覆盖引号转义、工作目录限制、setpriv/env 最小挂载包装脚本、注入尝试、支持检查解析与清理脚本。合并主分支后全量 Flutter 测试 234 项通过，原生 `RootfsTarTest`+`ChrootRulesTest` 共 20 项通过；真实 Ubuntu Base 24.04.5 arm64 归档已用 `RootfsTar` 解压并在宿主机 chroot 验证 `setpriv`/`env`/`sh` 可用。
+主页左侧状态详情的 chroot 卡片读取同一接口，显示 Ubuntu rootfs/终端任务状态，可刷新并打开本页。测试：Dart `test/linux_environment_test.dart`（目录元数据、下载暂停/续传/大小不符/HTTP 错误/不完整、存储与 ABI 检查、安装失败保留环境、卸载）、`test/linux_tasks_test.dart`（流式输出、工作目录/命令校验、取消与结果未知、不自动重试、输出上限与持久化、风险识别、Git 命令构造与凭据脱敏）、`test/linux_settings_test.dart`（下载确认与暂停/继续、卸载确认、chroot 检查、终端确认/取消、Git 远程与推送确认、大字号窄屏）。另有 `test/chroot_status_card_test.dart`、`test/terminal_card_test.dart`、`test/linux_agent_tools_test.dart`、`test/chat_tool_test.dart` 与 `test/root_settings_test.dart` 的抽屉/终端/工具循环/Sui 授权测试。原生 `RootfsTarTest` 覆盖 tar/PAX/GNU 长路径、路径穿越与 symlink 穿越拒绝、设备节点跳过、校验和、截断与大小限制；`ChrootRulesTest` 覆盖引号转义、工作目录限制、setpriv/env 最小挂载包装脚本、注入尝试、支持检查解析与清理脚本。合并主分支后全量 Flutter 测试 242 项通过，原生 `RootfsTarTest`+`ChrootRulesTest` 共 20 项通过；真实 Ubuntu Base 24.04.5 arm64 归档已用 `RootfsTar` 解压并在宿主机 chroot 验证 `setpriv`/`env`/`sh` 可用。
+
+## 模型工具调用与左侧终端卡片
+
+模型可通过跨协议文本工具块请求运行 Linux 命令：系统提示要求模型在需要时输出 `[[DRAGONBONE_TOOL]]` 包裹的 JSON（`tool: "linux_run"`、`command`、`working_directory`）；本地解析后展示确认对话框（命令、工作目录、Root 仅用于挂载/chroot、挂载清单、风险、输出会截断发送回当前在线模型），用户允许后通过共享 `LinuxTaskController` 在 Ubuntu chroot 中执行，结果以 `[[DRAGONBONE_TOOL_RESULT]]` 返回模型并继续流式回答；拒绝则不执行并返回 denied。每次调用都需确认，取消/结果未知不自动重试，最多 4 轮工具调用；无效工具块会报错而不是执行。该协议不依赖各厂商原生 function calling 格式，因此 OpenAI/Anthropic/Gemini/Ollama/Responses 都可使用；模型实际是否遵循提示取决于模型能力。
+
+左侧状态详情新增完整“终端”卡片：显示 Ubuntu rootfs 状态，提供工作目录/命令输入、运行确认、取消任务、当前任务状态/退出码/输出与“打开 Linux 环境”。它与 Linux 环境页、模型工具调用共用 `LinuxTaskHub`（同一 `LinuxTaskController` 和原生事件流），因此模型触发或取消的任务会在抽屉中实时可见；`LinuxSettingsScreen` 在未注入 executor 时也使用同一 Hub。手动终端与模型工具调用的命令输出只发送给模型当次请求（模型工具调用时，截断后），不写入人格/长期记忆；任务记录在独立 `linux.tasks.v1`。
 
 ## 构建环境
 

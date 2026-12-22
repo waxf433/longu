@@ -26,6 +26,9 @@ import 'home_panels.dart';
 import 'root_settings.dart';
 import 'linux_settings.dart';
 import 'linux_environment.dart';
+import 'linux_agent_tools.dart';
+import 'linux_tasks.dart';
+import 'terminal_card.dart';
 import 'settings_ui.dart';
 import 'voice_controller.dart';
 import 'voice_call.dart';
@@ -170,6 +173,7 @@ class ChatScreen extends StatefulWidget {
     this.welcome,
     this.onModelChanged,
     this.callAvatar,
+    this.linuxTasks,
   });
 
   final ChatClient client;
@@ -183,6 +187,7 @@ class ChatScreen extends StatefulWidget {
   final Widget? welcome;
   final Widget? callAvatar;
   final ValueChanged<ModelProfile?>? onModelChanged;
+  final LinuxTaskController? linuxTasks;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -863,14 +868,14 @@ class _ChatScreenState extends State<ChatScreen>
       });
       unawaited(_saveHistory());
       _scrollToLatest(force: true);
-      final body = <String, Object>{
-        'model': model,
-        'messages': conversation,
-        'system': options.persona ? systemPrompt : '',
-        if (options.thinking != ThinkingMode.automatic)
-          'thinkingMode': options.thinking,
-        'protocol': protocol,
-      };
+      final baseSystem = options.persona ? systemPrompt : '';
+      final systemForRequest = [
+        baseSystem,
+        linuxToolPrompt,
+      ].where((part) => part.isNotEmpty).join('\n\n');
+      final toolConversation = <Map<String, Object>>[
+        for (final message in conversation) Map<String, Object>.of(message),
+      ];
       final original = widget.client;
       final client = original is DefaultChatClient
           ? DefaultChatClient(
@@ -881,37 +886,97 @@ class _ChatScreenState extends State<ChatScreen>
               },
             )
           : original;
-      if (client is StreamingChatClient) {
-        await for (final delta in client.stream(
-          requestUri,
-          key,
-          body,
-          cancellation: cancellation,
-        )) {
-          if (!_isCurrent(epoch)) return;
-          if (delta.isEmpty) continue;
-          setState(() {
-            final previous = _partial;
-            final next = _ChatMessage(
-              '${previous?.text ?? ''}$delta',
-              false,
-              trace: trace,
-            );
-            if (previous != null) _messages.remove(previous);
-            _partial = next;
-            _messages.add(next);
-          });
-          _scrollToLatest();
-        }
-      } else {
-        final answer = await client.complete(requestUri, key, body);
+      const maxToolRounds = 4;
+      var toolRounds = 0;
+      while (true) {
         if (!_isCurrent(epoch)) return;
-        if (answer.trim().isNotEmpty) {
+        if (cancellation.isCancelled) throw const ChatRequestCancelled();
+        final body = <String, Object>{
+          'model': model,
+          'messages': toolConversation,
+          'system': systemForRequest,
+          if (options.thinking != ThinkingMode.automatic)
+            'thinkingMode': options.thinking,
+          'protocol': protocol,
+        };
+        final roundText = StringBuffer();
+        if (client is StreamingChatClient) {
+          await for (final delta in client.stream(
+            requestUri,
+            key,
+            body,
+            cancellation: cancellation,
+          )) {
+            if (!_isCurrent(epoch)) return;
+            if (delta.isEmpty) continue;
+            roundText.write(delta);
+            setState(() {
+              final previous = _partial;
+              final next = _ChatMessage(
+                '${previous?.text ?? ''}$delta',
+                false,
+                trace: trace,
+              );
+              if (previous != null) _messages.remove(previous);
+              _partial = next;
+              _messages.add(next);
+            });
+            _scrollToLatest();
+          }
+        } else {
+          final answer = await client.complete(requestUri, key, body);
+          if (!_isCurrent(epoch)) return;
+          roundText.write(answer);
+          if (answer.trim().isNotEmpty) {
+            setState(() {
+              _partial = _ChatMessage(answer, false, trace: trace);
+              _messages.add(_partial!);
+            });
+          }
+        }
+        if (!_isCurrent(epoch)) return;
+        if (cancellation.isCancelled) throw const ChatRequestCancelled();
+        final raw = roundText.toString();
+        LinuxToolRequest? request;
+        try {
+          request = parseLinuxToolRequest(raw);
+        } on FormatException catch (error) {
+          throw ChatRequestException('模型返回了无效的工具请求：${error.message}');
+        }
+        if (request == null) break;
+        if (toolRounds >= maxToolRounds) {
+          throw const ChatRequestException('模型工具调用次数超过上限');
+        }
+        toolRounds++;
+        final partial = _partial;
+        if (partial != null) {
           setState(() {
-            _partial = _ChatMessage(answer, false, trace: trace);
-            _messages.add(_partial!);
+            _messages.remove(partial);
+            _partial = null;
           });
         }
+        final allowed = await _confirmToolCommand(request);
+        if (!_isCurrent(epoch)) return;
+        if (cancellation.isCancelled) throw const ChatRequestCancelled();
+        final resultBlock = allowed
+            ? await _executeToolCommand(request, cancellation)
+            : buildLinuxToolResultMessage(
+                status: 'denied',
+                message: '用户拒绝执行该命令',
+                workingDirectory: request.workingDirectory,
+                denied: true,
+              );
+        if (!_isCurrent(epoch)) return;
+        toolConversation.add({
+          'role': 'assistant',
+          'content': raw,
+          'images': const <ChatImage>[],
+        });
+        toolConversation.add({
+          'role': 'user',
+          'content': resultBlock,
+          'images': const <ChatImage>[],
+        });
       }
       if (!_isCurrent(epoch)) return;
       if (_partial == null) {
@@ -949,6 +1014,122 @@ class _ChatScreenState extends State<ChatScreen>
         setState(() => _sending = false);
         _cancellation = null;
       }
+    }
+  }
+
+  Future<bool> _confirmToolCommand(LinuxToolRequest request) async {
+    if (!mounted) return false;
+    final risk = assessCommand(request.command);
+    final absolute =
+        '/home/dragon/projects${request.workingDirectory == '.' ? '' : '/${request.workingDirectory}'}';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('模型请求运行 Linux 命令'),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('工作目录：$absolute'),
+              const SizedBox(height: 8),
+              const Text('完整命令：'),
+              const SizedBox(height: 6),
+              SelectableText(
+                request.command,
+                style: const TextStyle(fontFamily: 'monospace'),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                '• 通过 su 启动 chroot（Root 仅用于最小挂载和 chroot 启动）；命令在 chroot 内以应用 UID 运行，不使用 Root 身份。',
+              ),
+              for (final mount in linuxChrootMounts) Text('• 挂载：$mount'),
+              for (final reason in risk.reasons) Text('• 风险：$reason'),
+              const Text('• 命令输出会截断后发送回当前在线模型作为工具结果；不要运行包含密钥或敏感数据的命令。'),
+              const Text('• 不挂载 Android 用户目录；chroot 不是安全沙箱。'),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('拒绝'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('允许并运行'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  Future<String> _executeToolCommand(
+    LinuxToolRequest request,
+    ChatCancellation cancellation,
+  ) async {
+    final controller = widget.linuxTasks ?? LinuxTaskHub.instance.controller;
+    if (controller.busy) {
+      return buildLinuxToolResultMessage(
+        status: 'error',
+        message: '已有 Linux 任务在运行，请稍后重试',
+        workingDirectory: request.workingDirectory,
+      );
+    }
+    final completer = Completer<LinuxTask>();
+    void listener() {
+      final task = controller.current;
+      if (task != null &&
+          task.status != LinuxTaskStatus.running &&
+          !completer.isCompleted) {
+        completer.complete(task);
+      }
+    }
+
+    controller.addListener(listener);
+    try {
+      await controller.run(
+        command: request.command,
+        workingDirectory: request.workingDirectory,
+      );
+      final task = await Future.any<LinuxTask?>([
+        completer.future,
+        cancellation.whenCancelled.then<LinuxTask?>((_) => null),
+      ]);
+      if (task == null) {
+        unawaited(controller.cancel());
+        throw const ChatRequestCancelled();
+      }
+      return buildLinuxToolResultFromTask(task);
+    } on ChatRequestCancelled {
+      rethrow;
+    } on FormatException catch (error) {
+      return buildLinuxToolResultMessage(
+        status: 'error',
+        message: error.message,
+        workingDirectory: request.workingDirectory,
+      );
+    } on PlatformException catch (error) {
+      return buildLinuxToolResultMessage(
+        status: 'error',
+        message: error.message ?? '无法启动 Linux 任务',
+        workingDirectory: request.workingDirectory,
+      );
+    } on StateError catch (error) {
+      return buildLinuxToolResultMessage(
+        status: 'error',
+        message: error.message,
+        workingDirectory: request.workingDirectory,
+      );
+    } catch (_) {
+      return buildLinuxToolResultMessage(
+        status: 'error',
+        message: '无法启动 Linux 任务',
+        workingDirectory: request.workingDirectory,
+      );
+    } finally {
+      controller.removeListener(listener);
     }
   }
 
@@ -2499,6 +2680,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     onAction: _onPanelAction,
     chrootLoader: () => const LinuxBridge().getEnvironment(),
     onManageChroot: _openLinuxSettings,
+    terminalCard: TerminalCard(onOpen: _openLinuxSettings),
     petCard: ValueListenableBuilder<int>(
       valueListenable: _petRevision,
       builder: (context, _, _) => _petCard(context),
