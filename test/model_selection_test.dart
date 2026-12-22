@@ -88,6 +88,14 @@ void main() {
     expect(shape.side.style, BorderStyle.solid);
     await tester.tap(find.text('添加渠道'));
     await tester.pumpAndSettle();
+    expect(find.text('渠道信息'), findsOneWidget);
+    expect(find.text('服务连接'), findsOneWidget);
+    expect(find.text('模型列表'), findsOneWidget);
+    expect(
+      find.text('API Key 单独保存在 Android 安全存储；Ollama 本地服务可留空。'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('订阅'), findsNothing);
     expect(_fields, findsNWidgets(4));
     expect(find.byTooltip('删除当前渠道'), findsNothing);
     expect(find.text('连接在线或本地模型'), findsNothing);
@@ -98,8 +106,8 @@ void main() {
     expect(nameRect.top, lessThan(protocolRect.top));
     expect(nameRect.top, lessThan(tester.getTopLeft(_fields.at(1)).dy));
     expect(
-      nameRect.top - tester.getBottomLeft(find.byType(AppBar)).dy,
-      lessThanOrEqualTo(12),
+      nameRect.top,
+      greaterThan(tester.getBottomLeft(find.byType(AppBar)).dy),
     );
     final theme = Theme.of(tester.element(_fields.first));
     final border =

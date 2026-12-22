@@ -2855,19 +2855,91 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     super.dispose();
   }
 
-  Widget _buildChannelCatalog(BuildContext context) => ListView(
-    padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-    children: [
-      ModelGroups(
-        profiles: _profiles,
-        activeId: _activeProfileId,
-        busy: _busy,
-        onSelect: _activate,
-        onEdit: _selectProfile,
-        onGroup: _moveModel,
-      ),
-    ],
-  );
+  Widget _buildChannelCatalog(BuildContext context) {
+    final active = _profiles.where((p) => p.id == _activeProfileId).firstOrNull;
+    final colors = Theme.of(context).colorScheme;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(24),
+            gradient: LinearGradient(
+              colors: [
+                colors.primaryContainer.withValues(alpha: .8),
+                colors.surfaceContainerHigh,
+              ],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            border: Border.all(color: colors.outlineVariant),
+          ),
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 24,
+                backgroundColor: colors.primary.withValues(alpha: .13),
+                foregroundColor: colors.primary,
+                child: const Icon(Icons.hub_rounded),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      active == null ? '还没有模型渠道' : '当前使用',
+                      style: Theme.of(context).textTheme.labelMedium
+                          ?.copyWith(color: colors.onSurfaceVariant),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      active == null
+                          ? '添加一个兼容服务开始对话'
+                          : active.model.isEmpty
+                          ? active.label
+                          : active.model,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    if (active != null)
+                      Text(
+                        '${active.label} · ${active.protocol}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: colors.onSurfaceVariant),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        ModelGroups(
+          profiles: _profiles,
+          activeId: _activeProfileId,
+          busy: _busy,
+          onSelect: _activate,
+          onEdit: _selectProfile,
+          onGroup: _moveModel,
+        ),
+        if (_profiles.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(
+            '渠道配置保存在本机；每个渠道独立保存协议、服务地址与 API Key。',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: colors.onSurfaceVariant),
+          ),
+        ],
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) => Theme(
@@ -2931,148 +3003,185 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     ),
   );
 
-  Widget _buildEditor(BuildContext context) => ListView(
-    padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-    children: [
-      TextField(
-        key: const ValueKey('channel-label'),
-        controller: _provider,
-        textCapitalization: TextCapitalization.sentences,
-        decoration: const InputDecoration(
-          labelText: '渠道名称',
-          hintText: '例如：工作用 DeepSeek',
-        ),
-      ),
-      const SizedBox(height: 12),
-      DropdownButtonFormField<String>(
-        key: ValueKey(_editingProfileId),
-        initialValue: _protocol,
-        isExpanded: true,
-        decoration: const InputDecoration(labelText: '模型协议'),
-        items: const [
-          DropdownMenuItem(
-            value: 'openai',
-            child: Text(
-              'OpenAI 兼容（DeepSeek、Qwen 等）',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          DropdownMenuItem(
-            value: 'anthropic',
-            child: Text(
-              'Anthropic Messages',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          DropdownMenuItem(value: 'gemini', child: Text('Google Gemini')),
-          DropdownMenuItem(value: 'ollama', child: Text('Ollama 本地服务')),
-        ],
-        onChanged: (value) {
-          if (value == null) return;
-          setState(() {
-            _protocol = value;
-          });
-        },
-      ),
-      const SizedBox(height: 12),
-      TextField(
-        key: const ValueKey('channel-endpoint'),
-        controller: _endpoint,
-        keyboardType: TextInputType.url,
-        autocorrect: false,
-        decoration: InputDecoration(
-          labelText: 'API Base URL',
-          hintText: switch (_protocol) {
-            'anthropic' => 'https://api.anthropic.com',
-            'gemini' => 'https://generativelanguage.googleapis.com/v1beta',
-            'ollama' => 'http://127.0.0.1:11434',
-            _ => 'https://api.openai.com/v1',
-          },
-        ),
-      ),
-      const SizedBox(height: 12),
-      TextField(
-        key: const ValueKey('channel-current-model'),
-        controller: _model,
-        autocorrect: false,
-        decoration: const InputDecoration(
-          labelText: '模型名称',
-          hintText: '例如 gpt-4o-mini',
-        ),
-      ),
-      ValueListenableBuilder<TextEditingValue>(
-        valueListenable: _model,
-        builder: (context, value, child) => _modelsInDraft.isEmpty
-            ? const SizedBox.shrink()
-            : Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: _buildDraftModels(context),
+  Widget _buildEditor(BuildContext context) {
+    final actionButton = FilledButton.icon(
+      onPressed: _busy ? null : _save,
+      icon: _saving
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.save_outlined),
+      label: Text(_saving ? '正在保存…' : '保存配置'),
+    );
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+      children: [
+        SettingsGroup(
+          title: '渠道信息',
+          icon: Icons.hub_outlined,
+          children: [
+            TextField(
+              key: const ValueKey('channel-label'),
+              controller: _provider,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(
+                labelText: '渠道名称',
+                hintText: '例如：工作用 DeepSeek',
               ),
-      ),
-      const SizedBox(height: 8),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: TextButton.icon(
-          onPressed: _busy ? null : _loadModels,
-          icon: _loadingModels && !_selectingModels
-              ? const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.list_alt_rounded),
-          label: Text(_loadingModels ? '正在读取模型…' : '读取服务端模型列表'),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              key: ValueKey(_editingProfileId),
+              initialValue: _protocol,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: '模型协议'),
+              items: const [
+                DropdownMenuItem(
+                  value: 'openai',
+                  child: Text(
+                    'OpenAI 兼容（DeepSeek、Qwen 等）',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                DropdownMenuItem(
+                  value: 'anthropic',
+                  child: Text(
+                    'Anthropic Messages',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                DropdownMenuItem(value: 'gemini', child: Text('Google Gemini')),
+                DropdownMenuItem(value: 'ollama', child: Text('Ollama 本地服务')),
+              ],
+              onChanged: (value) {
+                if (value != null) setState(() => _protocol = value);
+              },
+            ),
+          ],
         ),
-      ),
-      const SizedBox(height: 12),
-      TextField(
-        key: const ValueKey('channel-api-key'),
-        controller: _apiKey,
-        obscureText: true,
-        autocorrect: false,
-        enableSuggestions: false,
-        decoration: InputDecoration(
-          labelText: _protocol == 'ollama' ? 'API Key（可选）' : 'API Key',
-          hintText: _hasSavedKey
-              ? '已安全保存；留空则保持不变'
-              : _protocol == 'ollama'
-              ? '本地服务留空；Ollama Cloud 填写 Key'
-              : '粘贴服务商提供的 Key',
-          prefixIcon: const Icon(Icons.key_rounded),
+        const SizedBox(height: 12),
+        SettingsGroup(
+          title: '服务连接',
+          icon: Icons.link_rounded,
+          children: [
+            TextField(
+              key: const ValueKey('channel-endpoint'),
+              controller: _endpoint,
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              decoration: InputDecoration(
+                labelText: 'API Base URL',
+                hintText: switch (_protocol) {
+                  'anthropic' => 'https://api.anthropic.com',
+                  'gemini' =>
+                    'https://generativelanguage.googleapis.com/v1beta',
+                  'ollama' => 'http://127.0.0.1:11434',
+                  _ => 'https://api.openai.com/v1',
+                },
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('channel-api-key'),
+              controller: _apiKey,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: InputDecoration(
+                labelText: _protocol == 'ollama' ? 'API Key（可选）' : 'API Key',
+                hintText: _hasSavedKey
+                    ? '已安全保存；留空则保持不变'
+                    : _protocol == 'ollama'
+                    ? '本地服务留空；Ollama Cloud 填写 Key'
+                    : '粘贴服务商提供的 Key',
+                prefixIcon: const Icon(Icons.key_rounded),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'API Key 单独保存在 Android 安全存储；Ollama 本地服务可留空。',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+            if (_storageWarning != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _storageWarning!,
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: Theme.of(context).colorScheme.error),
+              ),
+            ],
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _checkConnection,
+              icon: _checking
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.wifi_tethering_rounded),
+              label: Text(_checking ? '正在检查连接…' : '测试连接'),
+            ),
+          ],
         ),
-      ),
-      const SizedBox(height: 18),
-      OutlinedButton.icon(
-        onPressed: _busy ? null : _checkConnection,
-        icon: const Icon(Icons.wifi_tethering_rounded),
-        label: Text(_checking ? '正在检查连接…' : '测试连接'),
-      ),
-      const SizedBox(height: 8),
-      FilledButton.icon(
-        onPressed: _busy ? null : _save,
-        icon: const Icon(Icons.save_outlined),
-        label: Text(_saving ? '正在保存…' : '保存配置'),
-      ),
-      const SizedBox(height: 12),
-      if (_storageWarning != null) ...[
-        Text(
-          _storageWarning!,
-          style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: Theme.of(context).colorScheme.error),
+        const SizedBox(height: 12),
+        SettingsGroup(
+          title: '模型列表',
+          icon: Icons.view_list_rounded,
+          children: [
+            TextField(
+              key: const ValueKey('channel-current-model'),
+              controller: _model,
+              autocorrect: false,
+              decoration: const InputDecoration(
+                labelText: '当前模型名称',
+                hintText: '例如 gpt-4o-mini',
+                helperText: '发送对话时使用此渠道的当前模型',
+              ),
+            ),
+            ValueListenableBuilder<TextEditingValue>(
+              valueListenable: _model,
+              builder: (context, value, child) => _modelsInDraft.isEmpty
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: _buildDraftModels(context),
+                    ),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _loadModels,
+              icon: _loadingModels && !_selectingModels
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.cloud_download_outlined),
+              label: Text(_loadingModels ? '正在读取模型…' : '读取服务端模型列表'),
+            ),
+          ],
         ),
+        const SizedBox(height: 14),
+        actionButton,
         const SizedBox(height: 8),
-      ],
-      Text(
-        '连接检查会使用对应协议的模型列表接口。Ollama 默认不需要 API Key；其他协议的 Key 不写入普通设置。',
-        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
-          height: 1.4,
+        Text(
+          '支持 OpenAI 兼容、Anthropic、Google Gemini 和 Ollama 协议。连接列表只验证服务端模型目录可达，不代表已验证对话推理。',
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+            height: 1.4,
+          ),
         ),
-      ),
-    ],
-  );
+      ],
+    );
+  }
 
   Widget _buildDraftModels(BuildContext context) {
     final models = _modelsInDraft;

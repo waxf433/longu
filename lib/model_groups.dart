@@ -16,6 +16,7 @@ Future<ModelChoice?> pickModel(
   showDragHandle: true,
   isScrollControlled: true,
   useSafeArea: true,
+  backgroundColor: Theme.of(context).colorScheme.surface,
   builder: (context) => Theme(
     data: settingsTheme(Theme.of(context)),
     child: SafeArea(
@@ -25,23 +26,80 @@ Future<ModelChoice?> pickModel(
         ),
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(context).height * .78,
+            maxHeight: MediaQuery.sizeOf(context).height * .88,
           ),
-          child: ListView(
-            shrinkWrap: true,
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(
             children: [
-              ModelGroups(
-                profiles: profiles,
-                activeId: activeId ?? '',
-                busy: false,
-                onSelect: (choice) => Navigator.pop(context, choice),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 12, 12),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      backgroundColor: Theme.of(context)
+                          .colorScheme
+                          .primaryContainer,
+                      foregroundColor: Theme.of(context)
+                          .colorScheme
+                          .onPrimaryContainer,
+                      child: const Icon(Icons.hub_rounded),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '选择模型',
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                          Text(
+                            '为当前对话选择服务与型号',
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '关闭模型选择',
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(height: 14),
-              OutlinedButton.icon(
-                onPressed: () => Navigator.pop(context, ('', '')),
-                icon: const Icon(Icons.tune_rounded),
-                label: const Text('管理模型'),
+              if (activeId != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: _activeModelCard(context, profiles, activeId),
+                ),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  children: [
+                    ModelGroups(
+                      profiles: profiles,
+                      activeId: activeId ?? '',
+                      busy: false,
+                      onSelect: (choice) => Navigator.pop(context, choice),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () => Navigator.pop(context, ('', '')),
+                    icon: const Icon(Icons.settings_outlined),
+                    label: const Text('管理模型渠道'),
+                  ),
+                ),
               ),
             ],
           ),
@@ -50,6 +108,57 @@ Future<ModelChoice?> pickModel(
     ),
   ),
 );
+
+Widget _activeModelCard(
+  BuildContext context,
+  List<ModelProfile> profiles,
+  String activeId,
+) {
+  final profile = profiles.where((item) => item.id == activeId).firstOrNull;
+  if (profile == null) return const SizedBox.shrink();
+  final colors = Theme.of(context).colorScheme;
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+    decoration: BoxDecoration(
+      color: colors.primaryContainer.withValues(alpha: .48),
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: colors.primary.withValues(alpha: .35)),
+    ),
+    child: Row(
+      children: [
+        Icon(Icons.check_circle_rounded, color: colors.primary),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '当前使用',
+                style: Theme.of(context).textTheme.labelSmall
+                    ?.copyWith(color: colors.onSurfaceVariant),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                profile.model.isEmpty ? '尚未选择型号' : profile.model,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              Text(
+                '${profile.label} · ${profile.protocol}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: colors.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+}
 
 class ModelGroups extends StatefulWidget {
   const ModelGroups({

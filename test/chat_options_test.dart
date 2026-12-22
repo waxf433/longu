@@ -181,10 +181,28 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('快捷功能'));
+    await tester.pumpAndSettle();
+    expect(find.text('快捷功能'), findsOneWidget);
+    expect(find.text('我的模型'), findsOneWidget);
+    expect(find.text('模型连接'), findsNothing);
+    await tester.tap(find.byTooltip('关闭面板'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('状态详情'));
+    await tester.pumpAndSettle();
+    expect(find.text('状态详情'), findsOneWidget);
+    expect(find.text('模型连接'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭面板'));
+    await tester.pumpAndSettle();
     await tester.tap(
       find.descendant(of: find.byType(AppBar), matching: find.text('gpt-5')),
     );
     await tester.pumpAndSettle();
+    expect(find.text('选择模型'), findsOneWidget);
+    expect(find.text('当前使用'), findsOneWidget);
+    expect(find.text('gpt-5'), findsWidgets);
+    expect(find.text('管理模型渠道'), findsOneWidget);
+    expect(find.textContaining('workspace'), findsNothing);
     expect(find.text('工作'), findsOneWidget);
     await tester.tap(find.byTooltip('全部收起'));
     await tester.pumpAndSettle();
@@ -202,6 +220,9 @@ void main() {
     );
     await tester.tap(find.byTooltip('快捷功能'));
     await tester.pumpAndSettle();
+    expect(find.text('快捷功能'), findsOneWidget);
+    expect(find.text('状态详情'), findsNothing);
+    expect(find.text('我的模型'), findsOneWidget);
     await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('搜索设置'));

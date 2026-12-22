@@ -83,7 +83,9 @@ void main() {
         '编程模型',
       );
       await tap(tester, find.text('工作'));
-      expect(find.text('编程模型'), findsNothing);
+      expect(find.byKey(const ValueKey(('two', '编程模型'))), findsNothing);
+      expect(find.text('当前使用'), findsOneWidget);
+      expect(find.text('编程模型'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

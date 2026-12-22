@@ -197,8 +197,14 @@ void main() {
       final fields = find.byType(TextField);
       await tester.enterText(fields.at(0), 'Dragonbone 测试');
       await tester.enterText(fields.at(1), 'https://example.com/v1');
-      await tester.enterText(fields.at(2), 'dragon-model');
-      await tester.enterText(fields.at(3), 'secret-test-key');
+      await tester.enterText(
+        find.byKey(const ValueKey('channel-current-model')),
+        'dragon-model',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('channel-api-key')),
+        'secret-test-key',
+      );
       await tester.scrollUntilVisible(
         find.text('保存配置'),
         180,
@@ -296,8 +302,14 @@ void main() {
       fields.at(1),
       'https://generativelanguage.googleapis.com/v1beta',
     );
-    await tester.enterText(fields.at(2), 'gemini-test');
-    await tester.enterText(fields.at(3), 'gemini-key');
+    await tester.enterText(
+      find.byKey(const ValueKey('channel-current-model')),
+      'gemini-test',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('channel-api-key')),
+      'gemini-key',
+    );
     await tester.scrollUntilVisible(
       find.text('测试连接'),
       160,
@@ -311,11 +323,8 @@ void main() {
       'https://generativelanguage.googleapis.com/v1beta/models',
     );
     expect(checkedProtocol, 'gemini');
-    await tester.scrollUntilVisible(
-      find.text('保存配置'),
-      120,
-      scrollable: find.byType(Scrollable).first,
-    );
+    await tester.ensureVisible(find.text('保存配置'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('保存配置'));
     await tester.pumpAndSettle();
     final store = await ModelProfileStore.open();
@@ -466,7 +475,10 @@ void main() {
     await tester.tap(find.text('需要修复的渠道'));
     await tester.pumpAndSettle();
     expect(find.text('配置模型渠道'), findsOneWidget);
-    await tester.enterText(find.byType(TextField).at(3), 'replacement-key');
+    await tester.enterText(
+      find.byKey(const ValueKey('channel-api-key')),
+      'replacement-key',
+    );
     await tester.scrollUntilVisible(
       find.text('保存配置'),
       180,
