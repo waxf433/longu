@@ -9,6 +9,32 @@ import 'settings_ui.dart';
 
 enum HomeAction { models, settings, sessions, newChat }
 
+@immutable
+class PanelGeometry {
+  const PanelGeometry({required this.width, required this.travel});
+
+  factory PanelGeometry.forViewport({
+    required Size viewport,
+    required EdgeInsets safeInsets,
+    required bool details,
+  }) {
+    final width = (viewport.width - safeInsets.horizontal - 38).clamp(
+      1.0,
+      420.0,
+    );
+    return PanelGeometry(
+      width: width,
+      travel: width + 8 + (details ? safeInsets.right : safeInsets.left),
+    );
+  }
+
+  final double width;
+  final double travel;
+
+  double translation({required bool details, required double progress}) =>
+      (details ? -1 : 1) * travel * (1 - progress.clamp(0.0, 1.0).toDouble());
+}
+
 /// Keep the original pointer sequence on the same surface until release.
 class PanelSwipe extends StatefulWidget {
   const PanelSwipe({
@@ -125,9 +151,12 @@ class PanelSwipeState extends State<PanelSwipe>
   Widget build(BuildContext context) {
     final details = _details;
     final insets = MediaQuery.paddingOf(context);
-    final width = (MediaQuery.sizeOf(context).width - insets.horizontal - 38)
-        .clamp(1.0, 420.0);
-    _travel = width + 8 + (details == true ? insets.right : insets.left);
+    final geometry = PanelGeometry.forViewport(
+      viewport: MediaQuery.sizeOf(context),
+      safeInsets: insets,
+      details: details == true,
+    );
+    _travel = geometry.travel;
     return PopScope(
       canPop: details == null,
       onPopInvokedWithResult: (popped, _) {
@@ -169,7 +198,10 @@ class PanelSwipeState extends State<PanelSwipe>
                       animation: _progress,
                       builder: (_, child) => Transform.translate(
                         offset: Offset(
-                          -_direction * _travel * (1 - _progress.value),
+                          geometry.translation(
+                            details: details,
+                            progress: _progress.value,
+                          ),
                           0,
                         ),
                         child: child,
@@ -177,7 +209,7 @@ class PanelSwipeState extends State<PanelSwipe>
                       child: RepaintBoundary(
                         child: SizedBox(
                           key: const ValueKey('home-drawer'),
-                          width: width,
+                          width: geometry.width,
                           child: Theme(
                             data: settingsTheme(Theme.of(context)),
                             child: Material(

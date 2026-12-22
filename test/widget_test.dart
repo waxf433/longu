@@ -197,6 +197,11 @@ void main() {
       final fields = find.byType(TextField);
       await tester.enterText(fields.at(0), 'Dragonbone 测试');
       await tester.enterText(fields.at(1), 'https://example.com/v1');
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('channel-current-model')),
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.enterText(
         find.byKey(const ValueKey('channel-current-model')),
         'dragon-model',
@@ -301,6 +306,11 @@ void main() {
     await tester.enterText(
       fields.at(1),
       'https://generativelanguage.googleapis.com/v1beta',
+    );
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('channel-current-model')),
+      160,
+      scrollable: find.byType(Scrollable).first,
     );
     await tester.enterText(
       find.byKey(const ValueKey('channel-current-model')),
