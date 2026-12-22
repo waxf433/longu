@@ -23,6 +23,7 @@ import 'model_profile_store.dart';
 import 'pet_settings.dart';
 import 'permission_settings.dart';
 import 'home_panels.dart';
+import 'root_settings.dart';
 import 'settings_ui.dart';
 import 'voice_controller.dart';
 import 'voice_call.dart';
@@ -2641,8 +2642,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         _SettingsEntry(
                           icon: Icons.shield_outlined,
                           title: 'Root / Sui',
-                          subtitle: 'Root 与 Sui 分开显示；仅在本机权限桥接接入后可用',
-                          status: '尚未接入',
+                          subtitle: 'KernelSU 检测与受控 Root 检查',
+                          status: '可检查',
                           onTap: () => _openDetail(context, 'Root / Sui'),
                         ),
                       if (_matches('linux 环境chroot'))
@@ -2875,8 +2876,8 @@ class SettingsDetailScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     if (title == '在线模型') return const ModelSettingsScreen();
     if (title == '人格与记忆') return const PersonaSettingsScreen();
+    if (title == 'Root / Sui') return const RootSettingsScreen();
     final isAbout = title == '关于';
-    final rootStatus = title == 'Root / Sui';
     final linuxStatus = title == 'Linux 环境';
     return SettingsPageFrame(
       title: title,
@@ -2884,15 +2885,11 @@ class SettingsDetailScreen extends StatelessWidget {
         SettingsGroup(
           title: isAbout
               ? '龙骨 · Dragonbone'
-              : rootStatus
-              ? '本机权限状态'
               : linuxStatus
               ? '本机 Linux 引擎'
               : '$title尚未接入',
           icon: isAbout
               ? Icons.info_outline_rounded
-              : rootStatus
-              ? Icons.shield_outlined
               : linuxStatus
               ? Icons.terminal_rounded
               : Icons.tune_rounded,
@@ -2900,8 +2897,6 @@ class SettingsDetailScreen extends StatelessWidget {
             Text(
               isAbout
                   ? '独立的 Android 桌宠与 AI 助手。'
-                  : rootStatus
-                  ? 'Root 与 Sui/Shizuku 是不同授权通道。目前尚未接入受控 Root broker 或 Sui bridge；不会探测、请求 su 授权或执行系统命令。'
                   : linuxStatus
                   ? 'Dragonbone 尚未接入 Root chroot 管理，因此无法确认引擎是否已安装或运行；启动时不会伪报引擎状态，也不会自动调用 su。接入后会默认不挂载 Android 用户目录，并逐项显示手动挂载范围。'
                   : '该功能尚未启用；不会在后台索取相关权限。',
@@ -2914,7 +2909,7 @@ class SettingsDetailScreen extends StatelessWidget {
             icon: Icons.tag_rounded,
             title: '版本',
             detail: '$_appVersion ($_appBuildNumber) · Android ARM64',
-            tag: '阶段 A',
+            tag: '阶段 C',
           ),
           const SizedBox(height: 10),
           const _InfoCard(

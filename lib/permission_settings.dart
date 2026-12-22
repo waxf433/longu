@@ -206,7 +206,11 @@ class _PermissionSettingsScreenState extends State<PermissionSettingsScreen>
       const SettingsGroup(
         title: '尚未接入',
         icon: Icons.extension_outlined,
-        children: [Text('Root / Sui、Linux 环境和后台语音唤醒尚未接入，当前没有可开启的相关授权。')],
+        children: [
+          Text(
+            'Sui/Shizuku、Linux 环境和后台语音唤醒尚未接入；Root 检查只在设置 → Root / Sui 中手动发起，不会在后台请求授权。',
+          ),
+        ],
       ),
     ],
   );
