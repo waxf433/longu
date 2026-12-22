@@ -29,18 +29,21 @@ class LinuxRootfsRelease {
   String get downloadUrl => '$baseUrl/$fileName';
 }
 
-/// Pinned Alpine Linux ARM64 minirootfs. The SHA-256 comes from the official
-/// Alpine release metadata (v3.25 / 3.25.1, aarch64).
-const alpineRootfsRelease = LinuxRootfsRelease(
-  name: 'Alpine Linux minirootfs',
-  version: '3.25.1',
-  arch: 'aarch64',
-  fileName: 'alpine-minirootfs-3.25.1-aarch64.tar.gz',
-  baseUrl: 'https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64',
-  sizeBytes: 4048131,
-  sha256: 'ec3045bc27d4fdb0a6f4405f7f8a71058477832225c03f853f062e949d442964',
-  source: 'Alpine Linux 官方镜像（dl-cdn.alpinelinux.org）',
+/// Pinned Ubuntu Base ARM64 rootfs. The SHA-256 and size come from the
+/// official Ubuntu Base 24.04 release directory / SHA256SUMS.
+const ubuntuRootfsRelease = LinuxRootfsRelease(
+  name: 'Ubuntu Base',
+  version: '24.04.5',
+  arch: 'arm64',
+  fileName: 'ubuntu-base-24.04.5-base-arm64.tar.gz',
+  baseUrl: 'https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release',
+  sizeBytes: 29936675,
+  sha256: 'a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2',
+  source: 'Ubuntu 官方镜像（cdimage.ubuntu.com）',
 );
+
+/// Extra free space required for download + extraction of the Ubuntu rootfs.
+const linuxRootfsInstallMarginBytes = 256 * 1024 * 1024;
 
 /// Fixed command shown before the chroot support probe. It matches the native
 /// ChrootRules.SUPPORT_DISPLAY string.
@@ -105,6 +108,9 @@ class LinuxEnvironment {
     required this.abis,
     required this.supported,
     required this.rootfs,
+    this.taskRunning = false,
+    this.taskCommand,
+    this.taskWorkingDirectory,
   });
 
   final String filesDir;
@@ -121,6 +127,9 @@ class LinuxEnvironment {
   final List<String> abis;
   final bool supported;
   final LinuxRootfsState rootfs;
+  final bool taskRunning;
+  final String? taskCommand;
+  final String? taskWorkingDirectory;
 
   factory LinuxEnvironment.fromMap(Map<dynamic, dynamic> map) {
     final abis =
@@ -142,6 +151,9 @@ class LinuxEnvironment {
       abis: abis,
       supported: supported || abis.any((abi) => abi == 'arm64-v8a'),
       rootfs: LinuxRootfsState.fromMap(map),
+      taskRunning: map['taskRunning'] == true,
+      taskCommand: map['taskCommand'] as String?,
+      taskWorkingDirectory: map['taskWorkingDirectory'] as String?,
     );
   }
 }
@@ -582,7 +594,7 @@ enum RootfsManagerPhase { idle, downloading, paused, installing, failed }
 class LinuxRootfsManager extends ChangeNotifier {
   LinuxRootfsManager({
     required this.bridge,
-    this.release = alpineRootfsRelease,
+    this.release = ubuntuRootfsRelease,
     http.Client Function()? clientFactory,
   }) : clientFactory = clientFactory ?? (() => http.Client());
 
@@ -637,7 +649,7 @@ class LinuxRootfsManager extends ChangeNotifier {
       _notify();
       return;
     }
-    final needed = release.sizeBytes + 32 * 1024 * 1024;
+    final needed = release.sizeBytes + linuxRootfsInstallMarginBytes;
     if (env.freeBytes < needed) {
       phase = RootfsManagerPhase.failed;
       error =

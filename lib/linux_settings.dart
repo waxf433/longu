@@ -14,7 +14,7 @@ class LinuxSettingsScreen extends StatefulWidget {
     this.bridge = const LinuxBridge(),
     this.executor,
     this.clientFactory,
-    this.release = alpineRootfsRelease,
+    this.release = ubuntuRootfsRelease,
     this.manager,
   });
 
@@ -622,7 +622,7 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
         ),
         const SizedBox(height: 16),
         SettingsGroup(
-          title: 'Alpine rootfs',
+          title: 'Ubuntu rootfs',
           icon: Icons.download_rounded,
           children: [
             Text(

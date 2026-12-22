@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -161,10 +163,95 @@ class RootBridge {
   }
 }
 
+class SuiStatus {
+  const SuiStatus({
+    required this.available,
+    required this.granted,
+    this.isSui = false,
+    this.requested = false,
+    this.uid,
+    this.version,
+    this.preV11 = false,
+    this.rationale = false,
+    this.message = '',
+  });
+
+  final bool available;
+  final bool granted;
+  final bool isSui;
+  final bool requested;
+  final int? uid;
+  final int? version;
+  final bool preV11;
+  final bool rationale;
+  final String message;
+
+  String get label {
+    if (!available) return '未检测到 Sui/Shizuku 服务';
+    if (preV11) return '服务版本过旧';
+    if (granted) return '已授权（Sui/Shizuku）';
+    if (requested) return '等待授权弹窗';
+    if (rationale) return '未授权（曾被拒绝）';
+    return '未授权';
+  }
+
+  factory SuiStatus.fromMap(Map<dynamic, dynamic> map) => SuiStatus(
+    available: map['available'] == true,
+    granted: map['granted'] == true,
+    isSui: map['isSui'] == true,
+    requested: map['requested'] == true,
+    uid: (map['uid'] as num?)?.toInt(),
+    version: (map['version'] as num?)?.toInt(),
+    preV11: map['preV11'] == true,
+    rationale: map['rationale'] == true,
+    message: map['message'] as String? ?? '',
+  );
+}
+
+/// Method-channel bridge for Sui/Shizuku authorization only. Sui/Shizuku is a
+/// separate channel from Root; this class never treats its grant as Root.
+class SuiBridge {
+  const SuiBridge({this.channel = const MethodChannel('com.longu.ll/sui')});
+
+  final MethodChannel channel;
+
+  Future<SuiStatus> getStatus() async {
+    final map = await channel.invokeMapMethod<dynamic, dynamic>('getStatus');
+    if (map == null) throw const FormatException('empty Sui status');
+    return SuiStatus.fromMap(map);
+  }
+
+  Future<SuiStatus> requestPermission() async {
+    final map = await channel.invokeMapMethod<dynamic, dynamic>(
+      'requestPermission',
+    );
+    if (map == null) throw const FormatException('empty Sui request result');
+    return SuiStatus.fromMap(map);
+  }
+
+  void listen(void Function(SuiStatus status) onStatus) {
+    channel.setMethodCallHandler((call) async {
+      if (call.method == 'suiStatus' && call.arguments is Map) {
+        onStatus(SuiStatus.fromMap(call.arguments as Map));
+      }
+      return null;
+    });
+  }
+
+  void dispose() {
+    channel.setMethodCallHandler(null);
+  }
+}
+
 class RootSettingsScreen extends StatefulWidget {
-  const RootSettingsScreen({super.key, this.bridge = const RootBridge()});
+  const RootSettingsScreen({
+    super.key,
+    this.bridge = const RootBridge(),
+    this.suiBridge = const SuiBridge(),
+  });
 
   final RootBridge bridge;
+  final SuiBridge suiBridge;
 
   @override
   State<RootSettingsScreen> createState() => _RootSettingsScreenState();
@@ -178,18 +265,114 @@ class _RootSettingsScreenState extends State<RootSettingsScreen> {
   RootProbeResult? _probe;
   bool _probing = false;
   String? _probeNotice;
+  SuiStatus? _suiStatus;
+  bool _suiLoading = true;
+  bool _suiRequesting = false;
+  String? _suiNotice;
   int _generation = 0;
 
   @override
   void initState() {
     super.initState();
     _loadEnvironment();
+    widget.suiBridge.listen(_onSuiStatus);
+    unawaited(_refreshSui());
   }
 
   @override
   void dispose() {
     ++_generation;
+    widget.suiBridge.dispose();
     super.dispose();
+  }
+
+  void _onSuiStatus(SuiStatus status) {
+    if (!mounted) return;
+    setState(() {
+      _suiStatus = status;
+      _suiLoading = false;
+      _suiRequesting = false;
+      _suiNotice = null;
+    });
+  }
+
+  Future<void> _refreshSui() async {
+    setState(() => _suiLoading = true);
+    try {
+      final status = await widget.suiBridge.getStatus();
+      if (!mounted) return;
+      setState(() {
+        _suiStatus = status;
+        _suiLoading = false;
+        _suiNotice = null;
+      });
+    } on MissingPluginException {
+      if (mounted) {
+        setState(() {
+          _suiLoading = false;
+          _suiNotice = 'Sui/Shizuku 授权需要在 Android 应用中使用。';
+        });
+      }
+    } on PlatformException catch (error) {
+      if (mounted) {
+        setState(() {
+          _suiLoading = false;
+          _suiNotice = error.message ?? '暂时无法读取 Sui/Shizuku 状态。';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _suiLoading = false;
+          _suiNotice = '暂时无法读取 Sui/Shizuku 状态。';
+        });
+      }
+    }
+  }
+
+  Future<void> _requestSui() async {
+    if (_suiRequesting) return;
+    setState(() {
+      _suiRequesting = true;
+      _suiNotice = null;
+    });
+    try {
+      final status = await widget.suiBridge.requestPermission();
+      if (!mounted) return;
+      setState(() {
+        _suiStatus = status;
+        _suiLoading = false;
+        _suiRequesting = false;
+        _suiNotice = status.requested ? '已发起授权申请，请在 Sui/Shizuku 弹窗中允许。' : null;
+      });
+    } on MissingPluginException {
+      if (mounted) {
+        setState(() {
+          _suiRequesting = false;
+          _suiNotice = 'Sui/Shizuku 授权需要在 Android 应用中使用。';
+        });
+      }
+    } on PlatformException catch (error) {
+      if (mounted) {
+        setState(() {
+          _suiRequesting = false;
+          _suiNotice = error.message ?? '申请 Sui/Shizuku 授权失败。';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _suiRequesting = false;
+          _suiNotice = '申请 Sui/Shizuku 授权失败。';
+        });
+      }
+    }
+  }
+
+  IconData _suiIcon() {
+    if (_suiStatus?.granted == true) return Icons.check_circle_outline_rounded;
+    if (_suiStatus?.available == false) return Icons.block_rounded;
+    return Icons.info_outline_rounded;
   }
 
   Future<void> _loadEnvironment() async {
@@ -484,14 +667,59 @@ class _RootSettingsScreenState extends State<RootSettingsScreen> {
           ],
         ),
         const SizedBox(height: 16),
-        const SettingsGroup(
-          title: 'Sui / Shizuku（阶段 F）',
+        SettingsGroup(
+          title: 'Sui / Shizuku（可选通道）',
           icon: Icons.extension_outlined,
           children: [
             Text(
-              'Sui/Shizuku 与 Root 是分开的通道，当前未接入、不会探测或请求授权；'
-              '即使 Root 已授权，也不会用 Sui 或 Root 代替对方的授权。',
+              'Sui/Shizuku 与 Root 是分开的通道；即使 Root 已授权也不会自动启用 Sui/Shizuku，'
+              'Sui/Shizuku 授权也不会被当作 Root。当前只接入授权申请与状态查询，尚未开放系统操作。',
+              style: theme.textTheme.bodyMedium,
             ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Chip(
+                  avatar: Icon(_suiIcon(), size: 18),
+                  label: Text(
+                    _suiLoading ? '正在读取' : _suiStatus?.label ?? '未检查',
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _suiLoading ? null : _refreshSui,
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('刷新'),
+                ),
+                FilledButton.icon(
+                  onPressed: _suiRequesting ? null : _requestSui,
+                  icon: const Icon(Icons.send_rounded, size: 18),
+                  label: Text(_suiRequesting ? '正在申请…' : '申请 Sui 授权'),
+                ),
+              ],
+            ),
+            if (_suiStatus != null) ...[
+              const SizedBox(height: 12),
+              Text(_suiStatus!.message, style: theme.textTheme.bodyMedium),
+              if (_suiStatus!.uid != null)
+                _InfoRow(
+                  label: '服务 UID',
+                  value: '${_suiStatus!.uid}（仅表示 Sui/Shizuku 服务身份，不等于 Root 授权）',
+                ),
+              if (_suiStatus!.version != null)
+                _InfoRow(label: '服务版本', value: '${_suiStatus!.version}'),
+              if (_suiStatus!.available)
+                _InfoRow(
+                  label: '通道',
+                  value: _suiStatus!.isSui ? 'Sui（Magisk 模块）' : 'Shizuku',
+                ),
+            ],
+            if (_suiNotice != null) ...[
+              const SizedBox(height: 8),
+              Text(_suiNotice!, style: theme.textTheme.bodySmall),
+            ],
           ],
         ),
         const SizedBox(height: 16),

@@ -43,13 +43,14 @@ class ChrootRulesTest {
     @Test
     fun wrapperUsesMinimalMountsAndDropsToAppUser() {
         val command = "echo 'hi' && id -u"
-        val wrapper = ChrootRules.buildWrapper("/data/app/rootfs", "/data/app/projects", command, "proj")
+        val wrapper = ChrootRules.buildWrapper("/data/app/rootfs", "/data/app/projects", command, "proj", 10123, 10123)
         assertTrue(wrapper.contains("mount -t proc proc \"\$ROOTFS/proc\""))
         assertTrue(wrapper.contains("mount -t tmpfs -o mode=1777,size=64m tmpfs \"\$ROOTFS/tmp\""))
         assertTrue(wrapper.contains("mount -o bind \"/dev/\$d\" \"\$ROOTFS/dev/\$d\""))
         assertTrue(wrapper.contains("mount -o bind \"\$PROJECTS\" \"\$ROOTFS/home/dragon/projects\""))
         assertTrue(wrapper.contains("mkdir -p \"\$PROJECTS\""))
-        assertTrue(wrapper.contains("chroot \"\$ROOTFS\" /bin/busybox su -s /bin/sh dragon -c "))
+        assertTrue(wrapper.contains("chroot \"\$ROOTFS\" /usr/bin/setpriv --reuid 10123 --regid 10123 --clear-groups --no-new-privs /usr/bin/env -i HOME=/home/dragon "))
+        assertFalse(wrapper.contains("busybox"))
         assertTrue(wrapper.contains("trap cleanup EXIT"))
         assertFalse(wrapper.contains("/data/data"))
         assertFalse(wrapper.contains("/storage"))
@@ -62,12 +63,23 @@ class ChrootRulesTest {
     @Test
     fun commandWithInjectionAttemptStaysInsideQuotedArgument() {
         val command = "echo ok; touch /tmp/escaped; echo \"\$(id -u)\""
-        val wrapper = ChrootRules.buildWrapper("/r", "/p", command, ".")
+        val wrapper = ChrootRules.buildWrapper("/r", "/p", command, ".", 10123, 10123)
         val lines = wrapper.lines().filter { it.isNotBlank() }
-        assertTrue(lines.any { it.startsWith("chroot \"\$ROOTFS\" /bin/busybox su -s /bin/sh dragon -c '") })
+        assertTrue(lines.any { it.startsWith("chroot \"\$ROOTFS\" /usr/bin/setpriv --reuid 10123 --regid 10123 --clear-groups --no-new-privs ") })
         val suLine = lines.first { it.startsWith("chroot ") }
         assertTrue(suLine.endsWith(ChrootRules.quote(ChrootRules.innerCommand(command, "."))))
         assertTrue(ChrootRules.innerCommand(command, ".").contains("cd '/home/dragon/projects'"))
+    }
+
+    @Test
+    fun wrapperRefusesInvalidAppIdentity() {
+        for ((uid, gid) in listOf(0 to 10123, 10123 to 0, -1 to 10123)) {
+            try {
+                ChrootRules.buildWrapper("/r", "/p", "id", ".", uid, gid)
+                throw AssertionError("Expected rejection for $uid:$gid")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
     }
 
     @Test

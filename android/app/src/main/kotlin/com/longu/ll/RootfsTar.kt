@@ -3,7 +3,7 @@ package com.longu.ll
 import java.io.InputStream
 
 /**
- * Minimal streaming tar reader for the Alpine minirootfs archive.
+ * Minimal streaming tar reader for Linux rootfs archives (Ubuntu Base).
  *
  * This file is pure JVM (no Android imports) so path safety and parsing can be
  * unit tested. It never writes files itself: the sink decides how to create

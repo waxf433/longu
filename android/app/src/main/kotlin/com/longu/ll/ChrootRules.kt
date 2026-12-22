@@ -64,7 +64,7 @@ object ChrootRules {
             "notRoot" -> "su 返回的 UID 不是 0，未获得 Root。"
             "granted" -> when {
                 archOk && commandsOk -> "Root、ARM64 与 chroot 所需命令均可用。"
-                !archOk -> "Root 可用，但架构不是 ARM64（$machine），不能启动本项目的 Alpine ARM64 rootfs。"
+                !archOk -> "Root 可用，但架构不是 ARM64（$machine），不能启动本项目的 Ubuntu ARM64 rootfs。"
                 else -> "Root 可用，但缺少 chroot、mount 或 umount 命令；请查看输出。"
             }
             else -> "无法解析 chroot 支持检查结果。"
@@ -137,11 +137,16 @@ object ChrootRules {
         projectsPath: String,
         command: String,
         workdir: String,
+        appUid: Int,
+        appGid: Int,
     ): String {
+        if (appUid <= 0 || appGid <= 0) {
+            throw IllegalArgumentException("应用 UID/GID 无效，拒绝以 Root 身份运行命令")
+        }
         val inner = innerCommand(command, workdir)
         val rootfs = quote(rootfsPath)
         val projects = quote(projectsPath)
-        val suArgument = quote(inner)
+        val commandArgument = quote(inner)
         return buildString {
             appendLine("set -e")
             appendLine("ROOTFS=$rootfs")
@@ -163,7 +168,7 @@ object ChrootRules {
             appendLine("mount -t tmpfs -o mode=1777,size=64m tmpfs \"\$ROOTFS/tmp\"")
             appendLine("for d in null zero random urandom; do rm -f \"\$ROOTFS/dev/\$d\" 2>/dev/null || true; : > \"\$ROOTFS/dev/\$d\"; mount -o bind \"/dev/\$d\" \"\$ROOTFS/dev/\$d\"; done")
             appendLine("mount -o bind \"\$PROJECTS\" \"\$ROOTFS/home/dragon/projects\"")
-            appendLine("chroot \"\$ROOTFS\" /bin/busybox su -s /bin/sh $USER -c $suArgument")
+            appendLine("chroot \"\$ROOTFS\" /usr/bin/setpriv --reuid $appUid --regid $appGid --clear-groups --no-new-privs /usr/bin/env -i HOME=/home/dragon PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TERM=dumb LANG=C.UTF-8 /bin/sh -c $commandArgument")
         }
     }
 

@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'model_profile_store.dart';
 import 'runtime_dashboard.dart';
+import 'chroot_status_card.dart';
 import 'settings_ui.dart';
 
 enum HomeAction { models, settings, sessions, newChat }
@@ -43,10 +44,14 @@ class PanelSwipe extends StatefulWidget {
     required this.onAction,
     this.model,
     this.petCard,
+    this.chrootLoader,
+    this.onManageChroot,
   });
   final Widget child;
   final ModelProfile? model;
   final Widget? petCard;
+  final ChrootEnvironmentLoader? chrootLoader;
+  final VoidCallback? onManageChroot;
   final ValueChanged<HomeAction> onAction;
   @override
   PanelSwipeState createState() => PanelSwipeState();
@@ -287,6 +292,9 @@ class PanelSwipeState extends State<PanelSwipe>
                                     child: details
                                         ? _DetailsPanel(
                                             petCard: widget.petCard,
+                                            chrootLoader: widget.chrootLoader,
+                                            onManageChroot:
+                                                widget.onManageChroot,
                                             onModels: () => _animateTo(
                                               false,
                                               action: HomeAction.models,
@@ -439,9 +447,16 @@ class _ShortcutPanel extends StatelessWidget {
 }
 
 class _DetailsPanel extends StatefulWidget {
-  const _DetailsPanel({required this.onModels, this.petCard});
+  const _DetailsPanel({
+    required this.onModels,
+    this.petCard,
+    this.chrootLoader,
+    this.onManageChroot,
+  });
   final VoidCallback onModels;
   final Widget? petCard;
+  final ChrootEnvironmentLoader? chrootLoader;
+  final VoidCallback? onManageChroot;
   @override
   State<_DetailsPanel> createState() => _DetailsPanelState();
 }
@@ -571,6 +586,8 @@ class _DetailsPanelState extends State<_DetailsPanel> {
                 RuntimeDashboard(
                   cards: cards,
                   petCard: widget.petCard,
+                  chrootLoader: widget.chrootLoader,
+                  onManageChroot: widget.onManageChroot,
                   onManageModels: widget.onModels,
                   onRemove: (card) => _save([...cards]..remove(card)),
                 ),

@@ -13,15 +13,15 @@ import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 
 /**
- * Verifies, extracts and activates an Alpine ARM64 rootfs inside the app's
+ * Verifies, extracts and activates an Ubuntu Base ARM64 rootfs inside the app's
  * private directory. No Root is required: the rootfs is app-owned and the
  * user projects live outside it so an update never deletes them.
  */
 object RootfsInstaller {
     const val METADATA_RELATIVE = "etc/dragonbone-rootfs.properties"
     const val USER_NAME = "dragon"
-    const val MAX_ARCHIVE_BYTES = 64L * 1024 * 1024
-    private const val MIN_FREE_MARGIN_BYTES = 32L * 1024 * 1024
+    const val MAX_ARCHIVE_BYTES = 128L * 1024 * 1024
+    private const val MIN_FREE_MARGIN_BYTES = 256L * 1024 * 1024
 
     fun environment(filesDir: File): Map<String, Any?> {
         val linux = File(filesDir, "linux")
@@ -31,7 +31,7 @@ object RootfsInstaller {
         val stats = StatFs(filesDir.path)
         val metadata = readMetadata(rootfs)
         val installed =
-            rootfs.isDirectory && File(rootfs, "bin/busybox").isFile && metadata.isNotEmpty()
+            rootfs.isDirectory && File(rootfs, "bin/bash").isFile && metadata.isNotEmpty()
         val abis = Build.SUPPORTED_ABIS.toList()
         val supported = abis.any { it == "arm64-v8a" || it == "aarch64" }
         return mapOf(
@@ -99,11 +99,12 @@ object RootfsInstaller {
             GZIPInputStream(BufferedInputStream(FileInputStream(canonicalArchive))).use { gzip ->
                 RootfsTar.extract(gzip, sink)
             }
-            if (!File(staging, "bin/busybox").isFile) {
-                throw IllegalArgumentException("rootfs 缺少 bin/busybox")
+            if (!File(staging, "bin/bash").isFile) {
+                throw IllegalArgumentException("rootfs 缺少 bin/bash")
             }
-            if (!File(staging, "etc/alpine-release").isFile) {
-                throw IllegalArgumentException("rootfs 不是 Alpine")
+            val osRelease = File(staging, "etc/os-release")
+            if (!osRelease.isFile || !osRelease.readText().contains("Ubuntu", ignoreCase = true)) {
+                throw IllegalArgumentException("rootfs 不是 Ubuntu Base")
             }
             configureUser(staging)
             writeMetadata(staging, version, actualSha, sourceUrl)
@@ -175,7 +176,7 @@ object RootfsInstaller {
         val passwdLines = (if (passwd.isFile) passwd.readLines() else listOf("root:x:0:0:root:/root:/bin/sh"))
             .filter { !it.startsWith("$USER_NAME:") }
         passwd.writeText(
-            (passwdLines + "$USER_NAME:x:$uid:$gid:Dragonbone:/home/dragon:/bin/sh").joinToString("\n") + "\n",
+            (passwdLines + "$USER_NAME:x:$uid:$gid:Dragonbone:/home/dragon:/bin/bash").joinToString("\n") + "\n",
         )
         val group = File(rootfs, "etc/group")
         val groupLines = (if (group.isFile) group.readLines() else listOf("root:x:0:"))
@@ -185,8 +186,15 @@ object RootfsInstaller {
             val directory = File(rootfs, path)
             if (!directory.isDirectory) directory.mkdirs()
         }
+        val resolv = File(rootfs, "etc/resolv.conf")
+        try {
+            val stat = Os.lstat(resolv.absolutePath)
+            if (OsConstants.S_ISLNK(stat.st_mode)) resolv.delete()
+        } catch (_: Exception) {
+        }
+        if (resolv.isDirectory) deleteRecursively(resolv)
         val servers = androidDnsServers().ifEmpty { listOf("1.1.1.1", "8.8.8.8") }
-        File(rootfs, "etc/resolv.conf").writeText(
+        resolv.writeText(
             servers.joinToString("\n") { "nameserver $it" } + "\n",
         )
     }

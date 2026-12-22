@@ -158,16 +158,17 @@ void main() {
     expect(unknown.message, isNotEmpty);
   });
 
-  test('pinned Alpine metadata matches the official release', () {
-    expect(alpineRootfsRelease.version, '3.25.1');
-    expect(alpineRootfsRelease.arch, 'aarch64');
-    expect(alpineRootfsRelease.sizeBytes, 4048131);
-    expect(alpineRootfsRelease.sha256.length, 64);
+  test('pinned Ubuntu Base metadata matches the official release', () {
+    expect(ubuntuRootfsRelease.name, 'Ubuntu Base');
+    expect(ubuntuRootfsRelease.version, '24.04.5');
+    expect(ubuntuRootfsRelease.arch, 'arm64');
+    expect(ubuntuRootfsRelease.sizeBytes, 29936675);
+    expect(ubuntuRootfsRelease.sha256.length, 64);
     expect(
-      alpineRootfsRelease.downloadUrl,
-      'https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/alpine-minirootfs-3.25.1-aarch64.tar.gz',
+      ubuntuRootfsRelease.downloadUrl,
+      'https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz',
     );
-    expect(formatBytes(4048131), '3.9 MiB');
+    expect(formatBytes(29936675), '28.5 MiB');
   });
 
   test(

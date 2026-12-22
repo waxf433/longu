@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.system.Os
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -31,6 +32,8 @@ class LinuxBridge(private val context: Context, messenger: BinaryMessenger) {
     @Volatile private var taskRunning = false
     @Volatile private var currentTaskId: String? = null
     @Volatile private var currentProcess: Process? = null
+    @Volatile private var currentTaskCommand: String? = null
+    @Volatile private var currentTaskWorkdir: String? = null
     @Volatile private var cancelRequested = false
     @Volatile private var fixedRunning = false
     @Volatile private var fixedProcess: Process? = null
@@ -42,7 +45,7 @@ class LinuxBridge(private val context: Context, messenger: BinaryMessenger) {
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "getEnvironment" -> runIo(result) {
-                RootfsInstaller.environment(context.filesDir)
+                environment()
             }
             "installRootfs" -> {
                 if (taskRunning || fixedRunning) {
@@ -63,7 +66,7 @@ class LinuxBridge(private val context: Context, messenger: BinaryMessenger) {
                 runIo(result) {
                     val archive = File(File(context.filesDir, "linux/downloads"), fileName)
                     RootfsInstaller.install(context.filesDir, archive, version, sha256, sourceUrl)
-                    RootfsInstaller.environment(context.filesDir)
+                    environment()
                 }
             }
             "uninstallRootfs" -> {
@@ -76,7 +79,7 @@ class LinuxBridge(private val context: Context, messenger: BinaryMessenger) {
                     val removed = RootfsInstaller.uninstall(context.filesDir, deleteProjects)
                     mapOf(
                         "removed" to removed,
-                        "environment" to RootfsInstaller.environment(context.filesDir),
+                        "environment" to environment(),
                     )
                 }
             }
@@ -190,7 +193,7 @@ class LinuxBridge(private val context: Context, messenger: BinaryMessenger) {
         error.message?.contains("SHA-256") == true -> "checksum_mismatch"
         error.message?.contains("正在使用") == true -> "rootfs_busy"
         error.message?.contains("存储空间") == true -> "storage_insufficient"
-        error.message?.contains("rootfs") == true || error.message?.contains("Alpine") == true -> "invalid_rootfs"
+        error.message?.contains("rootfs") == true || error.message?.contains("Ubuntu") == true -> "invalid_rootfs"
         error is IllegalArgumentException -> "invalid_args"
         else -> "linux_error"
     }
@@ -271,7 +274,7 @@ class LinuxBridge(private val context: Context, messenger: BinaryMessenger) {
         }
         val linux = File(context.filesDir, "linux")
         val rootfs = File(linux, "rootfs")
-        if (!File(rootfs, "bin/busybox").isFile) {
+        if (!File(rootfs, "bin/bash").isFile) {
             result.error("rootfs_missing", "尚未安装 Linux 环境", null)
             return
         }
@@ -282,6 +285,8 @@ class LinuxBridge(private val context: Context, messenger: BinaryMessenger) {
                 File(linux, "projects").absolutePath,
                 command,
                 workdir,
+                android.os.Process.myUid(),
+                Os.getgid(),
             )
         } catch (error: IllegalArgumentException) {
             result.error("invalid_command", error.message ?: "参数无效", null)
@@ -290,6 +295,8 @@ class LinuxBridge(private val context: Context, messenger: BinaryMessenger) {
         val id = UUID.randomUUID().toString()
         taskRunning = true
         currentTaskId = id
+        currentTaskCommand = command
+        currentTaskWorkdir = ChrootRules.normalizeRelativeWorkdir(workdir)
         cancelRequested = false
         try {
             taskExecutor.execute {
@@ -446,7 +453,17 @@ class LinuxBridge(private val context: Context, messenger: BinaryMessenger) {
         taskRunning = false
         currentTaskId = null
         currentProcess = null
+        currentTaskCommand = null
+        currentTaskWorkdir = null
         cancelRequested = false
+    }
+
+    private fun environment(): Map<String, Any?> {
+        val result = RootfsInstaller.environment(context.filesDir).toMutableMap()
+        result["taskRunning"] = taskRunning
+        result["taskCommand"] = currentTaskCommand
+        result["taskWorkingDirectory"] = currentTaskWorkdir
+        return result
     }
 
     private fun kill(process: Process) {

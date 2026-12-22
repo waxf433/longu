@@ -130,7 +130,7 @@ void main() {
       expect(find.textContaining('secret'), findsNothing);
       expect(keyReads, 0);
       expect(requests, 0);
-      expect(find.text('尚未接入'), findsOneWidget);
+      expect(find.text('尚未读取到 Linux 环境状态'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -358,7 +358,7 @@ void main() {
       ),
     );
     await _flush(tester);
-    await tester.ensureVisible(find.text('尚未接入'));
+    await tester.ensureVisible(find.text('尚未读取到 Linux 环境状态'));
     await _flush(tester);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());

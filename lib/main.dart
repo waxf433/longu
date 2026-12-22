@@ -25,6 +25,7 @@ import 'permission_settings.dart';
 import 'home_panels.dart';
 import 'root_settings.dart';
 import 'linux_settings.dart';
+import 'linux_environment.dart';
 import 'settings_ui.dart';
 import 'voice_controller.dart';
 import 'voice_call.dart';
@@ -2288,6 +2289,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _closePanel() => _drawers.currentState?.close();
 
+  Future<void> _openLinuxSettings() async {
+    _closePanel();
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => const LinuxSettingsScreen()),
+    );
+  }
+
   Future<void> _onPanelAction(HomeAction action) async {
     switch (action) {
       case HomeAction.models:
@@ -2482,6 +2490,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     key: _drawers,
     model: _homeModel,
     onAction: _onPanelAction,
+    chrootLoader: () => const LinuxBridge().getEnvironment(),
+    onManageChroot: _openLinuxSettings,
     petCard: ValueListenableBuilder<int>(
       valueListenable: _petRevision,
       builder: (context, _, _) => _petCard(context),
@@ -2810,7 +2820,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         _SettingsEntry(
                           icon: Icons.shield_outlined,
                           title: 'Root / Sui',
-                          subtitle: 'KernelSU 检测与受控 Root 检查',
+                          subtitle: 'Root 检查与 Sui/Shizuku 授权',
                           status: '可检查',
                           onTap: () => _openDetail(context, 'Root / Sui'),
                         ),
@@ -2818,7 +2828,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         _SettingsEntry(
                           icon: Icons.terminal_rounded,
                           title: 'Linux 环境',
-                          subtitle: 'Alpine rootfs、chroot 与终端任务',
+                          subtitle: 'Ubuntu rootfs、chroot 与终端任务',
                           status: '可管理',
                           onTap: () => _openDetail(context, 'Linux 环境'),
                         ),

@@ -1,39 +1,41 @@
 # 本机 Linux 环境与 chroot（阶段 D）
 
-分支：`feat/root-chroot`（基于主分支阶段 C 提交 `4d24e3e`）。本阶段在应用私有目录内管理 ARM64 Alpine rootfs，并通过受控 Root 包装脚本启动最小挂载的 chroot；模型工具调用尚未接入，当前通过 Linux 环境页手动运行终端与 Git 操作。
+分支：`feat/root-chroot`。本阶段在应用私有目录内管理 ARM64 **Ubuntu Base 24.04.5** rootfs，并通过受控 Root 包装脚本启动最小挂载的 chroot；命令以应用 UID 运行（`setpriv` 降权 + `env -i`）。模型工具调用尚未接入，当前通过 Linux 环境页手动运行终端与 Git 操作；主页左侧抽屉的 chroot 卡片读取同一接口显示环境/任务状态。
 
 ## 组件
 
 | 层 | 文件 | 职责 |
 | --- | --- | --- |
-| rootfs 目录信息 | `lib/linux_environment.dart` | 固定 Alpine 3.25.1 aarch64 元数据（URL/大小/SHA-256）、环境/状态模型、MethodChannel `com.longu.ll/linux`、HTTP 断点续传下载器、rootfs 管理器 |
+| rootfs 目录信息 | `lib/linux_environment.dart` | 固定 Ubuntu Base 24.04.5 arm64 元数据（URL/大小/SHA-256）、环境/状态模型、MethodChannel `com.longu.ll/linux`、HTTP 断点续传下载器、rootfs 管理器 |
 | 终端任务 | `lib/linux_tasks.dart` | 任务状态、事件流、取消与结果未知处理、工作目录与命令校验、风险识别、任务记录持久化、Git 命令构造与 URL 凭据脱敏 |
 | 设置界面 | `lib/linux_settings.dart` | 环境/占用、下载/暂停/继续/更新/卸载确认、chroot 检查/清理、手动终端、Git 工具、任务记录与边界说明 |
-| 原生桥接 | `android/app/src/main/kotlin/com/longu/ll/LinuxBridge.kt` | rootfs 环境/安装/卸载、chroot 支持检查、清理、启动任务、输出事件、取消 |
-| rootfs 安装器 | `RootfsInstaller.kt` | SHA-256 校验、tar 解压到临时目录、用户与 DNS 配置、原子切换、卸载、占用统计 |
+| 抽屉状态卡 | `lib/chroot_status_card.dart` | 主页左侧状态详情的 chroot 卡片：读取 Linux 环境/终端任务状态、刷新、打开 Linux 环境页 |
+| 原生桥接 | `android/app/src/main/kotlin/com/longu/ll/LinuxBridge.kt` | rootfs 环境/安装/卸载、chroot 支持检查、清理、启动任务、输出事件、取消、当前任务状态 |
+| rootfs 安装器 | `RootfsInstaller.kt` | SHA-256 校验、tar 解压到临时目录、Ubuntu 校验、用户与 DNS 配置、原子切换、卸载、占用统计 |
 | tar 解析 | `RootfsTar.kt` | 纯 JVM 流式 tar/PAX/GNU 长名解析、路径与 symlink 穿越防护、条目/大小限制 |
-| chroot 规则 | `ChrootRules.kt` | 固定支持检查命令、shell 单引号转义、工作目录限制、最小挂载包装脚本、清理脚本 |
+| chroot 规则 | `ChrootRules.kt` | 固定支持检查命令、shell 单引号转义、工作目录限制、最小挂载与 setpriv 降权包装脚本、清理脚本 |
 
 ## rootfs 来源与下载
 
-- 固定版本：Alpine Linux minirootfs **3.25.1 / aarch64**。
-- 地址：`https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/alpine-minirootfs-3.25.1-aarch64.tar.gz`。
-- 压缩大小：4,048,131 字节（约 3.9 MiB）。
-- SHA-256：`ec3045bc27d4fdb0a6f4405f7f8a71058477832225c03f853f062e949d442964`（来自 Alpine 官方 `latest-releases.yaml`，开发时核对过 HTTP 长度与发布日期）。
+- 固定版本：Ubuntu Base **24.04.5 / arm64**（Ubuntu 24.04 LTS point release）。
+- 地址：`https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz`。
+- 压缩大小：29,936,675 字节（约 28.5 MiB）。
+- SHA-256：`a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2`（来自 Ubuntu 官方 `SHA256SUMS`；下载后本地核对一致）。
 - 下载前在确认框展示来源、文件、大小、校验值和影响；下载支持暂停/继续，续传使用 HTTP `Range`；服务端忽略 Range 时从头重写，返回大小与目录不一致时失败。
 - 下载文件在 `files/linux/downloads/`。原生安装器再次计算 SHA-256，失败则删除坏文件并保留原有环境。
 - rootfs 解压到 `files/linux/rootfs/`，项目目录独立在 `files/linux/projects/`，因此更新/重装 rootfs 不会删除用户项目。
-- 安装/更新使用临时目录，成功后原子切换；失败清理临时目录并恢复旧目录。
+- 安装/更新要求至少 256 MiB 额外可用空间；使用临时目录，成功后原子切换；失败清理临时目录并恢复旧目录。
 - 卸载前列出将删除的 rootfs、下载缓存与可选的项目目录；默认保留项目，需勾选才会删除；不会删除对话、人格、记忆、模型配置或 Root 授权。
 
 ## rootfs 解压安全
 
-- 拒绝绝对路径、`..`、NUL、过长路径、超过 20,000 个条目、超过 512 MiB 总量或 256 MiB 单文件。
+- 拒绝绝对路径、`..`、NUL、过长路径、超过 20,000 个条目、超过 512 MiB 总量或 256 MiB 单文件；归档最大 128 MiB。
 - 拒绝经由已创建 symlink 的后续路径写入，拒绝覆盖已存在的 symlink，拒绝指向不存在/越界目标的 hardlink。
 - 归档中的设备节点/FIFO 不创建；运行时只绑定 `/dev/null`、`/dev/zero`、`/dev/random`、`/dev/urandom`。
-- 仅应用 tar 的权限位（`0777`），不设置 setuid/setgid/sticky；目录保留属主读写执行以便解压。
-- 只接受 Alpine rootfs（要求 `bin/busybox` 与 `etc/alpine-release`）。
-- 安装时写入 `dragon` 用户（UID/GID 为应用 UID）与 `/etc/resolv.conf`；不会修改 Android 系统文件。
+- 仅应用 tar 的权限位（`0777`），不设置 setuid/setgid/sticky（Ubuntu 的 `/usr/bin/su`、`/usr/bin/passwd` 等 setuid 位会被去掉）；目录保留属主读写执行以便解压。
+- 只接受 Ubuntu Base（要求 `bin/bash` 与 `etc/os-release` 含 Ubuntu）；`bin -> usr/bin` 等符号链接按相对目标解析。
+- 安装时写入 `dragon` 用户（UID/GID 为应用 UID，shell `/bin/bash`）、`/etc/group` 与 `/etc/resolv.conf`（若原文件是符号链接先删除再写普通文件）；不会修改 Android 系统文件。
+- 真实 Ubuntu Base 24.04.5 arm64 归档（3413 条）已用 `RootfsTar` 实际解压：655 目录、2562 文件、194 symlink、2 hardlink；`bin/bash`、`bin/sh -> dash`、`usr/bin/setpriv`、`usr/bin/env`、`etc/os-release`（Ubuntu 24.04.5 LTS）均存在。宿主机 chroot 内验证了 `setpriv --version`、`/bin/sh`、`env` 可用。
 
 ## chroot 启动与降权
 
@@ -43,7 +45,19 @@ Root 仅用于：
 
 1. 卸载应用自己的已知 chroot 挂载点（残留清理）。
 2. 挂载最小伪文件系统与项目目录。
-3. `chroot` 启动并调用 rootfs 内的 BusyBox `su` 降权。
+3. `chroot` 启动并调用 rootfs 内的 `/usr/bin/setpriv` 降权。
+
+降权命令形如：
+
+```sh
+chroot "$ROOTFS" /usr/bin/setpriv --reuid <应用UID> --regid <应用GID> \
+  --clear-groups --no-new-privs \
+  /usr/bin/env -i HOME=/home/dragon \
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+  TERM=dumb LANG=C.UTF-8 /bin/sh -c '<cd 工作目录并执行用户命令>'
+```
+
+应用 UID/GID 由原生层读取；若无效（≤0）则拒绝启动，绝不以 Root 身份执行用户命令。`--no-new-privs` 禁止通过 setuid 程序重新获得权限；从 Root 切换到应用 UID 时 capabilities 被丢弃。当前不主动设置 `--bounding-set`，真机需确认实际能力集。
 
 挂载清单：
 
@@ -56,7 +70,7 @@ Root 仅用于：
 
 不挂载 Android 用户目录、`/data`、`/storage`、系统目录或设备全量节点。阶段 E 才提供用户逐项手动添加的 Android 路径挂载。
 
-命令在 chroot 内以 `dragon`（应用 UID）运行，不保留 Root 身份。包装脚本在退出时卸载上述挂载点；取消/异常后可用“清理挂载”固定脚本清理。chroot 不是安全沙箱：`/proc` 仍可能暴露进程信息，应用 UID 可访问本应用私有数据；配置错误或内核漏洞可能影响主机。无法确认降权或挂载能力时应报告限制，而不是宣称已隔离。
+命令在 chroot 内以应用 UID 运行，不保留 Root 身份。包装脚本在退出时卸载上述挂载点；取消/异常后可用“清理挂载”固定脚本清理。chroot 不是安全沙箱：`/proc` 仍可能暴露进程信息，应用 UID 可访问本应用私有数据；配置错误或内核漏洞可能影响主机。无法确认降权或挂载能力时应报告限制，而不是宣称已隔离。
 
 ## 终端任务与 Git 工具
 
@@ -68,38 +82,44 @@ Root 仅用于：
 - 输出中的 URL 用户信息在显示/保存前脱敏为 `***`；不要把令牌放进命令或远程 URL。任务记录保存在独立偏好 `linux.tasks.v1`（最多 20 条，存储输出截断到 4000/2000 字符），不写入人格/对话/长期记忆，也不会自动发送给模型；可清空。
 - 模型工具调用尚未接入；当前通过 Linux 环境页手动发起。`LinuxTaskController` 的状态/取消/风险接口可供后续工具调用复用。
 
+## 主页左侧抽屉 chroot 卡片
+
+`ChrootStatusCard` 在左侧“状态详情”中显示：Ubuntu rootfs 是否安装/版本/占用、项目数量与占用、下载缓存、可用存储、架构，以及当前终端任务（空闲/运行中与命令、工作目录）。它通过 `LinuxBridge.getEnvironment` 读取真实状态，不伪造运行信息；支持刷新和“打开 Linux 环境”（HomeScreen 会先关闭抽屉再进入设置页）。卡片不会挂载任何 Android 目录，也不提供命令执行入口。
+
 ## 数据位置与错误恢复
 
-- `files/linux/rootfs/`：解压后的 Alpine rootfs；元数据在 `rootfs/etc/dragonbone-rootfs.properties`。
+- `files/linux/rootfs/`：解压后的 Ubuntu Base rootfs；元数据在 `rootfs/etc/dragonbone-rootfs.properties`。
 - `files/linux/projects/`：用户项目，rootfs 更新保留。
 - `files/linux/downloads/`：rootfs 下载缓存/未完成下载（暂停或网络失败后保留，用于续传）。
 - `SharedPreferences` 的 `linux.tasks.v1`：最近任务记录（独立于对话/人格/记忆）。
 - rootfs 下载失败、校验失败、空间不足或解压失败时保留原有 rootfs；任务失败/取消不修改 rootfs。
 - 安装时写入 `/etc/resolv.conf`：优先读取 Android `net.dns1-4`，取不到时使用 `1.1.1.1` / `8.8.8.8`；chroot 共享手机网络，可在 rootfs 内修改该文件。
+- Ubuntu Base 自带 bash、apt、coreutils、util-linux（setpriv/env）等；Git、Python、Node 和编译工具可在 rootfs 内通过 apt 按需安装。真实设备上以应用 UID 运行 apt/dpkg 的权限行为需验证；阶段 D 未自动预装这些包。
 
 ## 验证记录
 
-- 本地 Flutter：`dart format`、`flutter analyze`、`flutter test`（全量 222 项通过，含本阶段新增 8 个 Linux 页面测试、17 个环境/任务测试）。
-- 本地原生纯逻辑：用缓存的 Kotlin 编译器与 JUnit 运行 `RootfsTarTest`、`ChrootRulesTest`（19 项通过）；`RootRulesTest` 9 项通过。
-- 本地原生语法：用 Android API 23 `android.jar` + Flutter 通道桩编译 `RootRules`、`RootBridge`、`RootfsTar`、`ChrootRules`、`RootfsInstaller`、`LinuxBridge`；`MainActivity` 的完整 Android 编译由 CI 执行。
-- 分支 CI：`feat/root-chroot` 推送后的 GitHub Actions 结果见最终交付记录；真实设备尚未连接，未在真机执行 chroot 或安装 rootfs。
+- 本地 Flutter：`dart format`、`flutter analyze`、`flutter test`（全量 234 项通过，含 `test/chroot_status_card_test.dart` 与 Sui 授权测试）。
+- 本地原生纯逻辑：缓存 Kotlin 编译器 + JUnit 运行 `RootfsTarTest`(10) + `ChrootRulesTest`(10) = 20 项通过；`RootRulesTest` 9 项通过。
+- 本地原生语法：Android API 23 `android.jar` + Flutter 通道桩编译 `RootRules`、`RootBridge`、`RootfsTar`、`ChrootRules`、`RootfsInstaller`、`LinuxBridge`、`SuiBridge`（配合 Shizuku API 13.1.5 classes.jar）通过；`MainActivity` 完整 Android 编译与依赖解析由 CI 执行。
+- 真实 Ubuntu Base 24.04.5 arm64 归档已用 `RootfsTar` 解压并在宿主机 chroot 验证 `setpriv --version`、`/bin/sh`、`env` 路径可用；未在 Android 真机安装或运行。
+- 分支 CI 结果与 APK 交付版本见共享长期日志与最终交付记录；真实设备尚未连接，未在真机执行 chroot、Ubuntu rootfs 安装或 apt 安装。
 
 ## 真机验证清单
 
 - KernelSU/其他管理器下 `mount`、`umount`、`chroot` 是否被 SELinux 或挂载命名空间允许。
-- BusyBox `su -s /bin/sh dragon -c` 是否按预期降权，命令是否以应用 UID 运行。
+- `/usr/bin/setpriv --reuid/--regid --clear-groups --no-new-privs` 是否按预期降权，命令是否以应用 UID 运行、capabilities 是否清空。
 - `/proc` 挂载的实际可见范围；应用 UID 在 rootfs/项目目录内的读写权限。
-- `/etc/passwd` 中 `dragon` 的用户名/UID 解析、`/etc/group`、`/bin/busybox` 是否存在。
-- Android 各版本的 `getprop net.dns1-4`、网络/DNS 可用性；`/etc/resolv.conf` 写入是否足够。
+- Ubuntu 的 `/etc/passwd`/`/etc/group`、`/bin/bash`、`/bin/sh -> dash`、`/usr/bin/env`、`/usr/bin/setpriv` 是否存在；`/etc/resolv.conf` 写入是否正确。
+- Android 各版本的 `getprop net.dns1-4`、网络/DNS 可用性。
 - 取消/异常后挂载是否清理；`/proc/mounts` 是否反映应用命名空间内的挂载；卸载/更新前清理是否必要。
-- rootfs 解压 symlink/权限行为、空间不足、校验失败、下载中断续传。
-- 真实 rootfs 的首次下载/安装/更新/卸载，以及 `apk add` 等包管理器行为（仅影响 rootfs）。
-- chroot 共享网络与 Git 远程操作、凭据配置与脱敏。
+- Ubuntu rootfs 解压 symlink/权限、setuid 位剥离后的 su/passwd 行为、空间不足、校验失败、下载中断续传。
+- 真实 rootfs 首次下载/安装/更新/卸载，以及 `apt-get`/`dpkg` 以应用 UID 运行的行为（仅影响 rootfs）。
+- chroot 共享网络与 Git 远程操作、凭据配置与脱敏；左侧抽屉 chroot 卡片在真实任务运行/完成时的刷新显示。
 
 ## 尚未实现
 
 - 模型工具调用（当前为手动终端/Git 页面）。
 - Android 用户目录手动挂载与路径边界（阶段 E）。
-- Sui/Shizuku（阶段 F）。
+- Sui/Shizuku 系统操作（阶段 F 仅接入授权申请与状态查询，见 `docs/sui-shizuku.md`）。
 - 后台语音唤醒、持续麦克风服务。
-- 数据导出、rootfs 包签名/多发行版支持、rootfs 内软件安装的专门 UI（目前可在终端运行 `apk add`）。
+- 数据导出、多发行版支持、rootfs 内软件安装的专门 UI（当前可在终端运行 apt）。
