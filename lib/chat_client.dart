@@ -297,6 +297,31 @@ class DefaultChatClient implements StreamingChatClient {
           ],
           stream: true,
         );
+      case 'responses':
+        headers['Authorization'] = 'Bearer $apiKey';
+        payload = {
+          'model': model,
+          'input': [
+            for (final message in turns)
+              {
+                'role': message.role,
+                'content': message.images.isEmpty
+                    ? message.text
+                    : [
+                        if (message.text.isNotEmpty)
+                          {'type': 'input_text', 'text': message.text},
+                        for (final image in message.images)
+                          {
+                            'type': 'input_image',
+                            'image_url':
+                                'data:${image.mimeType};base64,${image.base64Data}',
+                          },
+                      ],
+              },
+          ],
+          if (system.isNotEmpty) 'instructions': system,
+          'stream': true,
+        };
       default:
         headers['Authorization'] = 'Bearer $apiKey';
         payload = buildOpenAiCompatibleRequest(
@@ -518,6 +543,50 @@ class _ResponseParser {
         if (message is Map) _thought(message['thinking']);
         final text = message is Map ? message['content'] : null;
         return text is String ? [text] : [];
+      case 'responses':
+        final type = decoded['type'] ?? event;
+        if (document) {
+          if (decoded['status'] is String && decoded['status'] != 'completed') {
+            throw const ChatRequestException('模型回复未完整完成，请检查输出长度和模型状态');
+          }
+          if (decoded['error'] != null) {
+            throw const ChatRequestException('模型服务未能完成本次回复');
+          }
+          finished = true;
+          final direct = decoded['output_text'];
+          if (direct is String) return [direct];
+          final output = decoded['output'];
+          if (output is List) {
+            final texts = <String>[];
+            for (final item in output.whereType<Map>()) {
+              final content = item['content'];
+              if (content is List) {
+                for (final part in content.whereType<Map>()) {
+                  final text = part['text'];
+                  if (text is String) texts.add(text);
+                  final refusal = part['refusal'];
+                  if (refusal is String) texts.add(refusal);
+                }
+              }
+            }
+            return texts;
+          }
+          return [];
+        }
+        if (type == 'response.completed' || type == 'response.done') {
+          finished = true;
+          return [];
+        }
+        if (type == 'response.incomplete' || type == 'response.failed') {
+          finished = true;
+          throw const ChatRequestException('模型回复未完整完成，请检查输出长度和模型状态');
+        }
+        if (type == 'response.output_text.delta' ||
+            type == 'response.refusal.delta') {
+          final delta = decoded['delta'];
+          return delta is String ? [delta] : [];
+        }
+        return [];
       default:
         final choices = decoded['choices'];
         if (choices is! List || choices.isEmpty) return [];

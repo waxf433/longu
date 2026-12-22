@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:dragonbone/call_options.dart';
 import 'package:dragonbone/chat_history_store.dart';
+import 'package:dragonbone/chat_session_store.dart';
 import 'package:dragonbone/main.dart';
 import 'package:dragonbone/model_profile_store.dart';
 import 'package:flutter/material.dart';
@@ -213,7 +214,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('second'));
     await tester.pumpAndSettle();
-    expect((await ModelProfileStore().loadActiveProfile())!.model, 'second');
+    expect((await ModelProfileStore().loadActiveProfile())!.model, 'gpt-5');
     expect(
       find.descendant(of: find.byType(AppBar), matching: find.text('second')),
       findsOneWidget,
@@ -238,5 +239,44 @@ void main() {
     expect(find.byTooltip('编辑渠道'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('model selection updates only the current session binding', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const sessions = ChatSessionStore();
+    final session = await sessions.create(
+      profileId: _profile.id,
+      model: 'gpt-5',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: HomeScreen(
+          themeMode: ThemeMode.dark,
+          onThemeModeChanged: (_) {},
+          sessionStore: sessions,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: find.byType(AppBar), matching: find.text('gpt-5')),
+    );
+    await tester.pumpAndSettle();
+    final model = find.text('second');
+    await tester.ensureVisible(model);
+    await tester.pumpAndSettle();
+    await tester.tap(model);
+    await tester.pumpAndSettle();
+
+    final snapshot = await sessions.load();
+    expect(snapshot.currentId, session.id);
+    expect(snapshot.current!.profileId, _profile.id);
+    expect(snapshot.current!.model, 'second');
+    expect((await ModelProfileStore().loadActiveProfile())!.model, 'gpt-5');
+    expect(tester.takeException(), isNull);
   });
 }

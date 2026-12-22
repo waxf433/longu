@@ -34,6 +34,14 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         rememberPetAction(intent)
         super.onCreate(savedInstanceState)
+        // Ask Android for the smoothest mode available to the app. This is a
+        // hint, not a forced refresh rate: devices without 120 Hz keep their
+        // native mode and the Flutter ticker still follows display vsync.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes = window.attributes.apply {
+                preferredRefreshRate = 120f
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

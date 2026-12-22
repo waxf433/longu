@@ -3,12 +3,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'chat_history_store.dart';
 import 'model_profile_store.dart';
 import 'runtime_dashboard.dart';
 import 'settings_ui.dart';
 
-enum HomeAction { models, settings, newChat }
+enum HomeAction { models, settings, sessions, newChat }
 
 /// Keep the original pointer sequence on the same surface until release.
 class PanelSwipe extends StatefulWidget {
@@ -46,6 +45,8 @@ class PanelSwipeState extends State<PanelSwipe>
     setState(() => _details = details);
     _settle(true);
   }
+
+  void close() => _settle(false);
 
   Future<void> _settle(
     bool open, {
@@ -329,52 +330,14 @@ class _ShortcutPanel extends StatelessWidget {
             children: [
               bar(
                 icon: Icons.add_comment_outlined,
-                title: '新对话',
-                subtitle: model?.model,
-                onTap: () => onAction(HomeAction.newChat),
-              ),
-              bar(
-                icon: Icons.notes_rounded,
                 title: '对话详情',
-                subtitle: model?.model ?? '未选择模型',
-                onTap: () => showModalBottomSheet<void>(
-                  context: context,
-                  showDragHandle: true,
-                  isScrollControlled: true,
-                  builder: (context) => SafeArea(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Text(
-                            '对话详情',
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                          const SizedBox(height: 16),
-                          Text('当前渠道：${model?.label ?? "未配置"}'),
-                          Text('当前模型：${model?.model ?? "未选择"}'),
-                          FutureBuilder<ChatHistorySnapshot>(
-                            future: const ChatHistoryStore().load(),
-                            builder: (_, snapshot) => Text(
-                              snapshot.hasError ||
-                                      snapshot.data?.recovered == true
-                                  ? '本机记录暂不可用'
-                                  : snapshot.hasData
-                                  ? '本机已保存 ${snapshot.data!.messages.length} 条消息'
-                                  : '正在读取本机记录…',
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
+                subtitle: '独立会话与历史记录',
+                onTap: () => onAction(HomeAction.sessions),
               ),
               bar(
                 icon: Icons.hub_outlined,
                 title: '我的模型',
-                subtitle: model?.model ?? '选择或管理模型',
+                subtitle: '当前会话：${model?.model ?? '选择模型'}',
                 onTap: () => onAction(HomeAction.models),
               ),
               for (final item in ShellPreview.values) expandable(item),

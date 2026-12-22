@@ -1,18 +1,27 @@
 import 'package:dragonbone/main.dart';
 import 'package:dragonbone/home_panels.dart';
+import 'package:dragonbone/chat_session_store.dart';
+import 'package:dragonbone/chat_history_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
-  Future<void> open(WidgetTester tester) async {
+  Future<void> open(
+    WidgetTester tester, {
+    ChatSessionStore sessionStore = const ChatSessionStore(),
+  }) async {
     await tester.binding.setSurfaceSize(const Size(360, 760));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       MaterialApp(
         theme: ThemeData.dark(),
-        home: HomeScreen(themeMode: ThemeMode.dark, onThemeModeChanged: (_) {}),
+        home: HomeScreen(
+          themeMode: ThemeMode.dark,
+          onThemeModeChanged: (_) {},
+          sessionStore: sessionStore,
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -29,6 +38,151 @@ void main() {
     await tester.tap(target);
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'home creates isolated conversations and opens the selected history',
+    (tester) async {
+      await open(tester);
+      await tester.tap(find.byTooltip('快捷功能'));
+      await tester.pumpAndSettle();
+      final drawer = find.byKey(const ValueKey('home-drawer'));
+      expect(
+        find.descendant(of: drawer, matching: find.text('新对话')),
+        findsNothing,
+      );
+      expect(find.text('我的模型'), findsOneWidget);
+      await tester.tap(find.text('对话详情'));
+      await tester.pumpAndSettle();
+      expect(find.text('对话详情'), findsOneWidget);
+      expect(find.text('新对话'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('新对话'));
+      await tester.pumpAndSettle();
+      final sessions = await const ChatSessionStore().load();
+      expect(sessions.sessions, hasLength(2));
+      expect(sessions.currentId, isNot(sessions.sessions.first.id));
+      expect(sessions.current!.messages, isEmpty);
+
+      await tester.tap(find.byTooltip('快捷功能'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('对话详情'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('新对话 1'));
+      await tester.pumpAndSettle();
+      final selected = await const ChatSessionStore().load();
+      expect(selected.currentId, selected.sessions.first.id);
+      expect(find.byKey(const ValueKey('home-drawer')), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'expanded history switches the main chat without mixing messages',
+    (tester) async {
+      const store = ChatSessionStore();
+      final first = await store.create(profileId: 'p1', model: 'alpha');
+      await store.saveSession(
+        first.copyWith(
+          messages: const [ChatHistoryMessage(text: '甲会话内容', isUser: true)],
+        ),
+      );
+      final second = await store.create(profileId: 'p2', model: 'beta');
+      await store.saveSession(
+        second.copyWith(
+          messages: const [ChatHistoryMessage(text: '乙会话内容', isUser: true)],
+        ),
+      );
+      await open(tester);
+      expect(find.text('乙会话内容'), findsWidgets);
+      await tester.tap(find.byTooltip('快捷功能'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('对话详情'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('展开会话详情').first);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find
+            .descendant(
+              of: find.byType(BottomSheet),
+              matching: find.text('甲会话内容'),
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('甲会话内容'), findsWidgets);
+      expect(find.text('乙会话内容'), findsNothing);
+      final snapshot = await store.load();
+      expect(snapshot.currentId, first.id);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('failed session save prevents switching away from current chat', (
+    tester,
+  ) async {
+    final store = _FailingSessionStore();
+    final first = await store.create();
+    await store.saveSession(
+      first.copyWith(
+        messages: const [ChatHistoryMessage(text: '旧会话', isUser: true)],
+      ),
+    );
+    final current = await store.create();
+    await store.saveSession(
+      current.copyWith(
+        messages: const [ChatHistoryMessage(text: '当前未能保存', isUser: true)],
+      ),
+    );
+    store.failWrites = true;
+
+    await open(tester, sessionStore: store);
+    await tester.tap(find.byTooltip('快捷功能'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('对话详情'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('展开会话详情').first);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find
+          .descendant(of: find.byType(BottomSheet), matching: find.text('旧会话'))
+          .first,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('当前未能保存'), findsWidgets);
+    expect(find.text('本机会话保存失败，请检查设备存储空间'), findsOneWidget);
+    final snapshot = await const ChatSessionStore().load();
+    expect(snapshot.currentId, current.id);
+    expect(snapshot.current!.messages.single.text, '当前未能保存');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('failed session save prevents creating a new conversation', (
+    tester,
+  ) async {
+    final store = _FailingSessionStore();
+    final current = await store.create();
+    await store.saveSession(
+      current.copyWith(
+        messages: const [ChatHistoryMessage(text: '未能保存的当前内容', isUser: true)],
+      ),
+    );
+    store.failWrites = true;
+
+    await open(tester, sessionStore: store);
+    await tester.tap(find.byTooltip('新对话'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('未能保存的当前内容'), findsWidgets);
+    expect(find.text('本机会话保存失败，请检查设备存储空间'), findsOneWidget);
+    final snapshot = await const ChatSessionStore().load();
+    expect(snapshot.currentId, current.id);
+    expect(snapshot.sessions, hasLength(1));
+    expect(snapshot.current!.messages.single.text, '未能保存的当前内容');
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'opposite sides hold the swapped panels and shortcuts expand independently',
@@ -217,4 +371,14 @@ void main() {
     expect(tester.getTopLeft(find.text('内容 5')).dy, lessThan(350));
     expect(tester.takeException(), isNull);
   });
+}
+
+class _FailingSessionStore extends ChatSessionStore {
+  bool failWrites = false;
+
+  @override
+  Future<void> saveSession(ChatSession session) {
+    if (failWrites) throw StateError('test write failure');
+    return super.saveSession(session);
+  }
 }

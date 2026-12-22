@@ -26,6 +26,10 @@ class ModelRoutes {
           return '/v1beta';
         }
         return path;
+      case 'responses':
+        path = path.replaceFirst(RegExp(r'/responses$'), '');
+        if (path.isEmpty && base.host == 'api.openai.com') return '/v1';
+        return path;
       default:
         path = path.replaceFirst(RegExp(r'/(chat/completions|models)$'), '');
         if (path.isEmpty && base.host == 'api.openai.com') return '/v1';
@@ -42,6 +46,7 @@ class ModelRoutes {
       'ollama' => 'chat',
       'gemini' =>
         'models/${Uri.encodeComponent(model.replaceFirst(RegExp(r'^models/'), ''))}:generateContent',
+      'responses' => 'responses',
       _ => 'chat/completions',
     };
     return base.replace(path: '$_root/$action');

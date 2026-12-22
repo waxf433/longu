@@ -77,6 +77,26 @@ void main() {
     expect(find.byType(SettingsScreen), findsOneWidget);
   });
 
+  testWidgets('settings exposes the local independent conversation list', (
+    tester,
+  ) async {
+    var opened = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsScreen(
+          themeMode: ThemeMode.system,
+          onThemeModeChanged: (_) {},
+          onOpenSessions: () async => opened = true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('会话与历史'));
+    await tester.pumpAndSettle();
+    expect(opened, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('narrow persona keeps field order and saves from rounded form', (
     tester,
   ) async {

@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:dragonbone/chat_history_store.dart';
+import 'package:dragonbone/chat_session_store.dart';
 import 'package:dragonbone/main.dart';
+import 'package:dragonbone/model_profile_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -61,6 +63,50 @@ void main() {
     expect(history.saves, hasLength(2));
     expect(find.byTooltip('发送'), findsOneWidget);
   });
+
+  testWidgets(
+    'historical session model is used without changing global default',
+    (tester) async {
+      final modelStore = await ModelProfileStore.open();
+      await modelStore.saveProfile(
+        const ModelProfile(
+          id: 'default-one',
+          label: '默认渠道',
+          protocol: 'openai',
+          endpoint: 'https://one.example/v1',
+          model: 'alpha',
+        ),
+      );
+      await modelStore.saveProfile(
+        const ModelProfile(
+          id: 'session-two',
+          label: '会话渠道',
+          protocol: 'openai',
+          endpoint: 'https://two.example/v1',
+          model: 'beta',
+        ),
+      );
+      const sessions = ChatSessionStore();
+      await sessions.create(profileId: 'session-two', model: 'beta');
+      final client = _CaptureClient();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChatScreen(
+            client: client,
+            historyStore: _History(),
+            sessionStore: sessions,
+            keyStore: _Keys(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await send(tester, '会话自己的请求');
+      expect(client.uri!.host, 'two.example');
+      expect(client.body!['model'], 'beta');
+      expect(await modelStore.loadActiveId(), 'default');
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('stop before text cancels and restores outgoing draft', (
     tester,
@@ -435,5 +481,21 @@ class _LegacyClient implements ChatClient {
     final reply = Completer<String>();
     replies.add(reply);
     return reply.future;
+  }
+}
+
+class _CaptureClient implements ChatClient {
+  Uri? uri;
+  Map<String, Object>? body;
+
+  @override
+  Future<String> complete(
+    Uri value,
+    String key,
+    Map<String, Object> payload,
+  ) async {
+    uri = value;
+    body = payload;
+    return '已收到';
   }
 }

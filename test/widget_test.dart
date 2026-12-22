@@ -420,7 +420,7 @@ void main() {
       expect(find.text('常用渠道'), findsOneWidget);
       expect(find.text('Google Gemini'), findsNothing);
       expect(find.text('准备加入'), findsNothing);
-      expect(find.text('自定义渠道'), findsNothing);
+      expect(find.text('自定义渠道'), findsOneWidget);
       await tester.tap(find.text('添加渠道'));
       await tester.pumpAndSettle();
       expect(find.text('常用渠道'), findsNothing);

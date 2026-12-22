@@ -12,6 +12,7 @@ import 'chat_client.dart';
 import 'chat_call_ui.dart';
 import 'call_options.dart';
 import 'chat_history_store.dart';
+import 'chat_session_store.dart';
 
 export 'chat_client.dart';
 
@@ -60,6 +61,19 @@ class _DragonboneAppState extends State<DragonboneApp> {
   Future<void> _restoreThemeMode() async {
     final preferences = await SharedPreferences.getInstance();
     final saved = preferences.getString('themeMode');
+    final onboardingComplete =
+        preferences.getBool('onboardingComplete') ?? false;
+    if (onboardingComplete) {
+      // Warm the local stores while the shell is still starting. This removes
+      // the first-message disk/configuration hitch without starting a root
+      // process or making a network request behind the user's back.
+      unawaited(
+        Future.wait<void>([
+          ModelProfileStore(preferences).loadProfiles().then<void>((_) {}),
+          const ChatSessionStore(preferences: null).load().then<void>((_) {}),
+        ]).then<void>((_) {}, onError: (Object _) {}),
+      );
+    }
     if (!mounted) return;
     setState(() {
       if (saved != null) {
@@ -68,7 +82,7 @@ class _DragonboneAppState extends State<DragonboneApp> {
           orElse: () => ThemeMode.system,
         );
       }
-      _onboardingComplete = preferences.getBool('onboardingComplete') ?? false;
+      _onboardingComplete = onboardingComplete;
       _ready = true;
     });
   }
@@ -145,9 +159,11 @@ class ChatScreen extends StatefulWidget {
     this.client = const DefaultChatClient(),
     this.keyStore = const SecureApiKeyStore(),
     this.historyStore = const ChatHistoryStore(),
+    this.sessionStore,
     this.voiceController,
     this.floating = false,
     this.homePanel,
+    this.closeHomePanel,
     this.welcome,
     this.onModelChanged,
     this.callAvatar,
@@ -156,9 +172,11 @@ class ChatScreen extends StatefulWidget {
   final ChatClient client;
   final ApiKeyStore keyStore;
   final ChatHistoryStore historyStore;
+  final ChatSessionStore? sessionStore;
   final VoiceController? voiceController;
   final bool floating;
   final ValueChanged<bool>? homePanel;
+  final VoidCallback? closeHomePanel;
   final Widget? welcome;
   final Widget? callAvatar;
   final ValueChanged<ModelProfile?>? onModelChanged;
@@ -174,6 +192,7 @@ class _ChatScreenState extends State<ChatScreen>
   bool _inCall = false;
   final _scroll = ScrollController();
   final _messages = <_ChatMessage>[];
+  final Map<String, _SessionDraft> _sessionDrafts = {};
   final _picker = ImagePicker();
   final _pendingImages = <ChatImage>[];
   bool _sending = false;
@@ -194,6 +213,8 @@ class _ChatScreenState extends State<ChatScreen>
   int _recognitionEpoch = 0;
   String? _lastSpeechError;
   ModelProfile? _currentModel;
+  ChatSessionSnapshot? _sessionSnapshot;
+  String? _sessionId;
   ChatPreferences _options = defaultChatPreferences;
   CallTrace? _trace;
 
@@ -238,8 +259,10 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   bool _switching = false;
+  bool _changingSession = false;
   bool _expanded = false;
   double _vertical = .45;
+  bool get _usesSessions => widget.sessionStore != null;
 
   @override
   void initState() {
@@ -252,11 +275,38 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   Future<void> _refreshModel() async {
+    final epoch = _historyEpoch;
+    final sessionId = _sessionId;
+    bool isCurrent() =>
+        mounted && epoch == _historyEpoch && sessionId == _sessionId;
     try {
+      if (_usesSessions && _sessionSnapshot?.current != null) {
+        final current = _sessionSnapshot!.current!;
+        if (current.profileId != null) {
+          final profiles = await ModelProfileStore.open().then(
+            (store) => store.loadProfiles(),
+          );
+          final profile = profiles
+              .where((item) => item.id == current.profileId)
+              .firstOrNull;
+          if (isCurrent()) {
+            setState(
+              () => _setChatModel(
+                profile == null
+                    ? null
+                    : current.model == null
+                    ? profile
+                    : profile.copyWith(model: current.model),
+              ),
+            );
+          }
+          return;
+        }
+      }
       final current = await ModelProfileStore().loadActiveProfile();
-      if (mounted) setState(() => _setChatModel(current));
+      if (isCurrent()) setState(() => _setChatModel(current));
     } catch (_) {
-      if (mounted) _notice('读取模型配置失败，请重新打开模型设置');
+      if (isCurrent()) _notice('读取模型配置失败，请重新打开模型设置');
     }
   }
 
@@ -271,31 +321,83 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   Future<void> _chooseModel() async {
-    if (_sending || _recognizing || _switching) return;
+    if (_sending || _recognizing || _switching || _changingSession) return;
     FocusScope.of(context).unfocus();
     setState(() => _switching = true);
     try {
       final store = await ModelProfileStore.open();
       final profiles = await store.loadProfiles();
-      final active = await store.loadActiveId();
+      var active = await store.loadActiveId();
+      final session = _usesSessions
+          ? _sessionSnapshot?.sessions
+                .where((item) => item.id == _sessionId)
+                .firstOrNull
+          : null;
+      if (session?.profileId != null) active = session!.profileId;
+      final pickerProfiles =
+          session?.profileId == null || session?.model == null
+          ? profiles
+          : profiles
+                .map(
+                  (item) => item.id == session!.profileId
+                      ? item.copyWith(model: session.model)
+                      : item,
+                )
+                .toList();
       if (!mounted) return;
       if (profiles.isEmpty) {
         await _manageModels();
         return;
       }
-      final choice = await pickModel(context, profiles, active);
+      final choice = await pickModel(context, pickerProfiles, active);
       if (!mounted || choice == null) return;
       if (choice.$1.isEmpty) {
         await _manageModels();
       } else {
-        final selected = await store.activateModel(choice.$1, choice.$2);
-        if (mounted) setState(() => _setChatModel(selected));
+        final profile = profiles
+            .where((item) => item.id == choice.$1)
+            .firstOrNull;
+        if (profile == null) throw StateError('Model profile no longer exists');
+        final selected = profile.copyWith(model: choice.$2);
+        if (_usesSessions && _sessionId != null) {
+          await _updateSessionBinding(selected);
+        } else {
+          final activated = await store.activateModel(choice.$1, choice.$2);
+          if (mounted) setState(() => _setChatModel(activated));
+        }
       }
     } catch (_) {
       if (mounted) _notice('切换模型失败，请检查已保存的模型');
     } finally {
       if (mounted) setState(() => _switching = false);
     }
+  }
+
+  Future<void> _updateSessionBinding(ModelProfile profile) async {
+    final id = _sessionId;
+    final store = widget.sessionStore;
+    if (id == null || store == null) return;
+    final current = _sessionSnapshot?.sessions
+        .where((session) => session.id == id)
+        .firstOrNull;
+    if (current == null) return;
+    final updated = current.copyWith(
+      profileId: profile.id,
+      model: profile.model,
+    );
+    await store.saveSession(updated);
+    if (!mounted) return;
+    final sessions = [...?_sessionSnapshot?.sessions];
+    final index = sessions.indexWhere((session) => session.id == id);
+    if (index >= 0) sessions[index] = updated;
+    setState(() {
+      _sessionSnapshot = ChatSessionSnapshot(
+        sessions: sessions,
+        currentId: id,
+        recovered: _sessionSnapshot?.recovered ?? false,
+      );
+      _setChatModel(profile);
+    });
   }
 
   @override
@@ -410,6 +512,49 @@ class _ChatScreenState extends State<ChatScreen>
   Future<void> _loadHistory() async {
     final epoch = _historyEpoch;
     try {
+      if (_usesSessions) {
+        final snapshot = await widget.sessionStore!.load();
+        if (!mounted || epoch != _historyEpoch) return;
+        var current = snapshot.current;
+        if (current == null) {
+          final active = await ModelProfileStore().loadActiveProfile();
+          current = await widget.sessionStore!.create(
+            profileId: active?.id,
+            model: active?.model,
+          );
+          final refreshed = await widget.sessionStore!.load();
+          current = refreshed.current ?? current;
+          _sessionSnapshot = refreshed;
+        } else {
+          _sessionSnapshot = snapshot;
+          if (current.profileId == null) {
+            final active = await ModelProfileStore().loadActiveProfile();
+            if (active != null) {
+              current = current.copyWith(
+                profileId: active.id,
+                model: active.model,
+              );
+              await widget.sessionStore!.saveSession(current);
+              _sessionSnapshot = await widget.sessionStore!.load();
+            }
+          }
+        }
+        final profile = await _profileForSession(current);
+        if (!mounted || epoch != _historyEpoch) return;
+        setState(() {
+          _sessionId = current!.id;
+          _messages
+            ..clear()
+            ..addAll(current.messages.map(_fromHistoryMessage));
+          _setChatModel(profile);
+          _historyReady = true;
+          if (snapshot.recovered) {
+            _historyStatus = '本机会话记录损坏，已恢复为空会话';
+          }
+        });
+        _scrollToLatest();
+        return;
+      }
       final snapshot = await widget.historyStore.load();
       if (!mounted || epoch != _historyEpoch) return;
       setState(() {
@@ -438,6 +583,26 @@ class _ChatScreenState extends State<ChatScreen>
     }
   }
 
+  _ChatMessage _fromHistoryMessage(ChatHistoryMessage message) => _ChatMessage(
+    message.text,
+    message.isUser,
+    imageCount: message.imageCount,
+    interrupted: message.interrupted,
+  );
+
+  Future<ModelProfile?> _profileForSession(ChatSession session) async {
+    final store = await ModelProfileStore.open();
+    final profiles = await store.loadProfiles();
+    if (session.profileId == null) return store.loadActiveProfile();
+    final profile = profiles
+        .where((item) => item.id == session.profileId)
+        .firstOrNull;
+    if (profile == null) return null;
+    if (session.model == null || session.model!.isEmpty) return profile;
+    if (!profile.availableModels.contains(session.model)) return null;
+    return profile.copyWith(model: session.model);
+  }
+
   List<ChatHistoryMessage> _historySnapshot() => [
     for (final message in _messages)
       ChatHistoryMessage(
@@ -448,18 +613,56 @@ class _ChatScreenState extends State<ChatScreen>
       ),
   ];
 
-  Future<void> _saveHistory() async {
-    if (!_historyReady) return;
+  String _sessionTitle(List<ChatHistoryMessage> messages) {
+    final first = messages
+        .where((message) => message.isUser && message.text.trim().isNotEmpty)
+        .firstOrNull
+        ?.text
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (first == null || first.isEmpty) return '新对话';
+    return first.length > 24 ? '${first.substring(0, 24)}…' : first;
+  }
+
+  Future<bool> _saveHistory() async {
+    if (!_historyReady) return true;
     final epoch = _historyEpoch;
     final snapshot = _historySnapshot();
     // Enqueue immediately in the store's cross-instance queue. Deferring this
     // call can let a reopened screen load before dispose's final partial save.
     try {
-      await widget.historyStore.save(snapshot);
+      if (_usesSessions && _sessionId != null) {
+        final current = _sessionSnapshot?.sessions
+            .where((session) => session.id == _sessionId)
+            .firstOrNull;
+        if (current != null) {
+          final updated = current.copyWith(
+            messages: snapshot,
+            title: current.title == '新对话'
+                ? _sessionTitle(snapshot)
+                : current.title,
+          );
+          await widget.sessionStore!.saveSession(updated);
+          if (mounted && epoch == _historyEpoch) {
+            final sessions = [...?_sessionSnapshot?.sessions];
+            final index = sessions.indexWhere((item) => item.id == updated.id);
+            if (index >= 0) sessions[index] = updated;
+            _sessionSnapshot = ChatSessionSnapshot(
+              sessions: sessions,
+              currentId: updated.id,
+              recovered: _sessionSnapshot?.recovered ?? false,
+            );
+          }
+        }
+      } else {
+        await widget.historyStore.save(snapshot);
+      }
+      return true;
     } catch (_) {
       if (mounted && !_disposed && epoch == _historyEpoch) {
         setState(() => _historyStatus = '本机会话保存失败，请检查设备存储空间');
       }
+      return false;
     }
   }
 
@@ -478,7 +681,7 @@ class _ChatScreenState extends State<ChatScreen>
     _cancellation?.cancel();
     final hadActiveTurn = _outgoing != null || _partial != null;
     _settleInterruptedTurn(restoreDraft: false);
-    if (hadActiveTurn) _saveHistory();
+    if (hadActiveTurn) unawaited(_saveHistory());
     _input.dispose();
     _focus.dispose();
     _scroll.dispose();
@@ -545,6 +748,7 @@ class _ChatScreenState extends State<ChatScreen>
   }) async {
     final text = voiceText ?? _input.text.trim();
     if (!_historyReady ||
+        _changingSession ||
         _switching ||
         _sending ||
         _recognizing ||
@@ -561,7 +765,19 @@ class _ChatScreenState extends State<ChatScreen>
       final prefs = await SharedPreferences.getInstance();
       if (!_isCurrent(epoch)) return;
       final profileStore = await ModelProfileStore.open();
-      final profile = await profileStore.loadActiveProfile();
+      ModelProfile? profile;
+      if (_usesSessions && _sessionId != null) {
+        final session = _sessionSnapshot?.sessions
+            .where((item) => item.id == _sessionId)
+            .firstOrNull;
+        profile = session == null ? null : await _profileForSession(session);
+        if (session?.profileId != null && profile == null) {
+          _modelError('当前会话绑定的模型已失效，请重新选择模型');
+          return;
+        }
+      } else {
+        profile = await profileStore.loadActiveProfile();
+      }
       if (!_isCurrent(epoch)) return;
       if (expected != null && profile != expected) return;
       if (profile != _currentModel) setState(() => _setChatModel(profile));
@@ -640,7 +856,7 @@ class _ChatScreenState extends State<ChatScreen>
         }
         _followLatest = true;
       });
-      _saveHistory();
+      unawaited(_saveHistory());
       _scrollToLatest(force: true);
       final body = <String, Object>{
         'model': model,
@@ -701,12 +917,12 @@ class _ChatScreenState extends State<ChatScreen>
       _trace = null;
       _outgoing = null;
       _partial = null;
-      _saveHistory();
+      unawaited(_saveHistory());
       _scrollToLatest();
     } catch (error) {
       if (!_isCurrent(epoch)) return;
       setState(() => _settleInterruptedTurn(restoreDraft: voiceText == null));
-      _saveHistory();
+      unawaited(_saveHistory());
       if (error is! ChatRequestCancelled) {
         _modelError(
           error is ChatRequestException ? error.message : '请求未完成，请检查网络和模型服务设置',
@@ -755,12 +971,230 @@ class _ChatScreenState extends State<ChatScreen>
       _settleInterruptedTurn(restoreDraft: !_inCall);
       _sending = false;
     });
-    _saveHistory();
+    unawaited(_saveHistory());
+  }
+
+  Future<void> _createSession() async {
+    final store = widget.sessionStore;
+    if (store == null || _changingSession) return;
+    _changingSession = true;
+    try {
+      if (_sending) _stop();
+      if (_recognizing) _cancelRecognition();
+      _stashDraft(_sessionId);
+      if (!await _saveHistory()) return;
+      if (!mounted) return;
+      _focus.unfocus();
+      ++_requestEpoch;
+      ++_historyEpoch;
+      _cancellation?.cancel();
+      _cancellation = null;
+      _settleInterruptedTurn(restoreDraft: false);
+      final created = await store.create(
+        profileId: _currentModel?.id,
+        model: _currentModel?.model,
+      );
+      if (!mounted) return;
+      final snapshot = await store.load();
+      if (!mounted) return;
+      setState(() {
+        _sessionSnapshot = snapshot;
+        _sessionId = created.id;
+        _messages.clear();
+        _restoreDraft(created.id);
+        _historyReady = true;
+        _historyStatus = null;
+        _sending = false;
+      });
+      _focus.requestFocus();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _historyStatus = '新建会话失败，当前内容已保留，请重试');
+      }
+    } finally {
+      _changingSession = false;
+    }
+  }
+
+  Future<void> _switchSession(String id) async {
+    final store = widget.sessionStore;
+    if (store == null || id == _sessionId || _changingSession) return;
+    final target = _sessionSnapshot?.sessions
+        .where((session) => session.id == id)
+        .firstOrNull;
+    if (target == null) return;
+    _changingSession = true;
+    final epoch = ++_historyEpoch;
+    try {
+      if (_sending) _stop();
+      if (_recognizing) _cancelRecognition();
+      _stashDraft(_sessionId);
+      _focus.unfocus();
+      if (!await _saveHistory()) return;
+      if (!mounted || epoch != _historyEpoch) return;
+      setState(() => _historyReady = false);
+      final profile = await _profileForSession(target);
+      if (!mounted || epoch != _historyEpoch) return;
+      await store.select(id);
+      if (!mounted || epoch != _historyEpoch) return;
+      setState(() {
+        _sessionId = target.id;
+        _messages
+          ..clear()
+          ..addAll(target.messages.map(_fromHistoryMessage));
+        _restoreDraft(target.id);
+        _setChatModel(profile);
+        _sessionSnapshot = ChatSessionSnapshot(
+          sessions: _sessionSnapshot!.sessions,
+          currentId: id,
+          recovered: _sessionSnapshot!.recovered,
+        );
+        _historyReady = true;
+        _historyStatus = profile == null && target.profileId != null
+            ? '当前会话的模型已失效，请重新选择模型'
+            : null;
+      });
+      _scrollToLatest(force: true);
+    } catch (_) {
+      if (mounted && epoch == _historyEpoch) {
+        setState(() => _historyStatus = '切换会话失败，当前内容已保留，请重试');
+      }
+    } finally {
+      if (mounted && !_historyReady) {
+        setState(() => _historyReady = true);
+      }
+      _changingSession = false;
+    }
+  }
+
+  void _stashDraft(String? id) {
+    if (!_usesSessions || id == null) return;
+    _sessionDrafts[id] = _SessionDraft(
+      _input.text,
+      List<ChatImage>.unmodifiable(_pendingImages),
+    );
+  }
+
+  void _restoreDraft(String id) {
+    final draft = _sessionDrafts[id];
+    _input.value = TextEditingValue(
+      text: draft?.text ?? '',
+      selection: TextSelection.collapsed(offset: draft?.text.length ?? 0),
+    );
+    _pendingImages
+      ..clear()
+      ..addAll(draft?.images ?? const []);
+  }
+
+  Future<void> _openSessionDetails() async {
+    if (!_usesSessions) return;
+    final snapshot = _sessionSnapshot ?? await widget.sessionStore!.load();
+    if (!mounted) return;
+    _sessionSnapshot ??= snapshot;
+    final expanded = <String>{?_sessionId};
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheet) => StatefulBuilder(
+        builder: (sheet, update) => SafeArea(
+          child: SizedBox(
+            height: MediaQuery.sizeOf(sheet).height * .72,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+              children: [
+                Text('对话详情', style: Theme.of(sheet).textTheme.titleLarge),
+                const SizedBox(height: 8),
+                Text(
+                  '每个新对话独立保存，可随时切换模型继续历史内容。',
+                  style: Theme.of(sheet).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                for (final (index, session) in snapshot.sessions.indexed)
+                  Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      children: [
+                        ListTile(
+                          key: ValueKey('session-${session.id}'),
+                          leading: Icon(
+                            session.id == _sessionId
+                                ? Icons.radio_button_checked_rounded
+                                : Icons.chat_bubble_outline_rounded,
+                          ),
+                          title: Text(
+                            session.title == '新对话'
+                                ? '新对话 ${index + 1}'
+                                : session.title,
+                          ),
+                          subtitle: Text(
+                            '${session.messages.length} 条消息 · ${session.model ?? '未选择模型'}',
+                          ),
+                          trailing: IconButton(
+                            tooltip: expanded.contains(session.id)
+                                ? '收起会话详情'
+                                : '展开会话详情',
+                            onPressed: () => update(() {
+                              if (expanded.contains(session.id)) {
+                                expanded.remove(session.id);
+                              } else {
+                                expanded.add(session.id);
+                              }
+                            }),
+                            icon: Icon(
+                              expanded.contains(session.id)
+                                  ? Icons.expand_less_rounded
+                                  : Icons.expand_more_rounded,
+                            ),
+                          ),
+                          onTap: () async {
+                            Navigator.pop(sheet);
+                            widget.closeHomePanel?.call();
+                            await _switchSession(session.id);
+                          },
+                        ),
+                        if (expanded.contains(session.id))
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Text('模型：${session.model ?? '未选择'}'),
+                                for (final message in session.messages.take(4))
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 5),
+                                    child: Text(
+                                      '${message.isUser ? '你' : '龙骨'}：${message.text.isEmpty ? '（图片消息）' : message.text}',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(sheet)
+                                          .textTheme
+                                          .bodySmall,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _confirmClear({bool newChat = false}) async {
-    if (newChat && _messages.isEmpty && !_sending) {
+    if (newChat && !_usesSessions && _messages.isEmpty && !_sending) {
       _focus.requestFocus();
+      return;
+    }
+    if (newChat && _usesSessions) {
+      await _createSession();
       return;
     }
     final confirmed = await showDialog<bool>(
@@ -800,7 +1234,25 @@ class _ChatScreenState extends State<ChatScreen>
       _historyStatus = null;
     });
     try {
-      await widget.historyStore.clear();
+      if (_usesSessions && _sessionId != null) {
+        final current = _sessionSnapshot?.sessions
+            .where((session) => session.id == _sessionId)
+            .firstOrNull;
+        if (current != null) {
+          final cleared = current.copyWith(messages: const []);
+          await widget.sessionStore!.saveSession(cleared);
+          final sessions = [...?_sessionSnapshot?.sessions];
+          final index = sessions.indexWhere((item) => item.id == cleared.id);
+          if (index >= 0) sessions[index] = cleared;
+          _sessionSnapshot = ChatSessionSnapshot(
+            sessions: sessions,
+            currentId: cleared.id,
+            recovered: _sessionSnapshot?.recovered ?? false,
+          );
+        }
+      } else {
+        await widget.historyStore.clear();
+      }
     } catch (_) {
       if (mounted && !_disposed && epoch == _historyEpoch) {
         setState(() => _historyStatus = '本机会话清除失败，请稍后重试');
@@ -1127,7 +1579,11 @@ class _ChatScreenState extends State<ChatScreen>
             Icons.phone_outlined,
             _sending || _recognizing || _switching ? null : _openVoiceCall,
           ),
-          action('新对话', Icons.edit_square, () => _confirmClear(newChat: true)),
+          action(
+            '新对话',
+            Icons.edit_square,
+            _changingSession ? null : () => _confirmClear(newChat: true),
+          ),
         ],
       ),
     );
@@ -1457,6 +1913,13 @@ class VoiceInfoScreen extends StatelessWidget {
   );
 }
 
+class _SessionDraft {
+  const _SessionDraft(this.text, this.images);
+
+  final String text;
+  final List<ChatImage> images;
+}
+
 class _ChatMessage {
   const _ChatMessage(
     this.text,
@@ -1611,10 +2074,12 @@ class HomeScreen extends StatefulWidget {
     super.key,
     required this.themeMode,
     required this.onThemeModeChanged,
+    this.sessionStore = const ChatSessionStore(),
   });
 
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
+  final ChatSessionStore sessionStore;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -1640,6 +2105,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         builder: (_) => SettingsScreen(
           themeMode: widget.themeMode,
           onThemeModeChanged: widget.onThemeModeChanged,
+          onOpenSessions: () async {
+            if (mounted) await _chat.currentState?._openSessionDetails();
+          },
         ),
       ),
     );
@@ -1655,12 +2123,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _drawers.currentState?.open(details);
   }
 
+  void _closePanel() => _drawers.currentState?.close();
+
   Future<void> _onPanelAction(HomeAction action) async {
     switch (action) {
       case HomeAction.models:
         await _chat.currentState?._chooseModel();
       case HomeAction.settings:
         await _openSettings();
+      case HomeAction.sessions:
+        await _chat.currentState?._openSessionDetails();
       case HomeAction.newChat:
         await _chat.currentState?._confirmClear(newChat: true);
     }
@@ -1851,7 +2323,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     petCard: _petCard(context),
     child: ChatScreen(
       key: _chat,
+      sessionStore: widget.sessionStore,
       homePanel: _panel,
+      closeHomePanel: _closePanel,
       onModelChanged: (profile) {
         if (mounted && _homeModel != profile) {
           setState(() => _homeModel = profile);
@@ -1976,10 +2450,12 @@ class SettingsScreen extends StatefulWidget {
     super.key,
     required this.themeMode,
     required this.onThemeModeChanged,
+    this.onOpenSessions,
   });
 
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
+  final Future<void> Function()? onOpenSessions;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -1988,6 +2464,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   String _modelStatus = '读取中';
   String _personaStatus = '读取中';
+  String _sessionStatus = '读取中';
   bool _search = false;
   String _query = '';
   bool _matches(String value) => value.toLowerCase().contains(_query);
@@ -2001,6 +2478,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadStatuses() async {
     final prefs = await SharedPreferences.getInstance();
     final profile = await ModelProfileStore(prefs).loadActiveProfile();
+    final sessions = await const ChatSessionStore().load();
     if (!mounted) return;
     setState(() {
       _modelStatus = profile != null && profile.model.isNotEmpty
@@ -2011,6 +2489,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               (prefs.getString('persona.memory')?.isNotEmpty ?? false)
           ? '已设置'
           : '尚未设置';
+      _sessionStatus = '${sessions.sessions.length} 个本地会话';
     });
   }
 
@@ -2065,6 +2544,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         '外观主题亮色暗色自动夜间',
                         '在线模型我的模型分组渠道服务密钥api key',
                         '人格与记忆名字称呼',
+                        '会话与历史对话记忆独立模型',
                         '语音输入与朗读',
                         '悬浮桌宠外观互动刷新帧率',
                         '权限管理悬浮窗',
@@ -2077,7 +2557,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       child: Text('没有匹配的设置', textAlign: TextAlign.center),
                     ),
                   _SettingsSection(
-                    title: 'AI 与个性',
+                    title: 'AI',
                     rows: [
                       if (_matches('在线模型我的模型分组渠道服务密钥api key'))
                         _SettingsEntry(
@@ -2095,10 +2575,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           status: _personaStatus,
                           onTap: () => _openDetail(context, '人格与记忆'),
                         ),
+                      if (_matches('会话与历史对话记忆独立模型'))
+                        _SettingsEntry(
+                          icon: Icons.forum_outlined,
+                          title: '会话与历史',
+                          subtitle: '独立会话、历史内容和当前会话模型',
+                          status: _sessionStatus,
+                          onTap: () async {
+                            Navigator.pop(context);
+                            await widget.onOpenSessions?.call();
+                          },
+                        ),
                     ],
                   ),
                   _SettingsSection(
-                    title: '桌宠与语音',
+                    title: '外观与声音',
                     rows: [
                       if (_matches('语音输入与朗读'))
                         _SettingsEntry(
@@ -2127,7 +2618,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                   _SettingsSection(
-                    title: '手机与环境',
+                    title: '手机',
                     rows: [
                       if (_matches('权限管理悬浮窗'))
                         _SettingsEntry(
@@ -2141,27 +2632,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                           ),
                         ),
+                    ],
+                  ),
+                  _SettingsSection(
+                    title: '系统',
+                    rows: [
                       if (_matches('root / sui'))
                         _SettingsEntry(
                           icon: Icons.shield_outlined,
                           title: 'Root / Sui',
-                          subtitle: '查看身份与授权状态',
-                          status: '未连接',
+                          subtitle: 'Root 与 Sui 分开显示；仅在本机权限桥接接入后可用',
+                          status: '尚未接入',
                           onTap: () => _openDetail(context, 'Root / Sui'),
                         ),
                       if (_matches('linux 环境chroot'))
                         _SettingsEntry(
                           icon: Icons.terminal_rounded,
-                          title: 'Linux 环境',
-                          subtitle: '本机 chroot 与手动挂载目录',
-                          status: '尚未接入',
+                          title: '本机引擎',
+                          subtitle: 'Root chroot、手动挂载与本机任务',
+                          status: '等待受控后端',
                           onTap: () => _openDetail(context, 'Linux 环境'),
                         ),
-                    ],
-                  ),
-                  _SettingsSection(
-                    title: '其他',
-                    rows: [
                       if (_matches('关于版本许可'))
                         _SettingsEntry(
                           icon: Icons.info_outline_rounded,
@@ -2385,14 +2876,36 @@ class SettingsDetailScreen extends StatelessWidget {
     if (title == '在线模型') return const ModelSettingsScreen();
     if (title == '人格与记忆') return const PersonaSettingsScreen();
     final isAbout = title == '关于';
+    final rootStatus = title == 'Root / Sui';
+    final linuxStatus = title == 'Linux 环境';
     return SettingsPageFrame(
       title: title,
       children: [
         SettingsGroup(
-          title: isAbout ? '龙骨 · Dragonbone' : '$title尚未接入',
-          icon: isAbout ? Icons.info_outline_rounded : Icons.tune_rounded,
+          title: isAbout
+              ? '龙骨 · Dragonbone'
+              : rootStatus
+              ? '本机权限状态'
+              : linuxStatus
+              ? '本机 Linux 引擎'
+              : '$title尚未接入',
+          icon: isAbout
+              ? Icons.info_outline_rounded
+              : rootStatus
+              ? Icons.shield_outlined
+              : linuxStatus
+              ? Icons.terminal_rounded
+              : Icons.tune_rounded,
           children: [
-            Text(isAbout ? '独立的 Android 桌宠与 AI 助手。' : '该功能尚未启用；不会在后台索取相关权限。'),
+            Text(
+              isAbout
+                  ? '独立的 Android 桌宠与 AI 助手。'
+                  : rootStatus
+                  ? 'Root 与 Sui/Shizuku 是不同授权通道。目前尚未接入受控 Root broker 或 Sui bridge；不会探测、请求 su 授权或执行系统命令。'
+                  : linuxStatus
+                  ? 'Dragonbone 尚未接入 Root chroot 管理，因此无法确认引擎是否已安装或运行；启动时不会伪报引擎状态，也不会自动调用 su。接入后会默认不挂载 Android 用户目录，并逐项显示手动挂载范围。'
+                  : '该功能尚未启用；不会在后台索取相关权限。',
+            ),
           ],
         ),
         if (isAbout) ...[
@@ -2907,6 +3420,12 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
                     ),
                     if (active != null)
                       Text(
+                        '新对话默认模型（上次选择）',
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: colors.onSurfaceVariant),
+                      ),
+                    if (active != null)
+                      Text(
                         '${active.label} · ${active.protocol}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -2920,6 +3439,12 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
           ),
         ),
         const SizedBox(height: 16),
+        Text(
+          '自定义渠道',
+          style: Theme.of(context).textTheme.titleMedium
+              ?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 8),
         ModelGroups(
           profiles: _profiles,
           activeId: _activeProfileId,
@@ -3054,6 +3579,10 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
+                DropdownMenuItem(
+                  value: 'responses',
+                  child: Text('OpenAI Responses API'),
+                ),
                 DropdownMenuItem(value: 'gemini', child: Text('Google Gemini')),
                 DropdownMenuItem(value: 'ollama', child: Text('Ollama 本地服务')),
               ],
@@ -3077,6 +3606,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
                 labelText: 'API Base URL',
                 hintText: switch (_protocol) {
                   'anthropic' => 'https://api.anthropic.com',
+                  'responses' => 'https://api.openai.com/v1',
                   'gemini' =>
                     'https://generativelanguage.googleapis.com/v1beta',
                   'ollama' => 'http://127.0.0.1:11434',

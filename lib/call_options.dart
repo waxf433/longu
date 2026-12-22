@@ -36,7 +36,7 @@ enum ThinkingApi {
         if (RegExp(r'^claude-(3-7|opus-4|sonnet-4|haiku-4)').hasMatch(model)) {
           return anthropic;
         }
-      case 'openai':
+      case 'openai' || 'responses':
         if (model.startsWith('deepseek-v4') ||
             model.startsWith('deepseek-v3.2') ||
             model == 'deepseek-chat') {

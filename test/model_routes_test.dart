@@ -37,6 +37,7 @@ void main() {
         ('openai', '/proxy/models', '/proxy/chat/completions', '/proxy/models'),
         ('ollama', '/local/api/chat', '/local/api/chat', '/local/api/tags'),
         ('ollama', '/api', '/api/chat', '/api/tags'),
+        ('responses', '/v1/responses', '/v1/responses', '/v1/models'),
         (
           'gemini',
           '/v1beta/models/old:streamGenerateContent',
@@ -108,6 +109,7 @@ void main() {
       '{"candidates":[{"content":{"parts":[{"text":"成功"}]},"finishReason":"STOP"}]}',
     ),
     ('ollama', '{"message":{"content":"成功"},"done":true}'),
+    ('responses', '{"output_text":"成功"}'),
   ]) {
     test(
       '$protocol accepts a single non-streaming reply even without a content-type',
@@ -159,4 +161,105 @@ void main() {
       expect(posts, 1);
     },
   );
+
+  test(
+    'Responses API uses the responses route and parses streamed text',
+    () async {
+      http.Request? request;
+      final client = DefaultChatClient(
+        clientFactory: () => MockClient((value) async {
+          request = value;
+          return http.Response.bytes(
+            utf8.encode(
+              'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Hi"}\n\n'
+              'event: response.completed\ndata: {"type":"response.completed"}\n\n',
+            ),
+            200,
+            headers: {'content-type': 'text/event-stream'},
+          );
+        }),
+      );
+      final body = _request('responses');
+      final response = await client.complete(
+        ModelRoutes(
+          Uri.parse('https://example.com/v1'),
+          'responses',
+        ).chat('unit'),
+        'private-test-key',
+        body,
+      );
+      expect(response, 'Hi');
+      expect(request!.url.path, '/v1/responses');
+      expect(request!.headers['authorization'], 'Bearer private-test-key');
+      final payload = jsonDecode(request!.body) as Map;
+      expect(payload['model'], 'unit');
+      expect((payload['input'] as List).single['content'], '你好');
+    },
+  );
+
+  test('Responses incomplete events fail after output_text.done', () async {
+    final client = DefaultChatClient(
+      clientFactory: () => MockClient(
+        (_) async => http.Response.bytes(
+          utf8.encode(
+            'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}\n\n'
+            'event: response.output_text.done\ndata: {"type":"response.output_text.done","text":"partial"}\n\n'
+            'event: response.incomplete\ndata: {"type":"response.incomplete","response":{"status":"incomplete"}}\n\n',
+          ),
+          200,
+          headers: {'content-type': 'text/event-stream'},
+        ),
+      ),
+    );
+    await expectLater(
+      client.complete(
+        Uri.parse('https://example.com/v1/responses'),
+        'test',
+        _request('responses'),
+      ),
+      throwsA(isA<ChatRequestException>()),
+    );
+  });
+
+  test('Responses non-streaming incomplete JSON is not success', () async {
+    final client = DefaultChatClient(
+      clientFactory: () => MockClient(
+        (_) async => http.Response(
+          '{"status":"incomplete","output_text":"只回答了一半"}',
+          200,
+        ),
+      ),
+    );
+    await expectLater(
+      client.complete(
+        Uri.parse('https://example.com/v1/responses'),
+        'test',
+        _request('responses'),
+      ),
+      throwsA(isA<ChatRequestException>()),
+    );
+  });
+
+  test('Responses refusal deltas are shown to the user', () async {
+    final client = DefaultChatClient(
+      clientFactory: () => MockClient(
+        (_) async => http.Response.bytes(
+          utf8.encode(
+            'event: response.refusal.delta\ndata: {"type":"response.refusal.delta","delta":"我不能帮助这个请求"}\n\n'
+            'event: response.completed\ndata: {"type":"response.completed"}\n\n',
+          ),
+          200,
+          headers: {'content-type': 'text/event-stream'},
+        ),
+      ),
+    );
+    expect(
+      await client.complete(
+        Uri.parse('https://example.com/v1/responses'),
+        'test',
+        _request('responses'),
+      ),
+      '我不能帮助这个请求',
+    );
+  });
 }
