@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'call_options.dart';
-import 'home_panels.dart';
 import 'model_profile_store.dart';
 import 'settings_ui.dart';
 
@@ -43,80 +42,177 @@ class _CallOptionsSheetState extends State<CallOptionsSheet> {
     return Theme(
       data: settingsTheme(theme),
       child: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * .86,
+          ),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Text('调用设置', style: theme.textTheme.titleLarge),
-              const SizedBox(height: 14),
-              Card(
-                margin: EdgeInsets.zero,
-                child: ListTile(
-                  leading: const Icon(Icons.hub_outlined),
-                  title: Text(profile?.model ?? '选择模型'),
-                  subtitle: profile == null
-                      ? null
-                      : Text('${profile.label} · ${profile.protocol}'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: widget.onPick,
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(18, 2, 18, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          CircleAvatar(
+                            backgroundColor: theme.colorScheme.primaryContainer,
+                            foregroundColor:
+                                theme.colorScheme.onPrimaryContainer,
+                            child: const Icon(Icons.tune_rounded),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('调用设置', style: theme.textTheme.titleLarge),
+                                Text(
+                                  '仅影响当前聊天窗口',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      Card(
+                        margin: EdgeInsets.zero,
+                        clipBehavior: Clip.antiAlias,
+                        child: ListTile(
+                          leading: const Icon(Icons.hub_outlined),
+                          title: Text(
+                            profile?.model ?? '选择模型',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: profile == null
+                              ? const Text('当前没有选中模型')
+                              : Text('${profile.label} · ${profile.protocol}'),
+                          trailing: const Icon(Icons.swap_horiz_rounded),
+                          onTap: widget.onPick,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      _section(
+                        context,
+                        icon: Icons.psychology_alt_outlined,
+                        title: '思考模式',
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                for (final mode in api.modes)
+                                  ChoiceChip(
+                                    label: Text(mode.label),
+                                    selected: _thinking == mode,
+                                    onSelected: (_) =>
+                                        setState(() => _thinking = mode),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              api == ThinkingApi.automatic
+                                  ? '该型号没有可识别的调节参数，将沿用服务端默认行为。'
+                                  : '具体参数受服务商实现影响；更高思考级别可能增加耗时和费用。',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      _section(
+                        context,
+                        icon: Icons.forum_outlined,
+                        title: '发送内容',
+                        child: Column(
+                          children: [
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text('携带对话上下文'),
+                              subtitle: const Text('关闭后仅发送本次消息和附件'),
+                              value: _history,
+                              onChanged: (value) =>
+                                  setState(() => _history = value),
+                            ),
+                            const Divider(height: 1),
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text('使用人格与记忆'),
+                              subtitle: const Text('关闭后不附加已保存的人格提示'),
+                              value: _persona,
+                              onChanged: (value) =>
+                                  setState(() => _persona = value),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-              const SizedBox(height: 18),
-              Text('思考模式', style: theme.textTheme.titleSmall),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  for (final mode in api.modes)
-                    ChoiceChip(
-                      label: Text(mode.label),
-                      selected: _thinking == mode,
-                      onSelected: (_) => setState(() => _thinking = mode),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                api == ThinkingApi.automatic
-                    ? '未识别到可调参数，沿用模型默认行为。'
-                    : '服务商支持的模式可能不同，额外思考可能增加耗时和费用。',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 12),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: () => Navigator.pop(context, (
+                      thinking: _thinking,
+                      history: _history,
+                      persona: _persona,
+                    )),
+                    icon: const Icon(Icons.check_rounded),
+                    label: const Text('应用到当前对话'),
+                  ),
                 ),
-              ),
-              const Divider(height: 28),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('携带对话上下文'),
-                subtitle: const Text('关闭后仅发送本次消息和附件'),
-                value: _history,
-                onChanged: (value) => setState(() => _history = value),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('使用人格与记忆'),
-                value: _persona,
-                onChanged: (value) => setState(() => _persona = value),
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('计划模式'),
-                trailing: const Text('预览'),
-                onTap: () => showShellPreview(context, ShellPreview.plan),
-              ),
-              const SizedBox(height: 10),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, (
-                  thinking: _thinking,
-                  history: _history,
-                  persona: _persona,
-                )),
-                child: const Text('应用到当前对话'),
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _section(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    required Widget child,
+  }) {
+    final theme = Theme.of(context);
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 19, color: theme.colorScheme.primary),
+                const SizedBox(width: 8),
+                Text(
+                  title,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            child,
+          ],
         ),
       ),
     );

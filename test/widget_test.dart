@@ -29,19 +29,19 @@ void main() {
     expect(find.text('权限在需要时再开启'), findsOneWidget);
     await tester.tap(find.text('进入龙骨'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('启用悬浮桌宠'));
-    expect(find.text('启用悬浮桌宠'), findsOneWidget);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(find.text('启用悬浮桌宠'), findsNothing);
   });
 
-  testWidgets('home focuses on the pet without permission introductions', (
+  testWidgets('home opens directly to chat without extra intro cards', (
     tester,
   ) async {
     await tester.pumpWidget(const DragonboneApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('龙骨'), findsWidgets);
-    await tester.ensureVisible(find.text('启用悬浮桌宠'));
-    expect(find.text('启用悬浮桌宠'), findsOneWidget);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(find.text('龙骨'), findsNothing);
+    expect(find.text('启用悬浮桌宠'), findsNothing);
     expect(find.text('语音唤醒'), findsNothing);
     expect(find.text('能力状态'), findsNothing);
     expect(find.text('Linux 环境'), findsNothing);
@@ -53,7 +53,7 @@ void main() {
     await tester.pumpWidget(const DragonboneApp());
     await tester.pumpAndSettle();
 
-    expect(find.byTooltip('设置'),findsNothing);
+    expect(find.byTooltip('设置'), findsNothing);
     await tester.tap(find.byTooltip('快捷功能'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('设置'));
@@ -106,15 +106,17 @@ void main() {
       );
       await tester.pumpWidget(const DragonboneApp());
       await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('摸摸 2'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('状态详情'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('摸摸 2'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('摸摸 2'));
       await tester.pumpAndSettle();
       expect(find.text('摸摸 3'), findsOneWidget);
       expect(find.text('摸摸收到啦'), findsOneWidget);
       expect(calls, contains('interactWithPet'));
-    await tester.ensureVisible(find.text('外观与互动'));
-    await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('外观与互动'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('外观与互动'));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(find.text('自由活动'), 160);
@@ -153,9 +155,15 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(ChatScreen), findsOneWidget);
-    expect(find.byType(HomeScreen),findsOneWidget);
-    expect(tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,isTrue);
-    expect(Navigator.of(tester.element(find.byType(ChatScreen))).canPop(),isFalse);
+    expect(find.byType(HomeScreen), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+      isTrue,
+    );
+    expect(
+      Navigator.of(tester.element(find.byType(ChatScreen))).canPop(),
+      isFalse,
+    );
   });
 
   testWidgets(

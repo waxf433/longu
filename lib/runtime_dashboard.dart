@@ -23,7 +23,8 @@ typedef DashboardCatalogLoader = Future<List<AvailableModel>> Function(
 enum DashboardCard {
   runtime('运行状态', Icons.monitor_heart_outlined),
   model('模型连接', Icons.hub_outlined),
-  chroot('chroot', Icons.terminal_rounded);
+  chroot('chroot', Icons.terminal_rounded),
+  pet('桌宠与互动', Icons.pets_rounded);
 
   const DashboardCard(this.label, this.icon);
   final String label;
@@ -43,6 +44,7 @@ class RuntimeDashboard extends StatefulWidget {
     this.selection,
     this.cards = DashboardCard.values,
     this.onRemove,
+    this.petCard,
   });
 
   final RuntimeStatusLoader? runtimeLoader;
@@ -54,6 +56,7 @@ class RuntimeDashboard extends StatefulWidget {
   final ModelProfile? selection;
   final List<DashboardCard> cards;
   final ValueChanged<DashboardCard>? onRemove;
+  final Widget? petCard;
 
   @override
   State<RuntimeDashboard> createState() => _RuntimeDashboardState();
@@ -629,6 +632,34 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
           children: const [Text('龙骨暂不管理 chroot，无法判断外部环境是否在运行。')],
         ),
       ),
+      DashboardCard.pet =>
+        widget.petCard == null
+            ? const SizedBox.shrink()
+            : Card(
+                margin: EdgeInsets.zero,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                  side: BorderSide(
+                    color: Theme.of(context).colorScheme.outlineVariant,
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ListTile(
+                      leading: const Icon(Icons.pets_rounded),
+                      title: const Text('桌宠与互动'),
+                      trailing: remove(type),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
+                      child: widget.petCard,
+                    ),
+                  ],
+                ),
+              ),
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

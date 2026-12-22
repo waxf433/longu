@@ -111,8 +111,17 @@ void main() {
       );
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '测试消息');
+      expect(
+        find.descendant(
+          of: find.byTooltip('调用设置'),
+          matching: find.text('gpt-5'),
+        ),
+        findsOneWidget,
+      );
       await tester.tap(find.byTooltip('调用设置'));
       await tester.pumpAndSettle();
+      expect(find.text('仅影响当前聊天窗口'), findsOneWidget);
+      expect(find.text('gpt-5'), findsWidgets);
       await tester.tap(find.text('高'));
       await tester.tap(find.text('携带对话上下文'));
       await tester.tap(find.text('使用人格与记忆'));

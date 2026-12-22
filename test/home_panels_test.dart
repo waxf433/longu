@@ -31,30 +31,50 @@ void main() {
   }
 
   testWidgets(
-    'right drag opens shortcuts with fixed settings, shell previews do not clear history',
+    'opposite sides hold the swapped panels and shortcuts expand independently',
     (tester) async {
       await open(tester);
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('chat.history.v1', '{"version":1,"messages":[]}');
       await swipe(tester, 145);
+      expect(find.text('状态详情'), findsOneWidget);
+      expect(find.text('桌宠与互动'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-drawer')),
+          matching: find.text('新对话'),
+        ),
+        findsNothing,
+      );
+      await swipe(tester, -150);
+      await swipe(tester, -145);
       expect(find.text('快捷功能'), findsOneWidget);
+      expect(find.text('继续对话'), findsNothing);
       final panel = find.descendant(
         of: find.byKey(const ValueKey('home-drawer')),
         matching: find.text('设置'),
       );
       final position = tester.getCenter(panel);
       expect(position.dy, greaterThan(640));
-      for (final text in ['计划模式', '进度', '后台', '子代理']) {
-        final item = find.descendant(
-          of: find.byKey(const ValueKey('home-drawer')),
-          matching: find.text(text),
+      final plan = find.descendant(
+        of: find.byKey(const ValueKey('home-drawer')),
+        matching: find.text('计划模式'),
+      );
+      await tap(tester, plan);
+      expect(find.text('梳理需求'), findsOneWidget);
+      expect(find.textContaining('尚未连接计划执行器'), findsOneWidget);
+      for (final text in ['进度', '后台', '子代理']) {
+        await tester.scrollUntilVisible(
+          find.text(text),
+          100,
+          scrollable: find.descendant(
+            of: find.byKey(const ValueKey('home-drawer')),
+            matching: find.byType(Scrollable),
+          ),
         );
-        await tap(tester, item);
-        expect(find.text('界面预览 · 功能尚未启用'), findsOneWidget);
-        await tap(tester, find.text('返回'));
+        expect(find.text(text), findsOneWidget);
       }
       expect(prefs.getString('chat.history.v1'), '{"version":1,"messages":[]}');
-      expect(tester.getCenter(panel), position);
       await tap(tester, panel);
       expect(find.byType(SettingsScreen), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -62,18 +82,28 @@ void main() {
   );
 
   testWidgets(
-    'left drag shows status cards and saves removal and re-addition',
+    'left drag opens shortcuts and detail cards can be removed and restored',
     (tester) async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList('home.visibleCards.v1', ['model']);
       await open(tester);
-      expect(find.text('模型连接'), findsNothing);
       await swipe(tester, -145);
-      expect(find.text('状态详情'), findsOneWidget);
-      expect(find.text('模型连接'), findsOneWidget);
-      await tap(tester, find.byTooltip('移出模型连接'));
-      expect(find.text('模型连接'), findsNothing);
+      expect(find.text('快捷功能'), findsOneWidget);
+      expect(find.text('我的模型'), findsOneWidget);
       await swipe(tester, 150);
-      expect(find.text('状态详情'), findsNothing);
       await tap(tester, find.byTooltip('状态详情'));
+      expect(find.text('桌宠与互动'), findsOneWidget);
+      expect(find.text('模型连接'), findsOneWidget);
+      await tap(tester, find.byTooltip('移出桌宠与互动'));
+      expect(find.text('桌宠与互动'), findsNothing);
+      await swipe(tester, -150);
+      await tap(tester, find.byTooltip('状态详情'));
+      expect(find.text('桌宠与互动'), findsNothing);
+      await tap(tester, find.text('添加或管理卡片'));
+      await tap(tester, find.text('桌宠与互动'));
+      await tap(tester, find.text('保存布局'));
+      expect(find.text('桌宠与互动'), findsOneWidget);
+      await tap(tester, find.byTooltip('移出模型连接'));
       expect(find.text('模型连接'), findsNothing);
       await tap(tester, find.text('添加或管理卡片'));
       await tap(tester, find.text('模型连接'));
@@ -159,12 +189,12 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 40));
       final pointer = await tester.startGesture(const Offset(180, 300));
-      await pointer.moveBy(const Offset(-30, 0));
+      await pointer.moveBy(const Offset(30, 0));
       await tester.pump();
       final stopped = tester.getTopLeft(drawer).dx;
       await tester.pump(const Duration(milliseconds: 120));
       expect(tester.getTopLeft(drawer).dx, stopped);
-      await pointer.moveBy(const Offset(-140, 0));
+      await pointer.moveBy(const Offset(140, 0));
       await pointer.up();
       await tester.pumpAndSettle();
       expect(drawer, findsNothing);

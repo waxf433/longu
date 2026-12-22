@@ -1219,15 +1219,17 @@ class _ChatScreenState extends State<ChatScreen>
               ? const Center(child: CircularProgressIndicator())
               : _messages.isEmpty
               ? widget.welcome ??
-                    const Center(
-                      child: SingleChildScrollView(
-                        padding: EdgeInsets.all(28),
-                        child: Text(
-                          '和龙骨聊聊\n\n仅保存本机文字记录，图片不落盘。',
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    )
+                    (widget.homePanel != null
+                        ? const SizedBox.shrink()
+                        : const Center(
+                            child: SingleChildScrollView(
+                              padding: EdgeInsets.all(28),
+                              child: Text(
+                                '和龙骨聊聊\n\n仅保存本机文字记录，图片不落盘。',
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                          ))
               : NotificationListener<ScrollNotification>(
                   onNotification: (notification) {
                     if (notification is ScrollUpdateNotification &&
@@ -1364,9 +1366,12 @@ class _ChatScreenState extends State<ChatScreen>
                                 const SizedBox(width: 5),
                                 Flexible(
                                   child: Text(
-                                    _options.thinking == ThinkingMode.automatic
-                                        ? '调用设置'
-                                        : '思考 · ${_options.thinking.label}',
+                                    [
+                                      _currentModel?.model ?? '选模型',
+                                      if (_options.thinking !=
+                                          ThinkingMode.automatic)
+                                        '思考${_options.thinking.label}',
+                                    ].join(' · '),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                   ),
@@ -1654,40 +1659,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     switch (action) {
       case HomeAction.models:
         await _chat.currentState?._chooseModel();
-      case HomeAction.chat:
-        _chat.currentState?._focus.requestFocus();
       case HomeAction.settings:
         await _openSettings();
       case HomeAction.newChat:
         await _chat.currentState?._confirmClear(newChat: true);
-      case HomeAction.pet:
-        await _showPet();
     }
-  }
-
-  Future<void> _showPet() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (sheet) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
-          child: ValueListenableBuilder<int>(
-            valueListenable: _petRevision,
-            builder: (_, _, _) => _petCard(context),
-          ),
-        ),
-      ),
-    );
-  }
-
-  final _petRevision = ValueNotifier<int>(0);
-  @override
-  void setState(VoidCallback fn) {
-    super.setState(fn);
-    _petRevision.value++;
   }
 
   @override
@@ -1797,7 +1773,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _petRevision.dispose();
     _petChannel.setMethodCallHandler(null);
     super.dispose();
   }
@@ -1821,22 +1796,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final allowed = await _petChannel.invokeMethod<bool>('canDrawOverlays');
         if (!mounted) return;
         if (allowed != true) {
-          const message = '请前往 设置 → 权限管理 开启悬浮窗权限';
-          setState(() => _status = message);
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: const Text(message),
-              action: SnackBarAction(
-                label: '去设置',
-                onPressed: () async {
-                  await Navigator.of(context).push<void>(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const PermissionSettingsScreen(),
-                    ),
-                  );
-                  if (mounted) await _refreshPet();
-                },
-              ),
+          await showDialog<void>(
+            context: context,
+            builder: (dialogContext) => AlertDialog(
+              title: const Text('需要悬浮窗权限'),
+              content: const Text('请在权限管理中允许龙骨显示悬浮桌宠。'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  onPressed: () async {
+                    Navigator.pop(dialogContext);
+                    await Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const PermissionSettingsScreen(),
+                      ),
+                    );
+                    if (mounted) await _refreshPet();
+                  },
+                  child: const Text('去设置'),
+                ),
+              ],
             ),
           );
           return;
@@ -1866,6 +1848,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     key: _drawers,
     model: _homeModel,
     onAction: _onPanelAction,
+    petCard: _petCard(context),
     child: ChatScreen(
       key: _chat,
       homePanel: _panel,
@@ -1875,30 +1858,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
       },
       callAvatar: _DragonboneAvatar(size: 104, imageBytes: _petImage),
-      welcome: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
-        children: [
-          Text(
-            '龙骨',
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.headlineMedium
-                ?.copyWith(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '向右拖出快捷功能 · 向左拖出状态详情',
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          const SizedBox(height: 18),
-          Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
-              child: _petCard(context),
-            ),
-          ),
-        ],
-      ),
     ),
   );
 

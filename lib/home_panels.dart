@@ -8,7 +8,7 @@ import 'model_profile_store.dart';
 import 'runtime_dashboard.dart';
 import 'settings_ui.dart';
 
-enum HomeAction { chat, models, settings, newChat, pet }
+enum HomeAction { models, settings, newChat }
 
 /// Keep the original pointer sequence on the same surface until release.
 class PanelSwipe extends StatefulWidget {
@@ -17,9 +17,11 @@ class PanelSwipe extends StatefulWidget {
     required this.child,
     required this.onAction,
     this.model,
+    this.petCard,
   });
   final Widget child;
   final ModelProfile? model;
+  final Widget? petCard;
   final ValueChanged<HomeAction> onAction;
   @override
   PanelSwipeState createState() => PanelSwipeState();
@@ -37,7 +39,7 @@ class PanelSwipeState extends State<PanelSwipe>
   bool _targetOpen = false;
   bool _dragging = false;
   double _travel = 1;
-  double get _direction => _details == true ? -1 : 1;
+  double get _direction => _details == true ? 1 : -1;
 
   void open(bool details) {
     if (_details != null) return;
@@ -96,7 +98,7 @@ class PanelSwipeState extends State<PanelSwipe>
   void _update(DragUpdateDetails event) {
     final dx = event.delta.dx;
     if (!_dragging || dx == 0) return;
-    if (_details == null) setState(() => _details = dx < 0);
+    if (_details == null) setState(() => _details = dx > 0);
     _progress.value = (_progress.value + dx * _direction / _travel).clamp(
       0.0,
       1.0,
@@ -158,8 +160,8 @@ class PanelSwipeState extends State<PanelSwipe>
               SafeArea(
                 child: Align(
                   alignment: details
-                      ? Alignment.centerRight
-                      : Alignment.centerLeft,
+                      ? Alignment.centerLeft
+                      : Alignment.centerRight,
                   child: Padding(
                     padding: const EdgeInsets.all(8),
                     child: AnimatedBuilder(
@@ -215,6 +217,7 @@ class PanelSwipeState extends State<PanelSwipe>
                                   Expanded(
                                     child: details
                                         ? _DetailsPanel(
+                                            petCard: widget.petCard,
                                             onModels: () => _settle(
                                               false,
                                               action: HomeAction.models,
@@ -245,8 +248,7 @@ class PanelSwipeState extends State<PanelSwipe>
 }
 
 enum ShellPreview {
-  conversation('新对话', Icons.add_comment_outlined, '独立会话还未接入，当前对话会保留。'),
-  plan('计划模式', Icons.checklist_rounded, '先拟定计划，再确认执行。此处仅预览界面，不会改变模型调用。'),
+  plan('计划模式', Icons.checklist_rounded, '此功能目前仅提供界面预览，不会改变模型调用。'),
   progress('进度', Icons.timeline_rounded, '暂无任务进度'),
   background('后台', Icons.layers_outlined, '暂无后台任务'),
   agents('子代理', Icons.account_tree_outlined, '暂无子代理');
@@ -257,59 +259,6 @@ enum ShellPreview {
   final String message;
 }
 
-Future<void> showShellPreview(BuildContext context, ShellPreview item) =>
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      useSafeArea: true,
-      isScrollControlled: true,
-      builder: (context) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 22),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Icon(
-                item.icon,
-                size: 36,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                item.title,
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 10),
-              Text(item.message, textAlign: TextAlign.center),
-              if (item == ShellPreview.plan) ...[
-                const SizedBox(height: 16),
-                for (final step in const ['梳理需求', '确认计划', '执行与验证'].indexed)
-                  ListTile(
-                    leading: CircleAvatar(
-                      radius: 14,
-                      child: Text('${step.$1 + 1}'),
-                    ),
-                    title: Text(step.$2),
-                  ),
-              ],
-              const SizedBox(height: 16),
-              Text(
-                '界面预览 · 功能尚未启用',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 16),
-              FilledButton.tonal(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('返回'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-
 class _ShortcutPanel extends StatelessWidget {
   const _ShortcutPanel({this.model, required this.onAction});
   final ValueChanged<HomeAction> onAction;
@@ -317,15 +266,60 @@ class _ShortcutPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    Widget preview(ShellPreview item) => ListTile(
-      leading: Icon(item.icon),
-      title: Text(item.title),
-      trailing: Text(
-        '预览',
-        style: Theme.of(context).textTheme.labelSmall
-            ?.copyWith(color: colors.onSurfaceVariant),
+    Widget bar({
+      required IconData icon,
+      required String title,
+      String? subtitle,
+      required VoidCallback onTap,
+    }) => Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
+        leading: Icon(icon, color: colors.primary),
+        title: Text(title),
+        subtitle: subtitle == null ? null : Text(subtitle),
+        trailing: const Icon(Icons.chevron_right_rounded),
+        onTap: onTap,
       ),
-      onTap: () => showShellPreview(context, item),
+    );
+    Widget expandable(ShellPreview item) => Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        leading: Icon(item.icon, color: colors.primary),
+        title: Text(item.title),
+        subtitle: Text(item.message),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+        children: [
+          if (item == ShellPreview.plan)
+            for (final step in const ['梳理需求', '确认计划', '执行与验证'].indexed)
+              ListTile(
+                dense: true,
+                leading: CircleAvatar(
+                  radius: 12,
+                  child: Text('${step.$1 + 1}'),
+                ),
+                title: Text(step.$2),
+                subtitle: Text(step.$1 == 0 ? '等待启用计划模式' : '等待前序阶段'),
+              ),
+          if (item == ShellPreview.plan)
+            const Align(
+              alignment: Alignment.centerLeft,
+              child: Text('仅预览 · 尚未连接计划执行器'),
+            ),
+          if (item != ShellPreview.plan)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                item == ShellPreview.progress
+                    ? '当前无可展开的运行进度。'
+                    : item == ShellPreview.background
+                    ? '当前无后台任务；应用不会伪造运行状态。'
+                    : '当前无子代理任务；子代理执行后可在这里查看详情。',
+              ),
+            ),
+        ],
+      ),
     );
     return Column(
       children: [
@@ -333,89 +327,57 @@ class _ShortcutPanel extends StatelessWidget {
           child: ListView(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             children: [
-              FilledButton.tonalIcon(
-                onPressed: () => onAction(HomeAction.newChat),
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('新对话'),
+              bar(
+                icon: Icons.add_comment_outlined,
+                title: '新对话',
+                subtitle: model?.model,
+                onTap: () => onAction(HomeAction.newChat),
               ),
-              const SizedBox(height: 12),
-              Card(
-                margin: EdgeInsets.zero,
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  children: [
-                    ListTile(
-                      leading: const Icon(Icons.chat_bubble_outline_rounded),
-                      title: const Text('继续对话'),
-                      subtitle: Text(
-                        model?.model ?? '选择模型',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      onTap: () => onAction(HomeAction.chat),
-                    ),
-                    const Divider(height: 1, indent: 52),
-                    ListTile(
-                      leading: const Icon(Icons.notes_rounded),
-                      title: const Text('对话详情'),
-                      onTap: () => showModalBottomSheet<void>(
-                        context: context,
-                        showDragHandle: true,
-                        isScrollControlled: true,
-                        builder: (context) => SafeArea(
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Text(
-                                  '对话详情',
-                                  style: Theme.of(context).textTheme.titleLarge,
-                                ),
-                                const SizedBox(height: 16),
-                                Text('当前渠道：${model?.label ?? "未配置"}'),
-                                Text('当前模型：${model?.model ?? "未选择"}'),
-                                FutureBuilder<ChatHistorySnapshot>(
-                                  future: const ChatHistoryStore().load(),
-                                  builder: (_, snapshot) => Text(
-                                    snapshot.hasError ||
-                                            snapshot.data?.recovered == true
-                                        ? '本机记录暂不可用'
-                                        : snapshot.hasData
-                                        ? '本机已保存 ${snapshot.data!.messages.length} 条消息'
-                                        : '正在读取本机记录…',
-                                  ),
-                                ),
-                              ],
+              bar(
+                icon: Icons.notes_rounded,
+                title: '对话详情',
+                subtitle: model?.model ?? '未选择模型',
+                onTap: () => showModalBottomSheet<void>(
+                  context: context,
+                  showDragHandle: true,
+                  isScrollControlled: true,
+                  builder: (context) => SafeArea(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            '对话详情',
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                          const SizedBox(height: 16),
+                          Text('当前渠道：${model?.label ?? "未配置"}'),
+                          Text('当前模型：${model?.model ?? "未选择"}'),
+                          FutureBuilder<ChatHistorySnapshot>(
+                            future: const ChatHistoryStore().load(),
+                            builder: (_, snapshot) => Text(
+                              snapshot.hasError ||
+                                      snapshot.data?.recovered == true
+                                  ? '本机记录暂不可用'
+                                  : snapshot.hasData
+                                  ? '本机已保存 ${snapshot.data!.messages.length} 条消息'
+                                  : '正在读取本机记录…',
                             ),
                           ),
-                        ),
+                        ],
                       ),
                     ),
-                    ListTile(
-                      leading: const Icon(Icons.hub_outlined),
-                      title: const Text('我的模型'),
-                      onTap: () => onAction(HomeAction.models),
-                    ),
-                    ListTile(
-                      leading: const Icon(Icons.pets_rounded),
-                      title: const Text('桌宠与互动'),
-                      onTap: () => onAction(HomeAction.pet),
-                    ),
-                  ],
+                  ),
                 ),
               ),
-              const SizedBox(height: 12),
-              Card(
-                margin: EdgeInsets.zero,
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  children: [
-                    for (final item in ShellPreview.values.skip(1))
-                      preview(item),
-                  ],
-                ),
+              bar(
+                icon: Icons.hub_outlined,
+                title: '我的模型',
+                subtitle: model?.model ?? '选择或管理模型',
+                onTap: () => onAction(HomeAction.models),
               ),
+              for (final item in ShellPreview.values) expandable(item),
               const SizedBox(height: 10),
             ],
           ),
@@ -444,14 +406,16 @@ class _ShortcutPanel extends StatelessWidget {
 }
 
 class _DetailsPanel extends StatefulWidget {
-  const _DetailsPanel({required this.onModels});
+  const _DetailsPanel({required this.onModels, this.petCard});
   final VoidCallback onModels;
+  final Widget? petCard;
   @override
   State<_DetailsPanel> createState() => _DetailsPanelState();
 }
 
 class _DetailsPanelState extends State<_DetailsPanel> {
-  static const _key = 'home.visibleCards.v1';
+  static const _key = 'home.visibleCards.v2';
+  static const _legacyKey = 'home.visibleCards.v1';
   List<DashboardCard>? _cards;
   bool _saving = false;
   @override
@@ -465,9 +429,12 @@ class _DetailsPanelState extends State<_DetailsPanel> {
       DashboardCard.model,
       DashboardCard.runtime,
       DashboardCard.chroot,
+      DashboardCard.pet,
     ];
     try {
-      final names = (await SharedPreferences.getInstance()).getStringList(_key);
+      final prefs = await SharedPreferences.getInstance();
+      final names =
+          prefs.getStringList(_key) ?? prefs.getStringList(_legacyKey);
       if (names != null) {
         cards = names
             .map(
@@ -477,6 +444,10 @@ class _DetailsPanelState extends State<_DetailsPanel> {
             .whereType<DashboardCard>()
             .toSet()
             .toList();
+        if (prefs.getStringList(_key) == null &&
+            !cards.contains(DashboardCard.pet)) {
+          cards.add(DashboardCard.pet);
+        }
       }
     } catch (_) {
       /* Use defaults if preferences are temporarily unavailable. */
@@ -566,6 +537,7 @@ class _DetailsPanelState extends State<_DetailsPanel> {
               else
                 RuntimeDashboard(
                   cards: cards,
+                  petCard: widget.petCard,
                   onManageModels: widget.onModels,
                   onRemove: (card) => _save([...cards]..remove(card)),
                 ),

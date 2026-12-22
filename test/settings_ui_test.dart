@@ -150,6 +150,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(calls, isNot(contains('startFloatingPet')));
+      await tester.tap(find.byTooltip('状态详情'));
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('启用悬浮桌宠'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('启用悬浮桌宠'));
@@ -221,6 +223,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(calls, contains('startFloatingPet'));
+      await tester.tap(find.byTooltip('状态详情'));
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('关闭悬浮桌宠'));
       expect(find.text('关闭悬浮桌宠'), findsOneWidget);
     },
