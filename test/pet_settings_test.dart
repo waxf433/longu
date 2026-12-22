@@ -20,6 +20,9 @@ class _FakeController extends PetController {
   Map<String, Object?>? lastSave;
   int reads = 0;
   int saves = 0;
+  int starts = 0;
+  int stops = 0;
+  bool canStart = true;
   final List<String> interactions = <String>[];
 
   @override
@@ -76,10 +79,15 @@ class _FakeController extends PetController {
   }
 
   @override
-  Future<bool> startFloatingPet() async => true;
+  Future<bool> startFloatingPet() async {
+    starts++;
+    return canStart;
+  }
 
   @override
-  Future<void> stopFloatingPet() async {}
+  Future<void> stopFloatingPet() async {
+    stops++;
+  }
 }
 
 class _FakePackController extends PetPackController {
@@ -109,6 +117,7 @@ class _FakePackController extends PetPackController {
         'name': preview!.name,
         'author': preview!.author,
         'license': preview!.license,
+        'format': preview!.format,
         'animations': preview!.animations,
       },
     );
@@ -506,6 +515,89 @@ void main() {
     expect(calls[2].arguments, {'token': 'stage-1'});
     expect(calls[3].arguments, isNull);
   });
+
+  test('Shimeji metadata survives channel conversion with climb frames', () {
+    final raw = <String, Object?>{
+      'token': 'shimeji-stage',
+      'name': '蘑菇小人',
+      'format': 'shimeji',
+      'animations': {'idle': 2, 'walk': 4, 'climb': 3},
+      'previewBytes': Uint8List.fromList(_png),
+    };
+    final preview = PetPackPreview.fromMap(raw);
+    expect(preview.format, 'shimeji');
+    expect(preview.animations['climb'], 3);
+    final state = PetState.fromMap({'petPack': raw});
+    expect(state.petPack!['format'], 'shimeji');
+    expect(PetState.fromMap(state.toMap()).petPack, state.petPack);
+    expect(
+      PetPackPreview.fromMap({...raw, 'format': null}).format,
+      'dragonbone',
+    );
+  });
+
+  testWidgets('floating pet toggle reports refusal and preserves the package', (
+    tester,
+  ) async {
+    final pet = _FakeController(
+      state: const PetState(petPack: {'name': '小芽龙', 'format': 'shimeji'}),
+    )..canStart = false;
+    await tester.pumpWidget(_screen(controller: pet));
+    await tester.pumpAndSettle();
+    final toggle = find.widgetWithText(SwitchListTile, '显示悬浮桌宠');
+    await _scrollTo(tester, toggle, 100);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(pet.starts, 1);
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    expect(find.textContaining('未能开启桌宠'), findsOneWidget);
+    pet.canStart = true;
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(pet.stops, 1);
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    expect(pet.saves, 0);
+    expect(pet.state.petPack!['format'], 'shimeji');
+  });
+
+  testWidgets(
+    'Shimeji import previews format and supported actions before use',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final pet = _FakeController();
+      final pack = _FakePackController(
+        pet,
+        preview: PetPackPreview(
+          token: 'shimeji-stage',
+          name: '蘑菇小人',
+          format: 'shimeji',
+          animations: const {'idle': 2, 'climb': 3},
+          warnings: const ['已跳过动态表达式'],
+          previewBytes: Uint8List.fromList(_png),
+        ),
+      );
+      await tester.pumpWidget(_screen(controller: pet, packController: pack));
+      await tester.pumpAndSettle();
+      await _openPack(tester);
+      expect(find.text('Shimeji 角色包'), findsOneWidget);
+      expect(find.text('climb：3 帧'), findsOneWidget);
+      expect(find.text('• 已跳过动态表达式'), findsOneWidget);
+      expect(find.textContaining('动态表达式、桌面窗口交互'), findsOneWidget);
+      expect(pack.confirmed, isEmpty);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.text('确认使用角色包'));
+      await tester.pumpAndSettle();
+      expect(pack.confirmed, ['shimeji-stage']);
+      expect(pet.state.petPack!['format'], 'shimeji');
+      await _scrollTo(tester, find.text('攀爬 3 帧'), -100);
+      expect(find.text('攀爬 3 帧'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('cancelled system picker never confirms or changes active pack', (
     tester,

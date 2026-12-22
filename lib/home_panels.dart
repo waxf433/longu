@@ -11,24 +11,42 @@ enum HomeAction { models, settings, sessions, newChat }
 
 @immutable
 class PanelGeometry {
-  const PanelGeometry({required this.width, required this.travel});
+  const PanelGeometry({
+    required this.width,
+    required this.height,
+    required this.travel,
+  });
 
   factory PanelGeometry.forViewport({
     required Size viewport,
     required EdgeInsets safeInsets,
     required bool details,
   }) {
-    final width = (viewport.width - safeInsets.horizontal - 38).clamp(
-      1.0,
-      420.0,
+    final availableWidth = (viewport.width - safeInsets.horizontal).clamp(
+      0.0,
+      double.infinity,
+    );
+    final availableHeight = (viewport.height - safeInsets.vertical).clamp(
+      0.0,
+      double.infinity,
+    );
+    final width = (availableWidth * .82).clamp(
+      0.0,
+      (availableWidth - 16).clamp(0.0, 320.0),
+    );
+    final height = (availableHeight * .78).clamp(
+      0.0,
+      (availableHeight - 16).clamp(0.0, 640.0),
     );
     return PanelGeometry(
       width: width,
-      travel: width + 8 + (details ? safeInsets.right : safeInsets.left),
+      height: height,
+      travel: width + 8 + (details ? safeInsets.left : safeInsets.right),
     );
   }
 
   final double width;
+  final double height;
   final double travel;
 
   double translation({required bool details, required double progress}) =>
@@ -246,6 +264,7 @@ class PanelSwipeState extends State<PanelSwipe>
                         child: SizedBox(
                           key: const ValueKey('home-drawer'),
                           width: geometry.width,
+                          height: geometry.height,
                           child: Theme(
                             data: settingsTheme(Theme.of(context)),
                             child: Material(
@@ -392,50 +411,73 @@ class _ShortcutPanel extends StatelessWidget {
         ],
       ),
     );
-    return Column(
+    return _PanelContent(
+      footer: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+        child: Material(
+          color: colors.surfaceContainerHigh,
+          elevation: 4,
+          shadowColor: Colors.black26,
+          clipBehavior: Clip.antiAlias,
+          shape: StadiumBorder(side: BorderSide(color: colors.outlineVariant)),
+          child: ListTile(
+            leading: Icon(Icons.settings_outlined, color: colors.primary),
+            title: const Text('设置'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => onAction(HomeAction.settings),
+          ),
+        ),
+      ),
       children: [
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            children: [
-              bar(
-                icon: Icons.add_comment_outlined,
-                title: '对话详情',
-                subtitle: '独立会话与历史记录',
-                onTap: () => onAction(HomeAction.sessions),
-              ),
-              bar(
-                icon: Icons.hub_outlined,
-                title: '我的模型',
-                subtitle: '当前会话：${model?.model ?? '选择模型'}',
-                onTap: () => onAction(HomeAction.models),
-              ),
-              for (final item in ShellPreview.values) expandable(item),
-              const SizedBox(height: 10),
-            ],
-          ),
+        bar(
+          icon: Icons.add_comment_outlined,
+          title: '对话详情',
+          subtitle: '独立会话与历史记录',
+          onTap: () => onAction(HomeAction.sessions),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-          child: Material(
-            color: colors.surfaceContainerHigh,
-            elevation: 4,
-            shadowColor: Colors.black26,
-            clipBehavior: Clip.antiAlias,
-            shape: StadiumBorder(
-              side: BorderSide(color: colors.outlineVariant),
-            ),
-            child: ListTile(
-              leading: Icon(Icons.settings_outlined, color: colors.primary),
-              title: const Text('设置'),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () => onAction(HomeAction.settings),
-            ),
-          ),
+        bar(
+          icon: Icons.hub_outlined,
+          title: '我的模型',
+          subtitle: '当前会话：${model?.model ?? '选择模型'}',
+          onTap: () => onAction(HomeAction.models),
         ),
+        for (final item in ShellPreview.values) expandable(item),
+        const SizedBox(height: 10),
       ],
     );
   }
+}
+
+/// Let the footer join the scroll content when landscape or large text leaves
+/// too little room for a useful viewport above a pinned footer.
+class _PanelContent extends StatelessWidget {
+  const _PanelContent({required this.children, required this.footer});
+
+  final List<Widget> children;
+  final Widget footer;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      if (constraints.maxHeight < MediaQuery.textScalerOf(context).scale(180)) {
+        return ListView(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          children: [...children, footer],
+        );
+      }
+      return Column(
+        children: [
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: children,
+            ),
+          ),
+          footer,
+        ],
+      );
+    },
+  );
 }
 
 class _DetailsPanel extends StatefulWidget {
@@ -555,36 +597,28 @@ class _DetailsPanelState extends State<_DetailsPanel> {
   Widget build(BuildContext context) {
     final cards = _cards;
     if (cards == null) return const Center(child: CircularProgressIndicator());
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return _PanelContent(
+      footer: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+        child: OutlinedButton.icon(
+          onPressed: _saving ? null : _manage,
+          icon: const Icon(Icons.dashboard_customize_outlined),
+          label: const Text('添加或管理卡片'),
+        ),
+      ),
       children: [
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            children: [
-              if (cards.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Text('还没有状态卡片，点击下方添加。', textAlign: TextAlign.center),
-                )
-              else
-                RuntimeDashboard(
-                  cards: cards,
-                  petCard: widget.petCard,
-                  onManageModels: widget.onModels,
-                  onRemove: (card) => _save([...cards]..remove(card)),
-                ),
-            ],
+        if (cards.isEmpty)
+          const Padding(
+            padding: EdgeInsets.all(24),
+            child: Text('还没有状态卡片，点击下方添加。', textAlign: TextAlign.center),
+          )
+        else
+          RuntimeDashboard(
+            cards: cards,
+            petCard: widget.petCard,
+            onManageModels: widget.onModels,
+            onRemove: (card) => _save([...cards]..remove(card)),
           ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-          child: OutlinedButton.icon(
-            onPressed: _saving ? null : _manage,
-            icon: const Icon(Icons.dashboard_customize_outlined),
-            label: const Text('添加或管理卡片'),
-          ),
-        ),
       ],
     );
   }

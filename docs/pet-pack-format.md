@@ -1,6 +1,7 @@
-# 龙骨角色包 v1
+# 龙骨角色包 v1 与 Shimeji 静态动画导入
 
-角色包是 ZIP 内的数据与图像，不执行脚本。它不是 Shimeji XML 兼容格式。
+角色包是 ZIP 内的数据与图像，不执行脚本。支持原有龙骨 JSON 格式，以及下文定义的
+Shimeji XML **静态动画子集**；不提供完整 Shimeji 运行时。
 导入会先在私有临时目录校验，显示本地预览后等待用户确认；确认前不切换角色。
 
 ZIP 根目录只放 `pet.json`，图片放在 `frames/`，例如：
@@ -22,7 +23,7 @@ ZIP 根目录只放 `pet.json`，图片放在 `frames/`，例如：
 ```
 
 `idle` 必需。可选动作包括 `walk`、`jump`、`fall`、`fly`、`drag`、`pet`、
-`feed`、`play`；未提供的动作回退到 `idle`。宠物仍使用龙骨自己的运动引擎，
+`feed`、`play`、`climb`；未提供的动作回退到 `idle`。宠物仍使用龙骨自己的运动引擎，
 不会从包中读取速度公式或执行行为代码。图像建议统一画布、透明背景和朝右绘制。
 
 限制：
@@ -32,7 +33,94 @@ ZIP 根目录只放 `pet.json`，图片放在 `frames/`，例如：
 - 支持 PNG、JPEG、WebP；每动作最多 32 帧，每帧 50–2000 ms。
 - 名称必填且最多 80 字符；作者最多 120、许可说明最多 500 字符。
 - 作者或许可缺失时显示“未注明”，不表示素材获准再发布。
-- 不允许绝对路径、路径跳转、反斜杠路径、大小写重复文件、脚本、XML 或其他未知文件。
+- 不允许绝对路径、路径跳转、反斜杠路径、大小写重复文件、脚本或其他未知文件。
+  JSON 包仍不允许混入 XML。
+
+## Shimeji ZIP
+
+支持以下两种目录结构（只能有一个角色根目录，不能同时包含 `pet.json`）：
+
+```text
+conf/actions.xml             或  MyCharacter/conf/actions.xml
+conf/behaviors.xml（可选）        MyCharacter/conf/behaviors.xml（可选）
+img/shime1.png                   MyCharacter/img/shime1.png
+img/shime2.png                   MyCharacter/img/shime2.png
+```
+
+根目录下的 `README.txt`、`README.md`、`LICENSE`、`LICENSE.txt` 可存在（大小写不限），
+仅作为不执行的附带文本忽略，不从中猜测作者或授权。包名取单层目录名，无目录时为 `Shimeji`。
+作者和许可显示“未注明”。`behaviors.xml` 会做相同的安全 XML 检查，但不驱动行为。
+运行库、JAR、Java、脚本、额外配置 XML、可执行文件等会使导入失败；请只打包角色数据。
+
+示例声明：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<Shimeji xmlns="http://www.group-finity.com/Mascot">
+  <ActionList>
+    <Action Name="Stand" Type="Stay">
+      <Animation>
+        <Pose Image="/shime1.png" Duration="6"/>
+        <Pose Image="/shime2.png" Duration="12"/>
+      </Animation>
+    </Action>
+    <Action Name="Walk" Type="Sequence">
+      <ActionReference Name="Stand"/>
+      <ActionReference Name="Stand"/>
+    </Action>
+  </ActionList>
+</Shimeji>
+```
+
+解析 `Shimeji/ActionList/Action/Animation/Pose`，也接受 `ActionList` 为 XML 根元素。
+`Action` 的 `Type` 可省略，或为 `Stay`、`Move`、`Animate`、`Sequence`、`Embedded`。
+`Embedded` 仅读取静态 `Animation`，忽略其动作引用，不加载 `Class` 或执行内置行为，预览会提示。
+每个动作选第一个不带 `Condition` 的 `Animation`，保留其 `Pose` 顺序。
+`ActionReference Name="…"` 按出现顺序展开一次，可前向引用和嵌套；循环引用、缺失引用、
+引用深度超过 32 或展开超过 256 姿势会拒绝导入。其他 `Type`（含 `Select`）
+跳过并提示，不将随机选择或外部行为误当作静态序列。
+
+`Pose Image` 支持 `/shime1.png`、`shime1.png`、`img/shime1.png`、`/img/shime1.png`，
+均指向 ZIP 角色根目录内的 `img/shime1.png`。开头单个 `/` 仅为 Shimeji 图片根目录记法，
+不会访问文件系统绝对路径。禁止 `..`、反斜杠、盘符、双斜杠和大小写重复资源。
+姿势仅引用 PNG 图片；允许目录中有其他已支持的 PNG/JPEG/WebP 图片，但未引用的图片不保存。
+
+`Duration` 必须是 1–3600 的整数字面量，单位为 Shimeji 60Hz tick，
+转成毫秒时四舍五入：1 tick → 17ms、2 → 33ms、6 → 100ms、12 → 200ms。
+缺少必要字段或使用动态字段的姿势跳过并提示；没有任何可用静态姿势则拒绝导入。
+
+动作名映射不区分大小写，依次选择首个有可用姿势的候选：
+
+| 龙骨动作 | Shimeji 动作名 |
+| --- | --- |
+| idle | idle、Stand、Standing、Sit、Sitting、Stay |
+| walk | walk、Walking |
+| jump | jump、Jumping |
+| fall | fall、Falling |
+| climb | climb、ClimbWall、Climbing、ClimbCeiling |
+| drag | drag、Dragged、Dragging、Resist |
+| play | play、Dance、Dancing、Spin |
+
+没有匹配的 idle 时用 XML 中第一个可播放静态动作，并显示提示。其余缺失动作回退 idle。
+移动和动作选择仍由龙骨的运动引擎控制；爬墙时明确选择 climb，拖拽优先选择 drag。
+导入后的每个时间线循环播放，切换动作从首帧开始；暂停后恢复当前帧的完整时长。
+
+兼容限制会出现在导入预览 warnings：含 `Condition` 的分支跳过；不求值 `#{…}`、`${…}`，
+不执行脚本、Java/JAR、概率、行为切换或动作循环控制。`ImageAnchor`、`Velocity`、朝向、
+边界等属性目前不驱动渲染或物理，建议图片使用统一画布。多个静态 Animation 只取第一个。
+引用上的 Duration/循环属性忽略，动作引用仅按静态顺序展开一次。
+
+安全与资源限制：
+
+- ZIP 仍最多 20 MiB，解压累计最多 24 MiB，每张源图最多 2 MiB；图片解码/缩小与 JSON 包相同。
+- Shimeji 最多 512 个 ZIP 项、256 张图片，每个映射动作最多 256 个展开姿势；JSON 包保留 96 项、64 图、32 帧限制。
+- 每份 XML 最多 128 KiB，UTF-8 编码；最多 4096 个元素、32 层嵌套、每元素 32 属性、每属性 2048 字符。
+- 禁止 DTD、实体声明、外部实体和处理指令；不读取远程 schema 或外部资源。
+- ZIP 不按提供的路径解压，图片只写入私有暂存目录内生成的扁平文件名；确认才原子切换 active 指针。
+- 取消、失败或中断会清理暂存，保持已激活角色。持久化保留 format，旧版已保存 JSON 包无 format 时仍按 dragonbone 读取。
+
+导入预览与已激活角色的 metadata 提供 `format: "dragonbone" | "shimeji"`、名称、作者、许可和
+`animations: {动作名: 帧数}`。stage 额外返回 token、warnings 和首帧 previewBytes。
 
 导入失败保留现有外观。移除动画包恢复原先单张图片或默认图，不删除人格、互动计数、
 模型渠道和长期记忆。重新导入单张图片或恢复默认图会退出动画包；仅修改大小、显示方式、
@@ -44,4 +132,25 @@ ZIP 根目录只放 `pet.json`，图片放在 `frames/`，例如：
 python3 tools/create_sample_pet_pack.py /path/to/dragonbone-sprout.zip
 ```
 
-该示例由脚本绘制 36 张透明 PNG，演示全部动作映射。未使用第三方角色素材。
+该示例由脚本绘制 40 张透明 PNG，演示全部 JSON 动作映射（含 climb）。未使用第三方角色素材。
+
+生成同一原创角色的 Shimeji 子集示例（28 张 PNG，7 种动作）：
+
+```sh
+python3 tools/create_sample_pet_pack.py --shimeji /path/to/dragonbone-sprout-shimeji.zip
+```
+
+纯 JVM 回归 fixture 位于 `android/app/src/test/resources/shimeji/actions.xml`，使用常见 namespace、
+Action/Animation/Pose、锚点和前向/嵌套动作引用；对应测试校验顺序、tick 转换、动作映射、
+播放器时钟和恶意 ZIP/XML 拒绝。fixture 图片使用测试字节占位，不用于 Android 图片解码验收。
+
+本机已有 Gradle 分发自带的 Kotlin 编译器和 JUnit 4 时，可跳过 Android Gradle/NDK 直接回归：
+
+```sh
+bash android/app/src/test/run-pet-pack-tests.sh /path/to/dragonbone-sprout-shimeji.zip
+```
+
+可用 `KOTLIN_COMPILER_LIB` 指定编译器 lib 目录，`JUNIT_JAR`、`HAMCREST_JAR` 指定测试依赖。
+最后一个 ZIP 参数可选；提供时额外实际扫描 ZIP 并验证 7 种动作和引用图片的 PNG 签名。
+这些 JVM 测试不模拟 Android Bitmap 解码、私有文件系统或真实设备上的原子确认/取消；
+Android importer/player 源码另用 Android SDK 类型检查，设备端导入仍需在 App 内验收。

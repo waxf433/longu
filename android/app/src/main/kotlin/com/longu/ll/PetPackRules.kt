@@ -11,7 +11,17 @@ internal object PetPackRules {
     const val MAX_ENTRIES = 96
     const val MAX_IMAGES = 64
     const val MAX_FRAMES = 32
-    val actions = setOf("idle", "walk", "jump", "fall", "fly", "drag", "pet", "feed", "play")
+    const val MAX_SHIMEJI_ENTRIES = 512
+    const val MAX_SHIMEJI_IMAGES = 256
+    const val MAX_SHIMEJI_FRAMES = 256
+    const val MAX_VALIDATED_BYTES = 512 * 1024
+    val actions = setOf("idle", "walk", "jump", "fall", "fly", "climb", "drag", "pet", "feed", "play")
+
+    fun playbackDuration(value: Number): Int {
+        val millis = value.toDouble()
+        require(millis.isFinite() && millis in 1.0..60000.0 && millis % 1.0 == 0.0) { "Invalid playback duration" }
+        return millis.toInt()
+    }
 
     fun validatePath(path: String, directory: Boolean = false): String {
         require(path.isNotEmpty() && path.length <= 240) { "Invalid ZIP path length" }

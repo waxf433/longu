@@ -2,17 +2,95 @@
 
 > 本文件用于跨模型、跨会话交接。接手时先读本文件，再对照 `git status`、当前代码和 Timeline；完成工作后在“最新进度”追加记录，不要覆盖历史，也不要把旧计划误当成已经实现。
 
-## 最新进度 — 2026-12-22（build 34 基线；build 35 开发中）
+## 最新进度 — 2026-12-23 03:25（main：Shimeji 角色包、宠物设置、紧凑抽屉）
+
+- 接入 Shimeji ZIP 数据型导入：`conf/actions.xml` + `img/`（可单层角色目录），解析静态 Animation/Pose、Sequence/ActionReference 与 Embedded 的视觉帧，60Hz tick 转毫秒；映射待机、行走、跳跃、下落、攀爬、拖拽和玩耍。原 Dragonbone `pet.json` 包继续兼容，format 与短帧时长持久化。
+- 明确仅兼容静态动画子集：不执行 Condition/动态表达式/Java/JAR/behaviors.xml；锚点、速度、桌面窗口行为不导入，预览显示 warnings。ZIP/XML 上限、DTD/实体与路径校验、私有暂存和确认切换保留。
+- 宠物设置增加来源格式与动作标签、清晰的素材导入说明、角色预览样式、悬浮宠物显示开关和固定底部反馈。原创小芽龙生成器增加 `--shimeji`，输出 28 张透明 PNG、7 种动作，未使用第三方素材。
+- 左右抽屉收为安全区可用宽 82%（最多320dp）、高78%（最多640dp），上下留白、内部滚动；横屏/大字时页脚随内容滚动。修复左上角按钮反向：左按钮打开左侧状态详情，右按钮打开右侧快捷功能。
+- 修复上一轮攀爬重复积分、从地面选到向下攀爬和飞行目标未初始化；新增运动回归断言。
+- 验证：`flutter analyze` 无问题；全量 `flutter test` 209 项通过；`bash android/app/src/test/run-pet-pack-tests.sh .artifacts/dragonbone-sprout-shimeji.zip` 61 项通过（含实际 ZIP 解析）；PetPack 引擎以 Android SDK35独立类型检查通过；`git diff --check` 通过。APK 待 CI 构建。尚未真机验证 XML 导入后的 Bitmap 播放、悬浮窗口与权限交互。
+- 构建前已 fetch origin/main，main 与远程无差异（基线 f15f8fa）。`feat/root-chroot` 工作区/分支保持独立，未合并；保留下方协作日志。不要将此主分支 APK 当作包含 root/chroot 分支的完整包。
+
+## 最新进度 — 2026-12-23 01:25（feat/root-chroot：Sui 申请、Ubuntu 容器、抽屉终端与模型工具调用；APK 已交付）
+
+> 本轮由 feat/root-chroot 会话追加；保留下方 23:50 与 build 36 记录。用户要求：**每次构建前先合并 origin/main 再构建**（本轮已按此执行）。
+
+### 分支、提交与交付
+
+- 分支 `feat/root-chroot`，worktree `/root/workspace/dragonbone-chroot`；未合并回 main。
+- 已合入主分支最新（含 Shimeji 攀爬提交 `48126e3`/`534d34e`，以及修复攀爬测试的 `f15f8fa`；合并提交 `cc76b57` 后再合并为 `57d43f2`）；本轮代码提交 `a5c598c`（模型工具调用与左抽屉终端卡片），前序 `d460e1c`（Sui 申请/Ubuntu/抽屉状态卡）。
+- 首次构建 run `51116896644`（commit `cc76b57`，版本 `1.0.0-test.44.1`）APK 构建与 Flutter 测试通过，但原生单测失败于合并进来的 Shimeji 攀爬测试（`PetMotionEngineTest`）；主分支已用 `f15f8fa Relax climb boundary test` 修复。再次合并 main 后推送 `57d43f2`，CI run `51119887293` 成功（Dart/Android/native/签名权限均通过）；APK `1.0.0-test.45.1` 已验签（固定证书 SHA-256 `613953e7…2762`、versionCode `45001`、包名 `com.longu.ll`，含 `INTERNET`/`MODIFY_AUDIO_SETTINGS`/`SYSTEM_ALERT_WINDOW` 与 Shizuku `moe.shizuku.manager.permission.API_V23`，无 `RECORD_AUDIO`）并交付 `/sdcard/Download/DSH-Go/Dragonbone-1.0.0-test.45.1.apk`（未安装，旧 APK 保留）。
+- 已交付：`1.0.0-test.35.1`（阶段 C）、`1.0.0-test.38.1`（阶段 D 首次）；新 APK 待交付。
+
+### 本轮实现
+
+- **Ubuntu Base 24.04.5 ARM64 rootfs**（取代 Alpine）：固定 URL/大小 29,936,675 字节/SHA-256 `a91d5a93…14f2`；256 MiB 安装余量；`bin/bash` + `etc/os-release` 含 Ubuntu 校验；`/etc/resolv.conf` 符号链接先删除再写；`setpriv --reuid <应用UID> --regid <应用GID> --clear-groups --no-new-privs` + `env -i` 降权。真实归档 3413 条用 `RootfsTar` 解压（655 目录/2562 文件/194 symlink/2 hardlink），宿主机 chroot 验证 `setpriv --version`、`/bin/sh`、`env` 可用。
+- **Sui/Shizuku 申请**：Shizuku API `13.1.5`（api+provider）依赖、`ShizukuProvider` manifest、`SuiBridge.kt`（getStatus/requestPermission，权限结果与 binder 事件监听）；Root/Sui 页“申请 Sui 授权”按钮与状态/服务 UID/版本/通道显示；服务 UID 明确不等于 Root 授权；MIT 许可保存于 `docs/licenses/Shizuku-API-LICENSE.txt`；本地用 Shizuku AAR 编译 `SuiBridge` 通过。
+- **主页左抽屉**：`ChrootStatusCard` 接入真实 Linux 环境/任务状态（刷新/打开 Linux 环境）；新增完整 `TerminalCard`（命令/工作目录、确认运行、取消、输出、打开 Linux 环境）并加入默认卡片；与 Linux 设置页、模型工具调用共用 `LinuxTaskHub`（同一 `LinuxTaskController` 和事件流）。
+- **模型工具调用**：跨协议文本工具块 `[[DRAGONBONE_TOOL]]` 的 `linux_run`；系统提示、解析/结果截断、确认弹窗（命令/目录/挂载/风险/输出会发送回当前在线模型）、通过共享控制器执行、结果 `[[DRAGONBONE_TOOL_RESULT]]` 回传模型、拒绝/4 轮上限/无效块报错。OpenAI/Anthropic/Gemini/Ollama/Responses 通用文本协议（非厂商原生 function calling）；`chat_tool_test` 覆盖允许/拒绝与结果回传。
+- 文档：README、`docs/root-chroot.md`、`docs/sui-shizuku.md`、`docs/OPEN_SOURCE_REVIEW.md` 更新。
+
+### 验证（实际执行）
+
+- 合并 main 后：`flutter analyze` 无问题；`flutter test` 242 项通过；`flutter build web` 成功；`git diff --check` 通过。
+- 本地原生纯逻辑：`RootfsTarTest`(10) + `ChrootRulesTest`(10) = 20 项通过；`RootRulesTest` 9 项通过；全部 Kotlin 本地编译（含 `SuiBridge` + Shizuku AAR）通过。
+- 分支 CI：`eedc4a7` run `51092871255` 成功；`e99045a` run `51096699003` 成功；`cc76b57` run `51116896644` 原生单测失败（Shimeji 攀爬测试，非 Linux/Sui 代码）；合并 `f15f8fa` 后 `57d43f2` 的 run `51119887293` 成功。
+- 未真机验证：Sui/Shizuku 授权弹窗允许/拒绝、KernelSU 下 mount/chroot/setpriv、apt/dpkg 以应用 UID 运行、模型真实服务是否遵循文本工具协议、真实 rootfs 下载/安装/更新/卸载等。
+
+### 下一步
+
+- APK `1.0.0-test.45.1` 已交付；下一步真机验证阶段 D/F 与模型工具调用，再考虑合并回 main（合并前再次同步最新 main 并重跑全量测试）。
+- 真机验证上述项目；后续再做 Android 用户目录手动挂载（阶段 E）、Sui/Shizuku 系统操作（阶段 F）等。
+- 合并回 main 前再次合并最新 main 并重跑全量测试；不要覆盖主工作区日志。
+
+## 最新进度 — 2026-12-22 23:50（feat/root-chroot 分支：阶段 C/D 已构建，阶段 D APK 已交付）
+
+> 这是与主分支并行的 Root/chroot 工作线。主分支的抽屉/会话/模型页工作由另一会话继续（见下方 build 36 记录）。本分支从 `4d24e3e` 派生，已合并主分支 `10b7221`；尚未合并回 main。本段由 feat/root-chroot 会话追加到主工作区日志（未提交），主分支会话提交日志时请保留本段。
+
+### 分支、提交与交付
+
+- 分支 `feat/root-chroot`，独立 worktree `/root/workspace/dragonbone-chroot`（避免与主工作区并行修改冲突）。
+- 阶段 C 提交 `4d24e3e`：Root/KernelSU 管理器检测、Root 设置页、最小受控 Root broker（仅固定只读 `su` 检查）。CI run `51079380366` 成功；APK `1.0.0-test.35.1` 已验签（固定证书，versionCode 35001）并交付 `/sdcard/Download/DSH-Go/Dragonbone-1.0.0-test.35.1.apk`。
+- 阶段 D 提交 `eedc4a7`：Alpine rootfs 下载/校验/安装/更新/卸载、最小挂载 chroot、手动终端与 Git 工具。已合并主分支 `10b7221`（合并提交 `e99045a`，当时无冲突）。
+- 分支 CI：`eedc4a7` 的 run `51092871255` 成功（Dart 分析/测试、Android debug 构建、原生单测、签名/权限检查）；合并后 `e99045a` 的 run `51096699003` 成功（同样全部通过），对应版本 `1.0.0-test.38.1`。APK 已验签（固定证书 SHA-256 `613953e7…2762`、versionCode `38001`、包名 `com.longu.ll`，含 `INTERNET`/`MODIFY_AUDIO_SETTINGS`/`SYSTEM_ALERT_WINDOW`，无 `RECORD_AUDIO`）并交付 `/sdcard/Download/DSH-Go/Dragonbone-1.0.0-test.38.1.apk`（未安装，旧 APK 保留）。
+
+### 阶段 D 已实现（事实）
+
+- 原生：`RootfsTar.kt`（流式 tar/PAX/GNU 长名解析，路径与 symlink 穿越防护，条目/大小限制）、`RootfsInstaller.kt`（SHA-256 校验、临时目录解压、`dragon` 用户与 `resolv.conf`、原子切换、卸载、占用统计）、`ChrootRules.kt`（固定支持检查、单引号转义、工作目录限制、最小挂载包装脚本、清理脚本）、`LinuxBridge.kt`（`com.longu.ll/linux`：环境/安装/卸载/检查/清理/运行任务/取消/事件）；`MainActivity.kt` 接入。
+- Dart：`lib/linux_environment.dart`（Alpine 3.25.1 aarch64 固定元数据、HTTP Range 断点续传下载器、rootfs 管理器、bridge）、`lib/linux_tasks.dart`（任务控制器、取消/结果未知、风险识别、独立偏好 `linux.tasks.v1`、Git 命令、URL 凭据脱敏）、`lib/linux_settings.dart`（Linux 环境设置页）；`main.dart`/`permission_settings.dart` 接入。
+- 文档：README 阶段 D 章节与 `docs/root-chroot.md`（挂载表、边界、真机清单）。
+- 当前只挂载最小伪文件系统 + 应用内部项目目录：`/proc`、`/tmp`、`/dev/null|zero|random|urandom`、`/home/dragon/projects`。不挂载 Android 用户目录（阶段 E）；Root 仅用于挂载/chroot 启动，命令通过 BusyBox `su` 以应用 UID 运行；chroot 不是安全沙箱。
+- 模型工具调用尚未接入；当前为 Linux 环境页手动终端/Git 操作。
+
+### 本地验证（实际执行）
+
+- 合并后分支：`flutter analyze` 无问题；`flutter test` 226 项通过；`flutter build web` 成功；`git diff --check` 通过。
+- 本地原生纯逻辑：缓存 Kotlin 编译器 + JUnit 运行 `RootfsTarTest`(10) + `ChrootRulesTest`(9) = 19 项通过；`RootRulesTest` 9 项通过。
+- 本地原生语法：Android API 23 `android.jar` + Flutter 通道桩编译 `RootRules`/`RootBridge`/`RootfsTar`/`ChrootRules`/`RootfsInstaller`/`LinuxBridge` 通过；`MainActivity` 完整 Android 编译由 CI 执行。
+- 真实 Alpine 3.25.1 aarch64 minirootfs 归档（SHA-256 与固定值一致）在本地 JVM 用 `RootfsTar` 实际解压成功：96 目录、83 文件、340 symlink、0 hardlink，共 520 条；`bin/busybox` 与 `etc/alpine-release`（3.25.1）正常。仅验证解析，未在真机安装。
+
+### 未验证 / 限制
+
+- 未连接真机：KernelSU 下 `mount`/`umount`/`chroot` 的 SELinux/挂载命名空间行为、BusyBox `su` 降权、`/proc` 可见范围、`getprop net.dns`、rootfs 解压权限、取消后挂载清理、真实 rootfs 下载/安装/更新/卸载均需真机验证。
+- 阶段 E 手动 Android 挂载、阶段 F Sui/Shizuku、模型工具调用未开始/未接入。
+- 本分支的 `DEVELOPMENT_LOG.md` 是合并时的版本，可能落后于主工作区；Root/chroot 细节以本段与 `docs/root-chroot.md` 为准。
+
+### 接手建议
+
+- run `51096699003` 已成功，APK `1.0.0-test.38.1` 已交付；下一步为真机验证阶段 D 与接入模型工具调用。
+- 真机验证阶段 D 后，再接入模型工具调用（复用 `LinuxTaskController` 与确认流程）；合并回 main 前先同步最新 main 并重跑全量测试。
+
+## 最新进度 — 2026-12-22（Android build 36 已交付）
 
 ### 当前工作区与基线
 
 - 项目目录：`/root/workspace/dragonbone`。
-- 当前分支：`main`；HEAD/`origin/main`：`8ac1a30`（`Add isolated sessions and refine model routes`）。
-- Android Root 手动检查界面和固定只读 probe 已包含在 build 34 / HEAD；Root bridge 不接受 Dart 传入的命令或路径。只读审查未见任意 shell 通道；本地 Android JVM 测试因 SDK NDK license 未接受而无法启动，后续交由 CI 验证。Reviewer 指出的原生 bridge I/O 线程 join/字符串边界属于低风险待优化项。
-- 当前本轮未提交源码仅涉及 `lib/home_panels.dart`、`lib/main.dart`、`test/home_panels_test.dart`、`test/model_selection_test.dart`、`test/widget_test.dart`；另有未跟踪 `DEVELOPMENT_LOG.md` 和 `.artifacts/`。
-- `.artifacts/` 是未跟踪下载缓存，属本机产物，不要提交或随意清理。
-- 当前最近已交付版本：`1.0.0-test.34.1`。APK 路径：`/sdcard/Download/DSH-Go/Dragonbone-1.0.0-test.34.1.apk`；build 34 本机包已核实包名/版本和固定签名，未安装，旧 APK 保留。build 35 仍待本轮提交推送后由 CI 生成。
-- Android build 34 的 GitHub run `51069381225`，对应 HEAD `8ac1a30153fc2a6701834429f076592d485b1972`，状态 success。详情：https://github.com/waxf433/longu/actions/runs/51069381225。
+- 当前分支：`main`；本轮代码提交：`10b7221`（`Smooth home drawers and add model defaults`），已推送 `origin/main`。
+- Android Root 手动检查界面和固定只读 probe 已包含在 build 34 / HEAD；Root bridge 不接受 Dart 传入的命令或路径。只读审查未见任意 shell 通道；本地 Android JVM 测试因 SDK NDK license 未接受而无法启动；build 36 CI native unit tests 已通过。Reviewer 指出的原生 bridge I/O 线程 join/字符串边界属于低风险待优化项。
+- 本轮源码改动已提交并推送；`.artifacts/` 仍为未跟踪下载缓存，不要提交或随意清理。本条 build 36 交付记录是在 CI 完成后补写。
+- 当前交付版本：`1.0.0-test.36.1`。APK 路径：`/sdcard/Download/DSH-Go/Dragonbone-1.0.0-test.36.1.apk`；包名 `com.longu.ll`、versionCode `36001`、固定签名 SHA-256 已核对，含 INTERNET 与 MODIFY_AUDIO_SETTINGS，不含 RECORD_AUDIO。未安装；build 34.1 与其他旧 APK 仍保留。
+- build 36 CI run `51086868603` 成功（commit `10b7221ae66b63dab49d13d73fa4a4b88911f8b2`），包含 Flutter analyze/test、Android debug 构建、native unit tests、证书与权限校验。详情：https://github.com/waxf433/longu/actions/runs/51086868603。
 - 固定分发证书 SHA-256：`613953e72be3caa5d247cd468dbc6ab3c216104b8b9fb7ca45de8a1b0a182762`。
 - Android 包名：`com.longu.ll`。CI 还会验证包含 `INTERNET`、`MODIFY_AUDIO_SETTINGS`，并且**不能有** `RECORD_AUDIO`。
 - Flutter SDK：`/root/workspace/.flutter-sdk-RMuRI7/flutter/bin/flutter`。
@@ -21,9 +99,9 @@
 
 用户要求优化 Dragonbone：
 
-1. 双侧抽屉动画不连贯，希望重写/整理旧代码，但外观和当前造型保持一致；同时改善全 App 流畅性，设备支持时最高运行到 120Hz。已把屏幕几何从布局副作用中抽成纯函数并扩展边界测试；宠物 UI 状态改为局部 ValueListenable 更新，避免常见宠物状态/计数更新触发整棵 HomeScreen（包括聊天）重建。保留 Flutter vsync spring，不凭 Widget test 宣称已实测 120Hz。
+1. 双侧抽屉动画不连贯，希望重写/整理旧代码，但外观和当前造型保持一致；同时改善全 App 流畅性，设备支持时最高运行到 120Hz。已把屏幕几何从布局副作用中抽成纯函数并扩展边界测试；宠物 UI 状态改为局部 ValueListenable 更新，避免常见宠物状态/计数更新触发整棵 HomeScreen（包括聊天）重建。保留 Flutter vsync spring。Android 11+ 请求 120Hz，但真机帧时间尚未测量。
 2. 右抽屉移除“新对话”；“我的模型”应成为**当前会话**的模型选择入口。历史会话切换模型后可以继续，不应清空或隔离丢失历史。HEAD 已实现会话隔离和快捷入口；本轮还补了“沿用上次/固定默认”两种新会话模型策略，固定默认只影响新会话，不改写旧会话绑定。
-3. “对话详情”改成可折叠的会话列表；点击某个会话后，回到主聊天页并显示该会话。HEAD 已实现会话详情弹层/折叠摘要、会话跳转与独立新建；需继续审查运行中请求、保存失败及异步切换风险。
+3. “对话详情”改成可折叠的会话列表；点击某个会话后，回到主聊天页并显示该会话。已实现会话详情弹层/折叠摘要、会话跳转与独立新建；现有测试覆盖消息隔离、保存失败和会话切换。
 4. 在线模型页参照用户在 2026-12-22 提供的三张截图的视觉层级/卡片布局，但不照搬其中“官方”和“订阅”分区；继续使用 Dragonbone 自己的协议、渠道、密钥和模型配置，不加线上登录/订阅流程。已增加渠道/型号数量、默认模式切换，并将编辑页保存按钮固定在底部；其余四协议、读取/手动选择型号、连接检查、密钥单独存储流程保留。
 
 ### 已核查的代码事实
@@ -36,7 +114,7 @@
 - 会话并发风险仍需重点复核：创建/切换会话时会停止当前生成并推进 epoch；需确认旧请求迟到的 chunk 或持久化不污染新会话，且失败时当前消息与草稿确实保留。`ChatSessionStore` 当前列有 create/save/select 和旧数据迁移；检查是否具备用户实际需要的会话删除/归档（当前快速检索只看到清空单会话流程，未确认有删除会话 API）。
 - 模型：`ModelProfileStore` 管渠道；`ModelProfile` 含渠道 ID 与模型名，同名模型仍按渠道区分。HEAD 已将当前会话的 profileId/model 写进会话；发送时按该绑定解析渠道并按 profile ID 取安全存储 Key。需检查模型配置删除/改名后的失效提示，以及没绑定模型时迁移到当前默认模型的行为。
 - 现有 Android 悬浮桌宠目标帧率已支持 15–120Hz，并按显示器 refresh rate 限制；见 `PetFramePacer.kt`、`FloatingPetService.kt`、`PetAppearanceStore.kt`。这不是 Flutter 主界面抽屉的刷新率保证。新增任何 Flutter 帧率配置前先确认 Flutter/Android 平台允许的窗口策略，不能声称超出设备刷新率或系统策略。
-- build 35 的在线模型页调整在 `lib/main.dart`：统计渠道/型号数、新会话默认模式 segmented control、“固定默认”写入独立偏好、编辑页固定底部保存。没有加入官方目录/账号授权/订阅 UI；没有加入截图中的可选 request headers，因为当前模型协议/资料 schema 尚无安全、完整的数据流支持。
+- build 36 的在线模型页调整在 `lib/main.dart`：统计渠道/型号数、新会话默认模式 segmented control、“固定默认”写入独立偏好、编辑页固定底部保存。没有加入官方目录/账号授权/订阅 UI；没有加入截图中的可选 request headers，因为当前模型协议/资料 schema 尚无安全、完整的数据流支持。
 
 ### 最近验证基线
 
@@ -48,7 +126,7 @@
 - `git diff --check`
 - GitHub Android CI run `50977309247`（成功；签名、包名、权限均验证）
 
-build 34 之前的 `flutter analyze`、174 项测试、Web 构建与 CI 记录仍是历史基线。当前改动已通过 `flutter analyze`，全量 Flutter suite 200 项通过，`flutter build web` 成功，`git diff --check` 通过；定向 drawer/session/model tests 也通过。尝试本机 `android/./gradlew :app:testDebugUnitTest` 失败于 SDK 环境：NDK `28.2.13676358` license 未接受；未尝试在本机变更/接受 SDK license，需用 CI 结果验证 native tests。build 35 尚未生成。
+本轮 `flutter analyze` 无问题，全量 Flutter suite 200 项通过，`flutter build web` 成功，`git diff --check` 通过；定向 drawer/session/model tests 也通过。尝试本机 `android/./gradlew :app:testDebugUnitTest` 失败于 SDK 环境：NDK `28.2.13676358` license 未接受；未在本机变更/接受 SDK license。Android build 36 CI 已跑过 native unit tests 并通过，另核对 APK 包名、版本、固定证书、联网/音频设置权限及不含 `RECORD_AUDIO`。
 
 ### 本轮任务跟踪
 
@@ -57,16 +135,14 @@ build 34 之前的 `flutter analyze`、174 项测试、Web 构建与 CI 记录�
 - 抽屉只读审查已收到：动画主体仍为 vsync spring + Transform/RepaintBoundary；建议量测外围重建和布局开销，补边界手势/尺寸测试，不把现状误报成 120Hz 已实测。
 - 会话只读审查后的实现已进入 build 34 / HEAD `8ac1a30`，日志已依据代码更新；会话迁移、会话模型绑定、详情展开和点击切换有实现及测试。
 - `home_panels.dart` 当前快捷列表为“对话详情”和“我的模型：当前会话…”，未见快捷列表里的“新对话”；顶栏仍保留独立的新对话按钮，用于创建独立会话。
-- Root 设置在 build 34 中已经是 tracked baseline；只读 review 结论见上文。当前抽屉/模型设置工作区改动尚未提交；日志自身也未提交。
+- Root 设置在 build 34 中已是 tracked baseline；只读 review 未发现任意命令注入，但指出一个低风险的原生线程 join/输出截断边界，不阻断 build 36。
+- 抽屉/会话/模型设置代码已提交为 `10b7221` 并推送；build 36 APK 已下载并验签。此条最终交付记录在 CI 完成后补进开发日志，尚未再提交。
 
-## 接手后的推荐顺序
+## 下一步建议（不是当前阻塞）
 
-1. `git status --short --branch`，确认 `.artifacts/` 仍只是本机缓存；读本日志及 Timeline 当前状态。
-2. 完成会话主路径的异步边界复核；用户未要求会话删除时不擅自扩展行为。
-3. 继续抽屉 fling/取消/旋转尺寸测试；性能分析不以 pump 动画冒充真机 120Hz 记录。
-4. 检查 current model settings UI 在窄屏/大字号下的可用性；四协议和安全密钥流程保持原状，禁止添加“官方/订阅”。
-5. Root feature 已在 build 34；保留固定 native command，不要增加可从 Dart 注入的 shell/path。
-6. 运行 `dart format`、`flutter analyze`、完整 Flutter suite、`flutter build web`、`git diff --check`；推动 CI Android variant 构建并核对签名/版本/权限后交付新 APK。不安装新包，不清理旧版和 `.artifacts/` 缓存。
+1. 可在支持高刷的真机用 profile 模式记录抽屉开合 build/raster frame timing；当前只验证了请求 120Hz 的 Android 窗口提示，不声称硬件实测帧率。
+2. 按用户后续反馈补充慢拖/快甩、旋转/安全区、会话删除等功能；当前 build 36 已完成本轮要求，不要将这些可选增强误报成阻塞。
+3. 继续保留四协议、API Key 安全存储、build 34 已有的 Root 固定 probe 和 build 36 的本地多会话模型绑定；不要加在线账号或订阅目录。
 
 ## 后续日志格式
 

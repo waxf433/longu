@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Shimeji xmlns="http://www.group-finity.com/Mascot" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.group-finity.com/Mascot ShimejiSchema.xsd">
+  <ActionList>
+    <Action Name="Stand" Type="Stay" BorderType="Floor">
+      <Animation>
+        <Pose Image="/shime1.png" ImageAnchor="64,128" Velocity="0,0" Duration="6"/>
+        <Pose Image="shime2.png" ImageAnchor="64,128" Duration="12"/>
+      </Animation>
+    </Action>
+    <Action Name="Step" Type="Move">
+      <Animation>
+        <Pose Image="img/shime3.png" Duration="1"/>
+        <Pose Image="/img/shime1.png" Duration="3"/>
+      </Animation>
+    </Action>
+    <Action Name="Walk" Type="Sequence">
+      <ActionReference Name="Stand"/>
+      <ActionReference Name="Step"/>
+      <ActionReference Name="Step"/>
+    </Action>
+    <Action Name="Jump"><Animation><Pose Image="/shime2.png" Duration="60"/></Animation></Action>
+    <Action Name="Fall" Type="Embedded" Class="com.group_finity.mascot.action.Fall"><Animation><Pose Image="/shime3.png" Duration="2"/></Animation></Action>
+    <Action Name="ClimbWall" Type="Embedded" Class="com.group_finity.mascot.action.ClimbWall"><Animation><Pose Image="/shime1.png" Duration="8"/></Animation></Action>
+    <Action Name="Dragged" Type="Embedded" Class="com.group_finity.mascot.action.Dragged"><Animation><Pose Image="/shime2.png" Duration="4"/></Animation></Action>
+    <Action Name="Play"><ActionReference Name="Walk"/><ActionReference Name="Jump"/></Action>
+  </ActionList>
+</Shimeji>

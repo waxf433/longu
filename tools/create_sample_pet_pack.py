@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import zipfile
 import zlib
+from xml.etree.ElementTree import Element, SubElement, tostring
 
 
 def sprite(pose, phase):
@@ -31,6 +32,9 @@ def sprite(pose, phase):
     ellipse(48, 53 + bob, 29, 31, green)
     ellipse(48, 67 + bob, 18, 14, cream)
     step = 5 if pose == "walk" and phase % 2 else 0
+    if pose == "climb":
+        ellipse(22, 38 + phase * 3, 7, 5, green)
+        ellipse(74, 48 - phase * 3, 7, 5, green)
     ellipse(32 - step, 83, 10, 5, green)
     ellipse(64 + step, 83, 10, 5, green)
     for x in (37, 59):
@@ -53,7 +57,7 @@ def sprite(pose, phase):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-def create(destination):
+def create(destination, shimeji=False):
     manifest = {
         "formatVersion": 1,
         "name": "小芽龙 · 示例角色",
@@ -62,7 +66,8 @@ def create(destination):
         "animations": {},
     }
     images = {}
-    for pose in ("idle", "walk", "jump", "fall", "fly", "drag", "pet", "feed", "play"):
+    poses = ("idle", "walk", "jump", "fall", "climb", "fly", "drag", "pet", "feed", "play")
+    for pose in poses:
         manifest["animations"][pose] = []
         for phase in range(4):
             name = f"frames/{pose}_{phase}.png"
@@ -72,13 +77,32 @@ def create(destination):
     if destination.exists():
         raise SystemExit(f"Refusing to overwrite existing file: {destination}")
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("pet.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-        for name, image in images.items():
-            archive.writestr(name, image)
+        if shimeji:
+            root = Element("Shimeji", xmlns="http://www.group-finity.com/Mascot")
+            actions = SubElement(root, "ActionList")
+            names = {"idle": "Stand", "walk": "Walk", "jump": "Jump",
+                     "fall": "Fall", "climb": "ClimbWall", "drag": "Dragged",
+                     "play": "Play"}
+            for pose, name in names.items():
+                action = SubElement(actions, "Action", Name=name, Type="Stay")
+                animation = SubElement(action, "Animation")
+                for phase in range(4):
+                    filename = f"{pose}_{phase}.png"
+                    SubElement(animation, "Pose", Image=f"/{filename}", Duration="10")
+                    archive.writestr(f"img/{filename}", images[f"frames/{filename}"])
+            archive.writestr("conf/actions.xml", tostring(root, encoding="utf-8", xml_declaration=True))
+            archive.writestr("README.txt", "小芽龙 Shimeji 静态动作示例。原创程序绘制，CC0-1.0。\n"
+                             "包含 Stand/Walk/Jump/Fall/ClimbWall/Dragged/Play。\n")
+        else:
+            archive.writestr("pet.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+            for name, image in images.items():
+                archive.writestr(name, image)
     print(destination.resolve())
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
-    create(parser.parse_args().destination)
+    parser.add_argument("--shimeji", action="store_true", help="Export conf/actions.xml and img/ layout")
+    args = parser.parse_args()
+    create(args.destination, shimeji=args.shimeji)

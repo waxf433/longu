@@ -18,6 +18,10 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: ThemeData.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(size: const Size(360, 760)),
+          child: child!,
+        ),
         home: HomeScreen(
           themeMode: ThemeMode.dark,
           onThemeModeChanged: (_) {},
@@ -252,7 +256,9 @@ void main() {
         matching: find.text('设置'),
       );
       final position = tester.getCenter(panel);
-      expect(position.dy, greaterThan(640));
+      final bounds = tester.getRect(find.byKey(const ValueKey('home-drawer')));
+      expect(position.dy, greaterThan(bounds.bottom - 90));
+      expect(position.dy, lessThan(bounds.bottom));
       final plan = find.descendant(
         of: find.byKey(const ValueKey('home-drawer')),
         matching: find.text('计划模式'),
@@ -311,15 +317,29 @@ void main() {
     },
   );
 
-  Future<GlobalKey<PanelSwipeState>> surface(WidgetTester tester) async {
-    await tester.binding.setSurfaceSize(const Size(360, 760));
+  Future<GlobalKey<PanelSwipeState>> surface(
+    WidgetTester tester, {
+    Size size = const Size(360, 760),
+    EdgeInsets safeInsets = EdgeInsets.zero,
+    double textScale = 1,
+  }) async {
+    await tester.binding.setSurfaceSize(size);
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final key = GlobalKey<PanelSwipeState>();
     await tester.pumpWidget(
       MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            size: size,
+            padding: safeInsets,
+            textScaler: TextScaler.linear(textScale),
+          ),
+          child: child!,
+        ),
         home: PanelSwipe(
           key: key,
           onAction: (_) {},
+          petCard: const SizedBox(height: 500, child: Text('桌宠内容')),
           child: Scaffold(
             body: ListView(
               children: [
@@ -336,6 +356,131 @@ void main() {
   }
 
   final drawer = find.byKey(const ValueKey('home-drawer'));
+  testWidgets('top buttons open the drawer on their own side', (tester) async {
+    await open(tester);
+    final leftButton = find.byTooltip('状态详情');
+    final rightButton = find.byTooltip('快捷功能');
+    expect(tester.getCenter(leftButton).dx, lessThan(60));
+    expect(tester.getCenter(rightButton).dx, greaterThan(180));
+    await tester.tap(leftButton);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(drawer).left, 8);
+    expect(
+      find.descendant(of: drawer, matching: find.text('状态详情')),
+      findsOneWidget,
+    );
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(rightButton);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(drawer).right, 352);
+    expect(
+      find.descendant(of: drawer, matching: find.text('快捷功能')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final scenario in [
+    (
+      size: const Size(360, 760),
+      insets: const EdgeInsets.fromLTRB(12, 32, 20, 24),
+      scale: 1.0,
+    ),
+    (
+      size: const Size(320, 568),
+      insets: const EdgeInsets.only(top: 24, bottom: 20),
+      scale: 2.5,
+    ),
+    (
+      size: const Size(760, 360),
+      insets: const EdgeInsets.fromLTRB(36, 0, 24, 20),
+      scale: 2.0,
+    ),
+    (
+      size: const Size(568, 240),
+      insets: const EdgeInsets.fromLTRB(24, 0, 16, 8),
+      scale: 2.0,
+    ),
+    (
+      size: const Size(840, 1180),
+      insets: const EdgeInsets.only(top: 32, bottom: 24),
+      scale: 1.0,
+    ),
+  ]) {
+    testWidgets(
+      'both drawers stay compact and scroll at ${scenario.size}, text ${scenario.scale}',
+      (tester) async {
+        final key = await surface(
+          tester,
+          size: scenario.size,
+          safeInsets: scenario.insets,
+          textScale: scenario.scale,
+        );
+        final safeRect = Rect.fromLTRB(
+          scenario.insets.left,
+          scenario.insets.top,
+          scenario.size.width - scenario.insets.right,
+          scenario.size.height - scenario.insets.bottom,
+        );
+        for (final details in [true, false]) {
+          key.currentState!.open(details);
+          await tester.pumpAndSettle();
+          final rect = tester.getRect(drawer);
+          expect(
+            rect.width,
+            closeTo((safeRect.width * .82).clamp(0, 320), .01),
+          );
+          expect(
+            rect.height,
+            closeTo((safeRect.height * .78).clamp(0, 640), .01),
+          );
+          expect(rect.width, lessThan(safeRect.width));
+          expect(rect.width, lessThanOrEqualTo(320));
+          expect(rect.height, lessThan(safeRect.height));
+          expect(rect.height, lessThanOrEqualTo(640));
+          expect(rect.left, greaterThanOrEqualTo(safeRect.left + 8));
+          expect(rect.right, lessThanOrEqualTo(safeRect.right - 8));
+          expect(rect.top, greaterThan(safeRect.top + 8));
+          expect(rect.bottom, lessThan(safeRect.bottom - 8));
+          expect(rect.center.dy, closeTo(safeRect.center.dy, .01));
+          final scrollable = find
+              .descendant(of: drawer, matching: find.byType(Scrollable))
+              .first;
+          final position = tester.state<ScrollableState>(scrollable).position;
+          // Expand a shortcut group so even the capped tablet panel has more
+          // content than fits, then exercise its independent scroll position.
+          if (!details) {
+            await tester.scrollUntilVisible(
+              find.text('计划模式'),
+              100,
+              scrollable: scrollable,
+            );
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('计划模式'));
+            await tester.pumpAndSettle();
+          }
+          expect(position.maxScrollExtent, greaterThan(0));
+          await tester.drag(scrollable, const Offset(0, -120));
+          await tester.pumpAndSettle();
+          expect(position.pixels, greaterThan(0));
+          expect(drawer, findsOneWidget);
+          final footer = find.descendant(
+            of: drawer,
+            matching: find.text(details ? '添加或管理卡片' : '设置'),
+          );
+          await tester.scrollUntilVisible(footer, 100, scrollable: scrollable);
+          await tester.pumpAndSettle();
+          expect(footer.hitTestable(), findsOneWidget);
+          expect(tester.takeException(), isNull);
+          await tester.tapAt(Offset(scenario.size.width / 2, safeRect.top + 2));
+          await tester.pumpAndSettle();
+          expect(drawer, findsNothing);
+        }
+      },
+    );
+  }
+
   testWidgets(
     'held pointer moves left drawer continuously and reverses before release',
     (tester) async {
@@ -428,13 +573,17 @@ void main() {
         safeInsets: const EdgeInsets.fromLTRB(20, 0, 40, 0),
         details: false,
       );
-      expect(left.width, 262);
-      expect(left.travel, 310);
-      expect(right.travel, 290);
-      expect(left.translation(details: true, progress: 0), -310);
+      expect(left.width, closeTo(246, .001));
+      expect(left.height, closeTo(592.8, .001));
+      expect(left.travel, closeTo(274, .001));
+      expect(right.travel, closeTo(294, .001));
+      expect(left.translation(details: true, progress: 0), closeTo(-274, .001));
       expect(left.translation(details: true, progress: 1), 0);
       expect(left.translation(details: true, progress: 2), 0);
-      expect(right.translation(details: false, progress: -1), 290);
+      expect(
+        right.translation(details: false, progress: -1),
+        closeTo(294, .001),
+      );
     },
   );
 

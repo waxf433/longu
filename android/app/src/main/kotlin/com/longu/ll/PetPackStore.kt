@@ -14,9 +14,9 @@ import java.util.UUID
 object PetPackStore {
     data class Frame(val file: File, val durationMs: Int)
     data class Pack(val token: String, val name: String, val author: String, val license: String,
-                    val animations: Map<String, List<Frame>>) {
+                    val animations: Map<String, List<Frame>>, val format: String = "dragonbone") {
         fun metadata(): Map<String, Any> = mapOf("name" to name, "author" to author, "license" to license,
-            "animations" to animations.mapValues { it.value.size })
+            "animations" to animations.mapValues { it.value.size }, "format" to format)
     }
     private val lock = Any()
     private var loaded = false
@@ -64,9 +64,21 @@ object PetPackStore {
             val zip = File(directory, "source.zip")
             PetPackArchive.copyZip(input, zip)
             val contents = PetPackArchive.scan(zip)
-            PetPackRules.validateManifestStructure(contents.manifest)
+            val warnings = mutableListOf<String>()
+            val manifest = if (contents.format == "shimeji") {
+                val parsed = PetPackShimeji.parse(contents)
+                warnings.addAll(parsed.warnings)
+                val actions = JSONObject()
+                parsed.animations.forEach { (action, frames) ->
+                    actions.put(action, JSONArray().apply { frames.forEach {
+                        put(JSONObject().put("file", it.path).put("durationMs", it.durationMs))
+                    } })
+                }
+                JSONObject().put("formatVersion", 1).put("name", contents.sourceName).put("animations", actions).toString().toByteArray(Charsets.UTF_8)
+            } else contents.manifest
+            if (contents.format == "dragonbone") PetPackRules.validateManifestStructure(manifest)
             val json = try {
-                JSONObject(String(contents.manifest, Charsets.UTF_8))
+                JSONObject(String(manifest, Charsets.UTF_8))
             } catch (error: StackOverflowError) {
                 throw IllegalArgumentException("Manifest nesting exceeds parser limits", error)
             }
@@ -80,26 +92,27 @@ object PetPackStore {
             val animations = linkedMapOf<String, List<Frame>>()
             val normalized = linkedMapOf<String, File>()
             var normalizedBytes = 0L
-            val warnings = mutableListOf<String>()
             if (author == "未注明") warnings.add("作者未注明")
             if (license == "未注明") warnings.add("许可未注明；导入不代表已获授权")
             for (action in animationsJson.keys()) {
                 val array = animationsJson.optJSONArray(action) ?: throw IllegalArgumentException("Animation must be a frame array: $action")
-                require(array.length() in 1..PetPackRules.MAX_FRAMES) { "Each action requires 1..32 frames" }
+                val frameLimit = if (contents.format == "shimeji") PetPackRules.MAX_SHIMEJI_FRAMES else PetPackRules.MAX_FRAMES
+                require(array.length() in 1..frameLimit) { "Each action requires 1..$frameLimit frames" }
                 val frames = mutableListOf<Frame>()
                 for (index in 0 until array.length()) {
                     val frame = array.optJSONObject(index) ?: throw IllegalArgumentException("Invalid frame")
                     requireKeys(frame, setOf("file", "durationMs"))
                     val path = frame.opt("file") as? String ?: throw IllegalArgumentException("Frame file is required")
                     require(PetPackRules.imagePath(path)) { "Invalid frame image path" }
-                    val duration = PetPackRules.duration(frame.opt("durationMs") as? Number
-                        ?: throw IllegalArgumentException("Frame durationMs is required"))
+                    val rawDuration = frame.opt("durationMs") as? Number
+                        ?: throw IllegalArgumentException("Frame durationMs is required")
+                    val duration = if (contents.format == "shimeji") PetPackRules.playbackDuration(rawDuration) else PetPackRules.duration(rawDuration)
                     val image = normalized.getOrPut(path) {
                         val bytes = contents.images[path] ?: throw IllegalArgumentException("Missing frame image: $path")
                         val target = File(directory, "frame_${normalized.size}.png")
                         if (normalizeImage(bytes, target)) warnings.add("图片已缩小至512像素以内：$path")
                         normalizedBytes += target.length()
-                        require(normalizedBytes <= PetPackRules.MAX_TOTAL_BYTES - PetPackRules.MAX_MANIFEST_BYTES) {
+                        require(normalizedBytes <= PetPackRules.MAX_TOTAL_BYTES - PetPackRules.MAX_VALIDATED_BYTES) {
                             "Normalized pack exceeds 24 MB"
                         }
                         target
@@ -110,7 +123,7 @@ object PetPackStore {
             }
             require(animations.containsKey("idle")) { "idle animation is required" }
             if (contents.images.size > normalized.size) warnings.add("未使用的图片不会导入")
-            val pack = Pack(token, name, author, license, animations)
+            val pack = Pack(token, name, author, license, animations, contents.format)
             writePack(directory, pack)
             check(zip.canonicalFile.parentFile == directory.canonicalFile)
             check(zip.delete()) { "Could not remove temporary ZIP" }
@@ -213,34 +226,39 @@ object PetPackStore {
                 put(JSONObject().put("file", frame.file.name).put("durationMs", frame.durationMs))
             } })
         }
-        File(directory, "validated.json").writeText(JSONObject().put("name", pack.name).put("author", pack.author)
-            .put("license", pack.license).put("animations", animations).toString())
+        val manifest = JSONObject().put("name", pack.name).put("author", pack.author)
+            .put("license", pack.license).put("format", pack.format).put("animations", animations).toString()
+        require(manifest.toByteArray(Charsets.UTF_8).size <= PetPackRules.MAX_VALIDATED_BYTES) { "Validated pack is too large" }
+        File(directory, "validated.json").writeText(manifest)
     }
 
     private fun readPack(directory: File, token: String): Pack {
         val manifest = File(directory, "validated.json")
-        require(manifest.length() <= PetPackRules.MAX_MANIFEST_BYTES)
+        require(manifest.length() <= PetPackRules.MAX_VALIDATED_BYTES)
         val json = JSONObject(manifest.readText())
+        val format = json.optString("format", "dragonbone")
+        require(format in setOf("dragonbone", "shimeji"))
         val animations = linkedMapOf<String, List<Frame>>()
         val actions = json.getJSONObject("animations")
         for (action in actions.keys()) {
             require(action in PetPackRules.actions)
             val frames = actions.getJSONArray(action)
-            require(frames.length() in 1..PetPackRules.MAX_FRAMES)
+            require(frames.length() in 1..if (format == "shimeji") PetPackRules.MAX_SHIMEJI_FRAMES else PetPackRules.MAX_FRAMES)
             animations[action] = (0 until frames.length()).map { index ->
                 val frame = frames.getJSONObject(index)
                 val filename = frame.getString("file")
-                require(Regex("frame_[0-9]{1,2}\\.png").matches(filename))
+                require(Regex("frame_[0-9]{1,3}\\.png").matches(filename))
                 val file = File(directory, filename)
                 require(file.isFile && file.length() <= PetPackRules.MAX_FILE_BYTES)
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.absolutePath, bounds)
                 require(bounds.outWidth in 1..512 && bounds.outHeight in 1..512)
-                Frame(file, PetPackRules.duration(frame.get("durationMs") as Number))
+                val duration = frame.get("durationMs") as Number
+                Frame(file, if (format == "shimeji") PetPackRules.playbackDuration(duration) else PetPackRules.duration(duration))
             }
         }
         require(animations.containsKey("idle"))
-        return Pack(token, text(json, "name", 80, true), text(json, "author", 120, false), text(json, "license", 500, false), animations)
+        return Pack(token, text(json, "name", 80, true), text(json, "author", 120, false), text(json, "license", 500, false), animations, format)
     }
 
     private fun root(context: Context): File = File(context.filesDir, "pet_packs").apply {

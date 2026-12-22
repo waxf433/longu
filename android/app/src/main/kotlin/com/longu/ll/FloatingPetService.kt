@@ -455,6 +455,7 @@ class FloatingPetService : Service() {
         val action = when {
             draggingPet -> "drag"
             now < interactionUntil -> interactionAction
+            mode == "climb" && !touching && freeMovement -> "climb"
             mode != "fly" && velocityY > 1f && positionY < (petParams?.let { maxY(it.height) } ?: 0) -> "fall"
             touching || !freeMovement -> "idle"
             else -> mode

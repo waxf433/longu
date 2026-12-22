@@ -1636,7 +1636,11 @@ class _ChatScreenState extends State<ChatScreen>
       surfaceTintColor: Colors.transparent,
       title: Row(
         children: [
-          action('快捷功能', Icons.menu_rounded, () => widget.homePanel!(false)),
+          action(
+            '状态详情',
+            Icons.account_tree_outlined,
+            () => widget.homePanel!(true),
+          ),
           const SizedBox(width: 4),
           Expanded(
             child: Material(
@@ -1708,11 +1712,7 @@ class _ChatScreenState extends State<ChatScreen>
             ),
           ),
           const SizedBox(width: 4),
-          action(
-            '状态详情',
-            Icons.account_tree_outlined,
-            () => widget.homePanel!(true),
-          ),
+          action('快捷功能', Icons.menu_rounded, () => widget.homePanel!(false)),
           action(
             '语音对话',
             Icons.phone_outlined,

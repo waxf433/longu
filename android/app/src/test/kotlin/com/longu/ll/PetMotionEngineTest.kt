@@ -182,9 +182,32 @@ class PetMotionEngineTest {
         assertNotNull(climber)
         val pet = climber!!
         assertTrue(pet.x == 0f || pet.x == 500f)
+        val initialY = pet.y
+        pet.advance(0.1)
+        assertEquals("climb", pet.mode)
+        assertTrue(pet.y < initialY)
+        // One integration of dy/dt, with exponential acceleration from 0 toward -34 dp/s.
+        val expectedY = initialY - 34f * (0.1f - (1f - kotlin.math.exp(-0.4f)) / 4f)
+        assertEquals(expectedY, pet.y, 0.03f)
         val edge = pet.x
         repeat(600) { pet.advance(1.0 / 120) }
         assertEquals(edge, pet.x, 0f)
         assertTrue(pet.y in 0f..800f)
+    }
+
+    @Test fun flightTargetIsNearLaunchHeightRatherThanUninitializedScreenTop() {
+        var tested = false
+        for (seed in 0..100) {
+            val pet = PetMotionEngine(Random(seed)).apply {
+                setBounds(1000f, 800f); place(500f, 800f)
+                repeat(3) { wakeResting(0.5) }
+            }
+            if (pet.mode != "fly") continue
+            repeat(120) { pet.advance(1.0 / 120) }
+            assertTrue("Flight should steer toward launch height minus 120 dp", pet.y in 650f..780f)
+            assertEquals("fly", pet.mode)
+            tested = true
+        }
+        assertTrue(tested)
     }
 }

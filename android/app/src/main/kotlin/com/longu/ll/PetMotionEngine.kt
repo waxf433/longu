@@ -107,12 +107,16 @@ internal class PetMotionEngine(private val random: Random = Random.Default) {
         }
         decisionAt = elapsed + random.nextDouble(1.6, 3.6)
         if (mode == "jump") { vy = -310f; grounded = false; allowBounce = true }
+        if (mode == "fly" && floor > 0f) {
+            flightHeight = (y - minOf(120f, floor * 0.3f)).coerceIn(0f, floor)
+            grounded = false
+        }
         if (mode == "climb" && right > 0f && floor > 0f) {
             // Shimeji-style edge climbing: attach to the nearest screen edge.
             x = if (x <= right / 2f) 0f else right
             facing = if (x == 0f) 1f else -1f
             vx = 0f
-            climbDirection = if (random.nextBoolean()) -1f else 1f
+            climbDirection = if (y >= floor) -1f else if (y <= 0f) 1f else if (random.nextBoolean()) -1f else 1f
             grounded = false
         }
     }
@@ -124,9 +128,9 @@ internal class PetMotionEngine(private val random: Random = Random.Default) {
             x = if (x <= right / 2f) 0f else right
             vx = 0f
             vy += (climbDirection * 34f - vy) * (1f - exp(-4f * dt))
-            y += vy * dt
-            if (y <= 0f || y >= floor) {
-                y = y.coerceIn(0f, floor)
+            val nextY = y + vy * dt
+            if (nextY <= 0f || nextY >= floor) {
+                y = nextY.coerceIn(0f, floor)
                 mode = "idle"
                 grounded = y >= floor
                 vy = 0f

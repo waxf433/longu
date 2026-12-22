@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Direct JVM tests: no Android Gradle plugin, NDK, network, or generated project files.
+set -euo pipefail
+repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+cd -- "$repo"
+if [[ -z "${KOTLIN_COMPILER_LIB:-}" ]]; then
+  shopt -s nullglob
+  compilers=("${HOME:?}"/.gradle/wrapper/dists/gradle-*-all/*/gradle-*/lib/kotlin-compiler-embeddable-*.jar)
+  if (( ${#compilers[@]} == 0 )); then
+    printf '%s\n' 'Set KOTLIN_COMPILER_LIB to a Gradle/Kotlin lib directory containing kotlin-compiler-embeddable and kotlin-stdlib.' >&2
+    exit 1
+  fi
+  KOTLIN_COMPILER_LIB="${compilers[0]%/*}"
+fi
+stdlibs=("$KOTLIN_COMPILER_LIB"/kotlin-stdlib-[0-9]*.jar)
+classpath="${stdlibs[0]}:${JUNIT_JAR:-/usr/share/java/junit4.jar}:${HAMCREST_JAR:-/usr/share/java/hamcrest-core.jar}"
+output="$(mktemp -d /tmp/dragonbone-pet-jvm.XXXXXXXX)"
+# mktemp is checked before removal; never remove a caller-supplied or computed project path.
+trap 'case "$output" in /tmp/dragonbone-pet-jvm.????????) rm -rf -- "$output" ;; esac' EXIT
+sources=android/app/src/main/kotlin/com/longu/ll
+tests=android/app/src/test/kotlin/com/longu/ll
+java -cp "$KOTLIN_COMPILER_LIB/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
+  -no-stdlib -no-reflect -jvm-target 17 -classpath "$classpath" -d "$output" \
+  "$sources/PetPackRules.kt" "$sources/PetPackArchive.kt" "$sources/PetPackShimeji.kt" \
+  "$sources/PetAnimationClock.kt" "$sources/PetMotionEngine.kt" "$sources/PetFramePacer.kt" \
+  "$tests/PetPackArchiveTest.kt" "$tests/PetPackShimejiTest.kt" \
+  "$tests/PetAnimationClockTest.kt" "$tests/PetMotionEngineTest.kt" "$tests/PetFramePacerTest.kt"
+properties=()
+if [[ -n "${1:-}" ]]; then properties+=("-Dpet.shimeji.sample=$1"); fi
+java "${properties[@]}" -cp "$output:android/app/src/test/resources:$classpath" org.junit.runner.JUnitCore \
+  com.longu.ll.PetPackArchiveTest com.longu.ll.PetPackShimejiTest \
+  com.longu.ll.PetAnimationClockTest com.longu.ll.PetMotionEngineTest com.longu.ll.PetFramePacerTest

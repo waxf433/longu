@@ -128,12 +128,29 @@ const _petPackActions = <String>[
   'walk',
   'jump',
   'fall',
+  'climb',
   'fly',
   'drag',
   'pet',
   'feed',
   'play',
 ];
+
+const _petActionLabels = <String, String>{
+  'idle': '待机',
+  'walk': '走路',
+  'jump': '跳跃',
+  'fall': '下落',
+  'climb': '攀爬',
+  'fly': '飞行',
+  'drag': '拖动',
+  'pet': '摸摸',
+  'feed': '喂食',
+  'play': '玩耍',
+};
+
+String _packFormatLabel(Object? format) =>
+    format == 'shimeji' ? 'Shimeji 角色包' : 'Dragonbone 角色包';
 
 Map<String, int> _packAnimations(Object? value) => <String, int>{
   if (value is Map)
@@ -146,6 +163,7 @@ Map<String, Object?> _packMetadata(Map value) => <String, Object?>{
   'name': value['name'] is String ? value['name'] as String : '未命名角色包',
   'author': value['author'] is String ? value['author'] as String : '',
   'license': value['license'] is String ? value['license'] as String : '',
+  'format': value['format'] == 'shimeji' ? 'shimeji' : 'dragonbone',
   'animations': _packAnimations(value['animations']),
 };
 
@@ -156,6 +174,7 @@ class PetPackPreview {
     required this.name,
     this.author = '',
     this.license = '',
+    this.format = 'dragonbone',
     this.animations = const {},
     this.warnings = const [],
     required this.previewBytes,
@@ -165,6 +184,7 @@ class PetPackPreview {
   final String name;
   final String author;
   final String license;
+  final String format;
   final Map<String, int> animations;
   final List<String> warnings;
   final Uint8List previewBytes;
@@ -181,6 +201,7 @@ class PetPackPreview {
       name: metadata['name']! as String,
       author: metadata['author']! as String,
       license: metadata['license']! as String,
+      format: metadata['format']! as String,
       animations: metadata['animations']! as Map<String, int>,
       warnings: value['warnings'] is List
           ? (value['warnings'] as List).whereType<String>().toList()
@@ -516,20 +537,47 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                     errorBuilder: _fallbackImage,
                   ),
                   const SizedBox(height: 12),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Chip(label: Text(_packFormatLabel(preview.format))),
+                  ),
                   Text('名称：${preview.name}'),
                   Text('作者：${credit(preview.author)}'),
                   Text('许可：${credit(preview.license)}'),
                   const SizedBox(height: 12),
-                  const Text('动画映射（ZIP 动作帧）'),
-                  for (final action in _petPackActions)
-                    Text(
-                      preview.animations.containsKey(action)
-                          ? '$action：${preview.animations[action]} 帧'
-                          : '$action → idle（缺省）',
-                    ),
+                  const Text('动作映射'),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final action in _petPackActions)
+                        Tooltip(
+                          message: _petActionLabels[action]!,
+                          child: Chip(
+                            visualDensity: VisualDensity.compact,
+                            avatar: Icon(
+                              preview.animations.containsKey(action)
+                                  ? Icons.check_circle_outline
+                                  : Icons.subdirectory_arrow_right,
+                              size: 16,
+                            ),
+                            label: Text(
+                              preview.animations.containsKey(action)
+                                  ? '$action：${preview.animations[action]} 帧'
+                                  : '$action → idle（缺省）',
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                   const SizedBox(height: 12),
-                  const Text('不支持内容说明'),
-                  const Text('仅支持项目自有 ZIP 动作帧格式；不支持 Shimeji XML、脚本或命令。'),
+                  const Text('兼容说明'),
+                  Text(
+                    preview.format == 'shimeji'
+                        ? '已读取静态动作、图片和帧时长，由桌宠行为引擎驱动。动态表达式、桌面窗口交互及 Java 插件不参与运行。'
+                        : '按 pet.json 中的动作和帧时长播放；未提供的动作使用待机动画。',
+                  ),
                   if (preview.warnings.isEmpty)
                     const Text('未发现其他不支持内容')
                   else
@@ -751,6 +799,32 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
     }
   }
 
+  Future<void> _toggleFloatingPet(bool enabled) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      if (enabled) {
+        final started = await _controller.startFloatingPet();
+        if (!mounted) return;
+        if (!started) {
+          _saveFailed('未能开启桌宠，请在权限设置中允许悬浮窗后重试');
+          return;
+        }
+      } else {
+        await _controller.stopFloatingPet();
+      }
+      if (!mounted) return;
+      setState(() {
+        _state = _state.copyWith(enabled: enabled);
+        _savedState = _savedState.copyWith(enabled: enabled);
+        _busy = false;
+        _notice = enabled ? '桌宠已开启' : '桌宠已关闭';
+      });
+    } catch (error) {
+      _saveFailed('切换桌宠失败：$error');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Theme(
@@ -760,10 +834,19 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
           final previewBytes = _pendingImage ?? _state.imageBytes;
           return Scaffold(
             appBar: AppBar(title: const Text('桌宠设置')),
+            bottomNavigationBar: _notice == null
+                ? null
+                : SafeArea(
+                    top: false,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                      child: _noticeBox(pageContext, _notice!),
+                    ),
+                  ),
             body: _loading
                 ? const Center(child: CircularProgressIndicator())
                 : ListView(
-                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                     children: [
                       _group(
                         pageContext,
@@ -773,7 +856,45 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                           _buildPreview(pageContext, previewBytes),
                           const SizedBox(height: 12),
                           Text(
-                            '拖动移动 · 单击互动 · 双击玩耍 · 菜单需开启后长按',
+                            _pendingImage != null
+                                ? '待确认的新外观'
+                                : _state.petPack?['name'] as String? ?? '龙骨',
+                            textAlign: TextAlign.center,
+                            style: Theme.of(pageContext).textTheme.titleLarge
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 4),
+                          Wrap(
+                            alignment: WrapAlignment.center,
+                            spacing: 8,
+                            runSpacing: 4,
+                            children: [
+                              Chip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text(
+                                  _state.petPack == null
+                                      ? '静态外观'
+                                      : _packFormatLabel(
+                                          _state.petPack?['format'],
+                                        ),
+                                ),
+                              ),
+                              Chip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text(_state.enabled ? '桌宠已开启' : '桌宠未开启'),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('显示悬浮桌宠'),
+                            subtitle: const Text('使用当前角色在其他应用上方活动'),
+                            value: _state.enabled,
+                            onChanged: _busy ? null : _toggleFloatingPet,
+                          ),
+                          Text(
+                            '桌面上拖动移动 · 单击互动 · 双击玩耍',
                             textAlign: TextAlign.center,
                             style: Theme.of(pageContext).textTheme.bodySmall,
                           ),
@@ -811,7 +932,7 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                           ),
                           const SizedBox(height: 12),
                           Text(
-                            '仅使用你选取的图片（不超过 10 MB）；GIF 仅导入单帧。导入单图或恢复默认会停用动画角色包，不影响人格与记忆。',
+                            '单张图片不超过 10 MB，GIF 仅取第一帧。想使用完整动作，请在下方导入角色包。',
                             style: Theme.of(pageContext).textTheme.bodySmall,
                           ),
                         ],
@@ -829,11 +950,15 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                           ),
                           const SizedBox(height: 8),
                           const Text(
-                            '导入项目自有 ZIP 动作帧包，先预览再确认。缺省动作使用 idle；不支持现成 Shimeji XML 包。',
+                            '支持 Shimeji ZIP（conf/actions.xml + img 图片）和 Dragonbone ZIP（pet.json）。选取素材 → 检查动作 → 确认使用。',
                           ),
+                          if (_state.petPack != null) ...[
+                            const SizedBox(height: 10),
+                            _buildActionSummary(pageContext),
+                          ],
                           const SizedBox(height: 12),
                           _responsiveActions(pageContext, [
-                            OutlinedButton.icon(
+                            FilledButton.icon(
                               onPressed: _busy ? null : _choosePack,
                               icon: const Icon(Icons.folder_zip_outlined),
                               label: const Text('导入 ZIP 角色包'),
@@ -845,7 +970,9 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                               ),
                           ]),
                           const SizedBox(height: 8),
-                          const Text('移除仅恢复角色外观，不删除人格、对话、记忆或互动计数。'),
+                          const Text(
+                            'Shimeji 导入静态动作与帧时长；动态表达式和桌面窗口行为暂不兼容。切换素材保留人格、记忆和互动计数。',
+                          ),
                         ],
                       ),
                       const SizedBox(height: 16),
@@ -1004,10 +1131,6 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                               style: Theme.of(pageContext).textTheme.bodyLarge,
                             ),
                           ],
-                          if (_notice != null) ...[
-                            const SizedBox(height: 12),
-                            _noticeBox(pageContext, _notice!),
-                          ],
                         ],
                       ),
                     ],
@@ -1058,6 +1181,22 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildActionSummary(BuildContext context) {
+    final animations = _packAnimations(_state.petPack?['animations']);
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final action in animations.keys)
+          Chip(
+            visualDensity: VisualDensity.compact,
+            avatar: const Icon(Icons.animation, size: 16),
+            label: Text('${_petActionLabels[action]} ${animations[action]} 帧'),
+          ),
+      ],
     );
   }
 
@@ -1146,7 +1285,12 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: scheme.outlineVariant),
       ),
-      child: Text(notice, style: Theme.of(context).textTheme.bodySmall),
+      child: Text(
+        notice,
+        maxLines: 4,
+        overflow: TextOverflow.ellipsis,
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
     );
   }
 
@@ -1173,7 +1317,14 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
         height: 180,
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Theme.of(context).colorScheme.primaryContainer,
+              Theme.of(context).colorScheme.surfaceContainerLow,
+            ],
+          ),
           borderRadius: BorderRadius.circular(20),
         ),
         child: ClipRRect(
