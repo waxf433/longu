@@ -115,6 +115,11 @@ internal class PetMotionEngine(private val random: Random = Random.Default) {
             climbDirection = if (random.nextBoolean()) -1f else 1f
             grounded = false
         }
+    }
+
+    private fun integrate(dt: Float) {
+        elapsed += STEP
+        if (elapsed >= decisionAt) decide()
         if (mode == "climb" && right > 0f && floor > 0f) {
             x = if (x <= right / 2f) 0f else right
             vx = 0f
@@ -130,16 +135,6 @@ internal class PetMotionEngine(private val random: Random = Random.Default) {
                 grounded = false
             }
         } else if (mode == "fly" && floor > 0f) {
-            grounded = false
-            flightHeight = floor * random.nextDouble(0.2, 0.6).toFloat()
-            allowBounce = true
-        }
-    }
-
-    private fun integrate(dt: Float) {
-        elapsed += STEP
-        if (elapsed >= decisionAt) decide()
-        if (mode == "fly" && floor > 0f) {
             val targetY = flightHeight + sin(elapsed * 2.6).toFloat() * minOf(9f, floor * 0.08f)
             val desiredVy = ((targetY - y) * 2.2f).coerceIn(-95f, 95f)
             vy += (desiredVy - vy) * (1f - exp(-3.5f * dt))
