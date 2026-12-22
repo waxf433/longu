@@ -225,29 +225,27 @@ class CallTrace {
   final String model;
   final ChatPreferences options;
   final clock = Stopwatch()..start();
-  final _details = StringBuffer();
-  bool truncated = false;
-  bool get hasDetails => _details.isNotEmpty;
-  String get details => _details.toString();
+  bool hasReasoningData = false;
+
+  /// Keep the fact that a provider reasoning event arrived, never its payload.
+  /// The payload may contain hidden chain-of-thought rather than a summary.
   void add(String text) {
-    if (truncated) return;
-    final room = 32768 - _details.length;
-    if (text.length <= room) {
-      _details.write(text);
-    } else {
-      final end = room > 0 && (text.codeUnitAt(room - 1) & 0xfc00) == 0xd800
-          ? room - 1
-          : room;
-      _details.write(text.substring(0, end));
-      truncated = true;
-    }
+    if (text.isNotEmpty) hasReasoningData = true;
   }
 }
 
 class CallDetails extends StatefulWidget {
-  const CallDetails({super.key, required this.trace, required this.waiting});
+  const CallDetails({
+    super.key,
+    required this.trace,
+    required this.waiting,
+    this.error,
+    this.onRetry,
+  });
   final CallTrace trace;
   final bool waiting;
+  final String? error;
+  final VoidCallback? onRetry;
   @override
   State<CallDetails> createState() => _CallDetailsState();
 }
@@ -289,10 +287,12 @@ class _CallDetailsState extends State<CallDetails> {
     final trace = widget.trace;
     final theme = Theme.of(context);
     final title = widget.waiting
-        ? (trace.hasDetails ? '思考中' : '等待回复')
+        ? (trace.hasReasoningData ? '思考中' : '等待回复')
         : (trace.clock.isRunning
               ? '正在回复'
-              : trace.hasDetails
+              : widget.error != null
+              ? '请求失败'
+              : trace.hasReasoningData
               ? '思考详情'
               : '调用详情');
     return Column(
@@ -353,13 +353,37 @@ class _CallDetailsState extends State<CallDetails> {
                     '上下文：${trace.options.history ? "开" : "关"} · 人格与记忆：${trace.options.persona ? "开" : "关"}',
                     style: theme.textTheme.bodySmall,
                   ),
-                  if (trace.hasDetails) ...[
+                  Text(
+                    '本次调用未启用工具执行器，暂无工具调用记录。',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  if (trace.hasReasoningData) ...[
                     const Divider(),
-                    Text(trace.details, style: theme.textTheme.bodySmall),
-                    if (trace.truncated) const Text('仅展示前 32K 字符。'),
+                    Text(
+                      '服务端返回了思考事件。为避免展示隐藏的内部推理内容，这里只显示状态，不保留思考文本。',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
+                  if (widget.error != null) ...[
+                    const Divider(),
+                    Text(
+                      widget.error!,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.error,
+                      ),
+                    ),
                   ],
                 ],
               ),
+            ),
+          ),
+        if (widget.error != null && widget.onRetry != null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: widget.onRetry,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('确认后重试'),
             ),
           ),
       ],

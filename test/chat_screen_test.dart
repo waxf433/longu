@@ -173,7 +173,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已经收到'), findsOneWidget);
       expect(find.text('回复中断'), findsOneWidget);
-      expect(find.text('网络中断（测试）'), findsOneWidget);
+      expect(find.text('网络中断（测试）'), findsWidgets);
+      expect(find.text('确认后重试'), findsOneWidget);
       expect(history.messages, hasLength(2));
       expect(history.messages.last.interrupted, isTrue);
       expect(

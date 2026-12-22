@@ -219,6 +219,7 @@ class _ChatScreenState extends State<ChatScreen>
   String? _sessionId;
   ChatPreferences _options = defaultChatPreferences;
   CallTrace? _trace;
+  _FailedAttempt? _failedAttempt;
 
   void _setChatModel(ModelProfile? profile) {
     if (_currentModel?.id != profile?.id ||
@@ -849,6 +850,7 @@ class _ChatScreenState extends State<ChatScreen>
       final trace = CallTrace(model, options);
       setState(() {
         _trace = trace;
+        _failedAttempt = null;
         _outgoing = outgoing;
         _partial = null;
         _messages.add(outgoing);
@@ -873,7 +875,7 @@ class _ChatScreenState extends State<ChatScreen>
           ? DefaultChatClient(
               clientFactory: original.clientFactory,
               onThinking: (text) {
-                if (!_isCurrent(epoch) || trace.truncated) return;
+                if (!_isCurrent(epoch)) return;
                 setState(() => trace.add(text));
               },
             )
@@ -923,13 +925,24 @@ class _ChatScreenState extends State<ChatScreen>
       _scrollToLatest();
     } catch (error) {
       if (!_isCurrent(epoch)) return;
-      setState(() => _settleInterruptedTurn(restoreDraft: voiceText == null));
+      final failure = error is ChatRequestCancelled
+          ? null
+          : error is ChatRequestException
+          ? error.message
+          : '请求未完成，请检查网络和模型服务设置';
+      final trace = _trace;
+      final outgoing = _outgoing;
+      setState(
+        () => _settleInterruptedTurn(
+          restoreDraft: voiceText == null,
+          error: failure,
+          trace: trace,
+          outgoing: outgoing,
+          voiceText: voiceText,
+        ),
+      );
       unawaited(_saveHistory());
-      if (error is! ChatRequestCancelled) {
-        _modelError(
-          error is ChatRequestException ? error.message : '请求未完成，请检查网络和模型服务设置',
-        );
-      }
+      if (failure != null) _modelError(failure);
     } finally {
       if (_isCurrent(epoch)) {
         setState(() => _sending = false);
@@ -948,20 +961,73 @@ class _ChatScreenState extends State<ChatScreen>
     _pendingImages.insertAll(0, message.images);
   }
 
-  void _settleInterruptedTurn({required bool restoreDraft}) {
-    _trace?.clock.stop();
+  void _settleInterruptedTurn({
+    required bool restoreDraft,
+    String? error,
+    CallTrace? trace,
+    _ChatMessage? outgoing,
+    String? voiceText,
+  }) {
+    final activeTrace = trace ?? _trace;
+    activeTrace?.clock.stop();
     _trace = null;
     final partial = _partial;
-    final outgoing = _outgoing;
+    final activeOutgoing = outgoing ?? _outgoing;
     if (partial != null) {
       final index = _messages.indexOf(partial);
-      if (index >= 0) _messages[index] = partial.asInterrupted();
-    } else if (outgoing != null) {
-      _messages.remove(outgoing);
-      if (restoreDraft) _restoreFailedTurn(outgoing);
+      if (index >= 0) _messages[index] = partial.asInterrupted(error: error);
+    } else if (activeOutgoing != null) {
+      _messages.remove(activeOutgoing);
+      if (restoreDraft) _restoreFailedTurn(activeOutgoing);
     }
+    _failedAttempt =
+        error != null && activeTrace != null && activeOutgoing != null
+        ? _FailedAttempt(
+            outgoing: activeOutgoing,
+            trace: activeTrace,
+            error: error,
+            voiceText: voiceText,
+          )
+        : null;
     _outgoing = null;
     _partial = null;
+  }
+
+  Future<void> _retryFailedAttempt() async {
+    final attempt = _failedAttempt;
+    if (attempt == null || _sending || _recognizing) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('再次发送请求？'),
+        content: const Text(
+          '这会创建一笔新的模型请求。服务端可能已经处理上次请求，因此可能重复计费。将使用当前模型和调用设置。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('确认重试'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || !identical(_failedAttempt, attempt)) {
+      return;
+    }
+    setState(() {
+      _failedAttempt = null;
+      if (attempt.voiceText == null) {
+        _input.text = attempt.outgoing.text;
+        _pendingImages
+          ..clear()
+          ..addAll(attempt.outgoing.images);
+      }
+    });
+    await _send(voiceText: attempt.voiceText);
   }
 
   void _stop() {
@@ -1251,6 +1317,7 @@ class _ChatScreenState extends State<ChatScreen>
       _trace = null;
       _outgoing = null;
       _partial = null;
+      _failedAttempt = null;
       _messages.clear();
       _sending = false;
       _historyReady = true;
@@ -1335,6 +1402,45 @@ class _ChatScreenState extends State<ChatScreen>
       );
   }
 
+  bool get _showFailedAttempt =>
+      _failedAttempt != null &&
+      !_messages.any(
+        (message) => identical(message.trace, _failedAttempt!.trace),
+      );
+
+  Widget _failedAttemptBubble() {
+    final attempt = _failedAttempt!;
+    final scheme = Theme.of(context).colorScheme;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 340),
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+        decoration: BoxDecoration(
+          color: scheme.errorContainer.withValues(alpha: .45),
+          border: Border.all(color: scheme.error.withValues(alpha: .35)),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('请求未完成'),
+            const SizedBox(height: 4),
+            Text(attempt.error, style: TextStyle(color: scheme.error)),
+            CallDetails(
+              key: ObjectKey(attempt.trace),
+              trace: attempt.trace,
+              waiting: false,
+              error: attempt.error,
+              onRetry: _retryFailedAttempt,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _messageBubble(_ChatMessage message) {
     final scheme = Theme.of(context).colorScheme;
     return Align(
@@ -1361,6 +1467,10 @@ class _ChatScreenState extends State<ChatScreen>
                 key: ObjectKey(message.trace),
                 trace: message.trace!,
                 waiting: false,
+                error: message.error,
+                onRetry: message.error != null && _failedAttempt != null
+                    ? _retryFailedAttempt
+                    : null,
               ),
             if (message.images.isNotEmpty)
               Wrap(
@@ -1696,7 +1806,7 @@ class _ChatScreenState extends State<ChatScreen>
         Expanded(
           child: !_historyReady
               ? const Center(child: CircularProgressIndicator())
-              : _messages.isEmpty
+              : _messages.isEmpty && !_showFailedAttempt
               ? widget.welcome ??
                     (widget.homePanel != null
                         ? const SizedBox.shrink()
@@ -1722,14 +1832,21 @@ class _ChatScreenState extends State<ChatScreen>
                     padding: const EdgeInsets.all(16),
                     itemCount:
                         _messages.length +
-                        (_trace != null && _partial == null ? 1 : 0),
-                    itemBuilder: (_, index) => index < _messages.length
-                        ? _messageBubble(_messages[index])
-                        : CallDetails(
-                            key: ObjectKey(_trace),
-                            trace: _trace!,
-                            waiting: true,
-                          ),
+                        (_trace != null && _partial == null ? 1 : 0) +
+                        (_showFailedAttempt && _trace == null ? 1 : 0),
+                    itemBuilder: (_, index) {
+                      if (index < _messages.length) {
+                        return _messageBubble(_messages[index]);
+                      }
+                      if (_trace != null && _partial == null) {
+                        return CallDetails(
+                          key: ObjectKey(_trace),
+                          trace: _trace!,
+                          waiting: true,
+                        );
+                      }
+                      return _failedAttemptBubble();
+                    },
                   ),
                 ),
         ),
@@ -1951,6 +2068,7 @@ class _ChatMessage {
     this.imageCount = 0,
     this.interrupted = false,
     this.trace,
+    this.error,
   });
 
   final String text;
@@ -1959,15 +2077,30 @@ class _ChatMessage {
   final int imageCount;
   final bool interrupted;
   final CallTrace? trace;
+  final String? error;
 
-  _ChatMessage asInterrupted() => _ChatMessage(
+  _ChatMessage asInterrupted({String? error}) => _ChatMessage(
     text,
     isUser,
     images: images,
     imageCount: imageCount,
     interrupted: true,
     trace: trace,
+    error: error,
   );
+}
+
+class _FailedAttempt {
+  const _FailedAttempt({
+    required this.outgoing,
+    required this.trace,
+    required this.error,
+    required this.voiceText,
+  });
+  final _ChatMessage outgoing;
+  final CallTrace trace;
+  final String error;
+  final String? voiceText;
 }
 
 class _OnboardingScreenState extends State<OnboardingScreen> {
