@@ -1,9 +1,55 @@
 import 'package:flutter/material.dart';
 
 import 'model_profile_store.dart';
+import 'settings_ui.dart';
 
 /// The pair, not the model name alone, determines the credential namespace.
 typedef ModelChoice = (String, String);
+
+/// Shared by the home shortcut and the conversation header.
+Future<ModelChoice?> pickModel(
+  BuildContext context,
+  List<ModelProfile> profiles,
+  String? activeId,
+) => showModalBottomSheet<ModelChoice>(
+  context: context,
+  showDragHandle: true,
+  isScrollControlled: true,
+  useSafeArea: true,
+  builder: (context) => Theme(
+    data: settingsTheme(Theme.of(context)),
+    child: SafeArea(
+      child: Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * .78,
+          ),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            children: [
+              ModelGroups(
+                profiles: profiles,
+                activeId: activeId ?? '',
+                busy: false,
+                onSelect: (choice) => Navigator.pop(context, choice),
+              ),
+              const SizedBox(height: 14),
+              OutlinedButton.icon(
+                onPressed: () => Navigator.pop(context, ('', '')),
+                icon: const Icon(Icons.tune_rounded),
+                label: const Text('管理模型'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  ),
+);
 
 class ModelGroups extends StatefulWidget {
   const ModelGroups({
@@ -30,6 +76,9 @@ class ModelGroups extends StatefulWidget {
 class _ModelGroupsState extends State<ModelGroups> {
   final _collapsed = <(bool, String)>{};
   final _expanded = <(bool, String)>{};
+  bool _searching = false;
+  String _query = '';
+  bool _byService = false;
 
   @override
   Widget build(BuildContext context) {
@@ -38,15 +87,27 @@ class _ModelGroupsState extends State<ModelGroups> {
     final labels = <(bool, String), String>{};
     ModelChoice? active;
     var count = 0;
+    final query = _query.trim().toLowerCase();
+    final hasFolders = widget.profiles.any((p) => p.modelGroups.isNotEmpty);
     for (final p in widget.profiles) {
       final models = p.availableModels;
       if (p.id == widget.activeId) active = (p.id, p.model);
-      if (models.isEmpty) {
+      if (models.isEmpty && p.label.toLowerCase().contains(query)) {
         groups[(false, p.id)] = [];
         labels[(false, p.id)] = p.label;
       }
       for (final id in models) {
-        final name = p.modelGroups[id];
+        final folder = p.modelGroups[id];
+        if (query.isNotEmpty &&
+            ![
+              p.label,
+              p.protocol,
+              id,
+              folder ?? '',
+            ].any((s) => s.toLowerCase().contains(query))) {
+          continue;
+        }
+        final name = _byService ? null : folder;
         final group = (name != null, name ?? p.id);
         labels[group] = name ?? p.label;
         (groups[group] ??= []).add((p, id));
@@ -71,20 +132,84 @@ class _ModelGroupsState extends State<ModelGroups> {
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
               ),
-              Text('$count 个', style: Theme.of(context).textTheme.labelMedium),
+              Text(
+                '$count 个',
+                style: Theme.of(context).textTheme.labelMedium
+                    ?.copyWith(color: colors.onSurfaceVariant),
+              ),
+              if (widget.profiles.isNotEmpty) ...[
+                IconButton(
+                  tooltip: _searching ? '关闭搜索' : '搜索模型',
+                  icon: Icon(_searching ? Icons.close : Icons.search_rounded),
+                  onPressed: () => setState(() {
+                    _searching = !_searching;
+                    _query = '';
+                  }),
+                ),
+                IconButton(
+                  tooltip: _collapsed.isEmpty ? '全部收起' : '全部展开',
+                  icon: Icon(
+                    _collapsed.isEmpty
+                        ? Icons.unfold_less_rounded
+                        : Icons.unfold_more_rounded,
+                  ),
+                  onPressed: query.isNotEmpty
+                      ? null
+                      : () => setState(() {
+                          if (_collapsed.isEmpty) {
+                            _collapsed.addAll(groups.keys);
+                          } else {
+                            _collapsed.clear();
+                          }
+                        }),
+                ),
+              ],
             ],
           ),
+          if (_searching)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: TextField(
+                autofocus: true,
+                decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.search_rounded),
+                  hintText: '搜索模型、分组或渠道',
+                  isDense: true,
+                ),
+                onChanged: (value) => setState(() => _query = value),
+              ),
+            ),
+          if (hasFolders)
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final item in const [(false, '按分组'), (true, '按渠道')])
+                  ChoiceChip(
+                    label: Text(item.$2),
+                    showCheckmark: false,
+                    selected: item.$1 == _byService,
+                    onSelected: (_) => setState(() {
+                      _byService = item.$1;
+                      _collapsed.clear();
+                    }),
+                  ),
+              ],
+            ),
           if (groups.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 28),
-              child: Text('还没有模型，添加渠道后即可选择。'),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 28),
+              child: Text(
+                query.isEmpty ? '还没有模型，添加渠道后即可选择。' : '没有匹配的模型，请换个关键词。',
+                textAlign: TextAlign.center,
+              ),
             ),
           for (final entry in groups.entries)
             Builder(
               builder: (context) {
                 final key = entry.key;
                 final rows = entry.value;
-                final folded = _collapsed.contains(key);
+                final folded = query.isEmpty && _collapsed.contains(key);
                 final showAll = _expanded.contains(key);
                 final visible = rows.take(showAll ? rows.length : 5).toList();
                 final current = rows
@@ -97,7 +222,15 @@ class _ModelGroupsState extends State<ModelGroups> {
                   if (!_collapsed.add(key)) _collapsed.remove(key);
                 });
                 return Card(
-                  margin: const EdgeInsets.only(top: 12),
+                  margin: const EdgeInsets.only(top: 10),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                    side: BorderSide(
+                      color: current == null
+                          ? colors.outlineVariant
+                          : colors.primary.withValues(alpha: .5),
+                    ),
+                  ),
                   clipBehavior: Clip.antiAlias,
                   child: Column(
                     children: [
@@ -106,16 +239,31 @@ class _ModelGroupsState extends State<ModelGroups> {
                           left: 14,
                           right: 6,
                         ),
-                        leading: Icon(
-                          key.$1 ? Icons.folder_outlined : Icons.hub_outlined,
-                          color: colors.primary,
+                        leading: CircleAvatar(
+                          radius: 17,
+                          backgroundColor: colors.primary.withValues(alpha: .1),
+                          child: Icon(
+                            key.$1 ? Icons.folder_outlined : Icons.hub_outlined,
+                            color: colors.primary,
+                            size: 18,
+                          ),
                         ),
+                        dense: true,
+                        horizontalTitleGap: 10,
                         title: Text(
                           labels[key]!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
                         subtitle: Text(
                           '${rows.length} 个模型${current == null ? '' : ' · 使用中'}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: current == null
+                                ? colors.onSurfaceVariant
+                                : colors.primary,
+                          ),
                         ),
                         onTap: widget.busy
                             ? null
@@ -133,13 +281,16 @@ class _ModelGroupsState extends State<ModelGroups> {
                                     ? null
                                     : () => widget.onEdit!(key.$2),
                               ),
-                            IconButton(
-                              tooltip: folded ? '展开分组' : '收起分组',
-                              icon: Icon(
-                                folded ? Icons.expand_more : Icons.expand_less,
+                            if (query.isEmpty)
+                              IconButton(
+                                tooltip: folded ? '展开分组' : '收起分组',
+                                icon: Icon(
+                                  folded
+                                      ? Icons.expand_more
+                                      : Icons.expand_less,
+                                ),
+                                onPressed: fold,
                               ),
-                              onPressed: fold,
-                            ),
                           ],
                         ),
                       ),
@@ -147,6 +298,8 @@ class _ModelGroupsState extends State<ModelGroups> {
                         const Divider(height: 1),
                         for (final (p, id) in visible)
                           RadioListTile<ModelChoice>(
+                            dense: true,
+                            visualDensity: const VisualDensity(vertical: -1),
                             key: ValueKey((p.id, id)),
                             value: (p.id, id),
                             enabled: !widget.busy,
@@ -160,10 +313,20 @@ class _ModelGroupsState extends State<ModelGroups> {
                             ),
                             title: Text(
                               id,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: (p.id, id) == active
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             ),
-                            subtitle: key.$1 ? Text(p.label) : null,
+                            subtitle: key.$1
+                                ? Text(p.label)
+                                : (_byService && p.modelGroups[id] != null
+                                      ? Text(p.modelGroups[id]!)
+                                      : null),
                             secondary: widget.onGroup == null
                                 ? null
                                 : PopupMenuButton<String>(

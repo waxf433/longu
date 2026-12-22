@@ -29,6 +29,8 @@ class RuntimeDashboard extends StatefulWidget {
     this.keyLoader,
     this.catalogLoader,
     this.chatClient,
+    this.onManageModels,
+    this.selection,
   });
 
   final RuntimeStatusLoader? runtimeLoader;
@@ -36,6 +38,8 @@ class RuntimeDashboard extends StatefulWidget {
   final DashboardKeyLoader? keyLoader;
   final DashboardCatalogLoader? catalogLoader;
   final StreamingChatClient? chatClient;
+  final VoidCallback? onManageModels;
+  final ModelProfile? selection;
 
   @override
   State<RuntimeDashboard> createState() => _RuntimeDashboardState();
@@ -74,6 +78,14 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
     WidgetsBinding.instance.addObserver(this);
     final state = WidgetsBinding.instance.lifecycleState;
     _foreground = state == null || state == AppLifecycleState.resumed;
+  }
+
+  @override
+  void didUpdateWidget(RuntimeDashboard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.selection != oldWidget.selection) {
+      _acceptProfile(widget.selection);
+    }
   }
 
   @override
@@ -458,7 +470,7 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SettingsGroup(
-          title: '龙骨运行',
+          title: '运行状态',
           icon: Icons.monitor_heart_outlined,
           children: [
             if (runtime == null)
@@ -499,13 +511,13 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
               const SizedBox(height: 12),
               _detail('进程运行时长', _uptime(runtime['uptimeMs'] as int)),
               Text(
-                '仅统计龙骨进程 · 每 3 秒刷新 · CPU 以单核基准计，可超过 100%。',
+                '龙骨进程 · 3 秒刷新 · CPU 以单核基准计',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
         SettingsGroup(
           title: '模型连接',
           icon: Icons.hub_outlined,
@@ -522,10 +534,11 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
             ),
             if (profile != null) ...[
               const SizedBox(height: 12),
-              _detail('当前渠道', profile.label.isEmpty ? '未命名渠道' : profile.label),
-              _detail('当前型号', profile.model.isEmpty ? '未选择' : profile.model),
-              _detail('协议', profile.protocol),
-              _detail('服务主机', _host(profile.endpoint)),
+              _detail(
+                profile.label.isEmpty ? '未命名渠道' : profile.label,
+                profile.model.isEmpty ? '未选择' : profile.model,
+              ),
+              _detail(profile.protocol, _host(profile.endpoint)),
             ],
             if (_checkedAt != null) Text('检查时间 ${_time(_checkedAt!)}'),
             const SizedBox(height: 12),
@@ -533,11 +546,20 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
               spacing: 8,
               runSpacing: 6,
               children: [
-                OutlinedButton.icon(
-                  onPressed: configured && !_checking ? _checkConnection : null,
-                  icon: const Icon(Icons.network_check),
-                  label: const Text('检查连接'),
-                ),
+                if (!configured && widget.onManageModels != null)
+                  FilledButton.tonalIcon(
+                    onPressed: widget.onManageModels,
+                    icon: const Icon(Icons.add_rounded),
+                    label: const Text('添加模型'),
+                  )
+                else
+                  OutlinedButton.icon(
+                    onPressed: configured && !_checking
+                        ? _checkConnection
+                        : null,
+                    icon: const Icon(Icons.network_check),
+                    label: const Text('检查连接'),
+                  ),
                 if (configured && profile.model.isNotEmpty)
                   FilledButton.tonalIcon(
                     onPressed: _checking ? null : () => _confirmChat(profile),
@@ -546,22 +568,34 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
                   ),
               ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              configured ? '检查连接只读取目录，测试对话会在确认后发送一条短消息。' : '在设置 → 在线模型中添加渠道。',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+            if (configured) ...[
+              const SizedBox(height: 8),
+              Text(
+                '检查目录不计入对话，测试对话需确认发送。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
           ],
         ),
-        const SizedBox(height: 16),
-        const SettingsGroup(
-          title: 'chroot',
-          icon: Icons.terminal,
-          children: [
-            Text('尚未接入'),
-            SizedBox(height: 8),
-            Text('龙骨暂不管理 chroot，无法判断外部环境是否在运行。'),
-          ],
+        const SizedBox(height: 12),
+        Card(
+          margin: EdgeInsets.zero,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: BorderSide(
+              color: Theme.of(context).colorScheme.outlineVariant,
+            ),
+          ),
+          child: const ExpansionTile(
+            leading: Icon(Icons.terminal_rounded),
+            title: Text('chroot'),
+            subtitle: Text('尚未接入'),
+            shape: Border(),
+            collapsedShape: Border(),
+            childrenPadding: EdgeInsets.fromLTRB(16, 0, 16, 14),
+            children: [Text('龙骨暂不管理 chroot，无法判断外部环境是否在运行。')],
+          ),
         ),
       ],
     );

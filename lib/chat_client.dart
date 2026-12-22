@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'model_request_payload.dart';
+import 'call_options.dart';
 
 @immutable
 class ChatImage {
@@ -60,9 +61,10 @@ abstract interface class StreamingChatClient implements ChatClient {
 }
 
 class DefaultChatClient implements StreamingChatClient {
-  const DefaultChatClient({this.clientFactory});
+  const DefaultChatClient({this.clientFactory, this.onThinking});
 
   final http.Client Function()? clientFactory;
+  final ValueChanged<String>? onThinking;
 
   static const _limit = 1024 * 1024;
   static const _wait = Duration(seconds: 45);
@@ -169,7 +171,7 @@ class DefaultChatClient implements StreamingChatClient {
           throw ChatRequestException('模型服务返回 HTTP ${response.statusCode}$hint');
         }
         input = StreamIterator(response.stream);
-        final parser = _ResponseParser(protocol);
+        final parser = _ResponseParser(protocol, onThinking);
         var outputBytes = 0;
         var hasText = false;
         void publish(Iterable<String> deltas) {
@@ -303,6 +305,10 @@ class DefaultChatClient implements StreamingChatClient {
           system: system,
         );
     }
+    final mode = body['thinkingMode'];
+    if (mode is ThinkingMode) {
+      ThinkingApi.forModel(protocol, model).apply(payload, mode);
+    }
     if (protocol != 'gemini') payload['stream'] = true;
     return http.Request('POST', uri)
       ..headers.addAll(headers)
@@ -313,9 +319,14 @@ class DefaultChatClient implements StreamingChatClient {
 /// Byte-oriented framing keeps split UTF-8 code points intact and bounds memory
 /// before decoding. SSE uses blank lines; Ollama uses individual JSON lines.
 class _ResponseParser {
-  _ResponseParser(this.protocol);
+  _ResponseParser(this.protocol, this.onThinking);
 
   final String protocol;
+  final ValueChanged<String>? onThinking;
+  void _thought(Object? text) {
+    if (text is String && text.isNotEmpty) onThinking?.call(text);
+  }
+
   final List<int> _line = [];
   final List<String> _data = [];
   String _event = '';
@@ -436,6 +447,9 @@ class _ResponseParser {
     switch (protocol) {
       case 'anthropic':
         if (document && decoded['content'] is List) {
+          for (final block in (decoded['content'] as List).whereType<Map>()) {
+            if (block['type'] == 'thinking') _thought(block['thinking']);
+          }
           finished = true;
           _finish(
             decoded['stop_reason'],
@@ -453,6 +467,9 @@ class _ResponseParser {
           return [];
         }
         final delta = decoded['delta'];
+        if (delta is Map && delta['type'] == 'thinking_delta') {
+          _thought(delta['thinking']);
+        }
         if ((decoded['type'] == 'message_delta' || event == 'message_delta') &&
             delta is Map) {
           _finish(
@@ -486,6 +503,9 @@ class _ResponseParser {
         final content = candidate['content'];
         final parts = content is Map ? content['parts'] : null;
         if (parts is! List) return [];
+        for (final part in parts.whereType<Map>()) {
+          if (part['thought'] == true) _thought(part['text']);
+        }
         return parts
             .whereType<Map>()
             .where((part) => part['thought'] != true)
@@ -495,6 +515,7 @@ class _ResponseParser {
       case 'ollama':
         if (decoded['done'] == true) finished = true;
         final message = decoded['message'];
+        if (message is Map) _thought(message['thinking']);
         final text = message is Map ? message['content'] : null;
         return text is String ? [text] : [];
       default:
@@ -507,6 +528,10 @@ class _ResponseParser {
           successful: const {'stop', 'tool_calls', 'function_call'},
         );
         final message = choice['message'];
+        final update = choice['delta'] ?? message;
+        if (update is Map) {
+          _thought(update['reasoning_content'] ?? update['reasoning']);
+        }
         if (message is Map && choice['delta'] == null) {
           if (document) finished = true;
           final content = message['content'];

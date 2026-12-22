@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +9,8 @@ import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'chat_client.dart';
+import 'chat_call_ui.dart';
+import 'call_options.dart';
 import 'chat_history_store.dart';
 
 export 'chat_client.dart';
@@ -199,6 +200,48 @@ class _ChatScreenState extends State<ChatScreen>
   int _recognitionEpoch = 0;
   String? _lastSpeechError;
   ModelProfile? _currentModel;
+  ChatPreferences _options = defaultChatPreferences;
+  CallTrace? _trace;
+
+  void _setChatModel(ModelProfile? profile) {
+    if (_currentModel?.id != profile?.id ||
+        _currentModel?.model != profile?.model ||
+        _currentModel?.protocol != profile?.protocol) {
+      _options = (
+        thinking: ThinkingMode.automatic,
+        history: _options.history,
+        persona: _options.persona,
+      );
+    }
+    _currentModel = profile;
+  }
+
+  Future<void> _callOptions() async {
+    if (_sending || _switching || _recognizing) return;
+    FocusScope.of(context).unfocus();
+    var choose = false;
+    final result = await showModalBottomSheet<ChatPreferences>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheet) => CallOptionsSheet(
+        profile: _currentModel,
+        initial: _options,
+        onPick: () {
+          choose = true;
+          Navigator.pop(sheet);
+        },
+      ),
+    );
+    if (!mounted) return;
+    if (choose) {
+      await _chooseModel();
+    } else if (result != null) {
+      setState(() => _options = result);
+    }
+  }
+
   bool _switching = false;
   bool _expanded = false;
   double _vertical = .45;
@@ -216,7 +259,7 @@ class _ChatScreenState extends State<ChatScreen>
   Future<void> _refreshModel() async {
     try {
       final current = await ModelProfileStore().loadActiveProfile();
-      if (mounted) setState(() => _currentModel = current);
+      if (mounted) setState(() => _setChatModel(current));
     } catch (_) {
       if (mounted) _notice('读取模型配置失败，请重新打开模型设置');
     }
@@ -245,46 +288,13 @@ class _ChatScreenState extends State<ChatScreen>
         await _manageModels();
         return;
       }
-      final choice = await showModalBottomSheet<ModelChoice>(
-        context: context,
-        showDragHandle: true,
-        isScrollControlled: true,
-        useSafeArea: true,
-        builder: (context) => Theme(
-          data: settingsTheme(Theme.of(context)),
-          child: SafeArea(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * .76,
-              ),
-              child: ListView(
-                shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                children: [
-                  ModelGroups(
-                    profiles: profiles,
-                    activeId: active ?? '',
-                    busy: false,
-                    onSelect: (choice) => Navigator.pop(context, choice),
-                  ),
-                  const SizedBox(height: 14),
-                  OutlinedButton.icon(
-                    onPressed: () => Navigator.pop(context, ('', '')),
-                    icon: const Icon(Icons.tune_rounded),
-                    label: const Text('管理模型'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
+      final choice = await pickModel(context, profiles, active);
       if (!mounted || choice == null) return;
       if (choice.$1.isEmpty) {
         await _manageModels();
       } else {
         final selected = await store.activateModel(choice.$1, choice.$2);
-        if (mounted) setState(() => _currentModel = selected);
+        if (mounted) setState(() => _setChatModel(selected));
       }
     } catch (_) {
       if (mounted) _notice('切换模型失败，请检查已保存的模型');
@@ -507,7 +517,8 @@ class _ChatScreenState extends State<ChatScreen>
       final profileStore = await ModelProfileStore.open();
       final profile = await profileStore.loadActiveProfile();
       if (!_isCurrent(epoch)) return;
-      if (profile != _currentModel) setState(() => _currentModel = profile);
+      if (profile != _currentModel) setState(() => _setChatModel(profile));
+      final options = _options;
       final activeId = profile?.id ?? 'default';
       final endpoint =
           profile?.endpoint ?? prefs.getString('model.endpoint') ?? '';
@@ -556,7 +567,7 @@ class _ChatScreenState extends State<ChatScreen>
         imageCount: _pendingImages.length,
       );
       final conversation = [
-        for (final message in [..._messages, outgoing])
+        for (final message in [if (options.history) ..._messages, outgoing])
           <String, Object>{
             'role': message.isUser ? 'user' : 'assistant',
             'content':
@@ -568,7 +579,9 @@ class _ChatScreenState extends State<ChatScreen>
             'images': message.images,
           },
       ];
+      final trace = CallTrace(model, options);
       setState(() {
+        _trace = trace;
         _outgoing = outgoing;
         _partial = null;
         _messages.add(outgoing);
@@ -581,10 +594,21 @@ class _ChatScreenState extends State<ChatScreen>
       final body = <String, Object>{
         'model': model,
         'messages': conversation,
-        'system': systemPrompt,
+        'system': options.persona ? systemPrompt : '',
+        if (options.thinking != ThinkingMode.automatic)
+          'thinkingMode': options.thinking,
         'protocol': protocol,
       };
-      final client = widget.client;
+      final original = widget.client;
+      final client = original is DefaultChatClient
+          ? DefaultChatClient(
+              clientFactory: original.clientFactory,
+              onThinking: (text) {
+                if (!_isCurrent(epoch) || trace.truncated) return;
+                setState(() => trace.add(text));
+              },
+            )
+          : original;
       if (client is StreamingChatClient) {
         await for (final delta in client.stream(
           requestUri,
@@ -596,7 +620,11 @@ class _ChatScreenState extends State<ChatScreen>
           if (delta.isEmpty) continue;
           setState(() {
             final previous = _partial;
-            final next = _ChatMessage('${previous?.text ?? ''}$delta', false);
+            final next = _ChatMessage(
+              '${previous?.text ?? ''}$delta',
+              false,
+              trace: trace,
+            );
             if (previous != null) _messages.remove(previous);
             _partial = next;
             _messages.add(next);
@@ -608,7 +636,7 @@ class _ChatScreenState extends State<ChatScreen>
         if (!_isCurrent(epoch)) return;
         if (answer.trim().isNotEmpty) {
           setState(() {
-            _partial = _ChatMessage(answer, false);
+            _partial = _ChatMessage(answer, false, trace: trace);
             _messages.add(_partial!);
           });
         }
@@ -617,6 +645,8 @@ class _ChatScreenState extends State<ChatScreen>
       if (_partial == null) {
         throw const ChatRequestException('模型服务没有返回文字内容');
       }
+      trace.clock.stop();
+      _trace = null;
       _outgoing = null;
       _partial = null;
       _saveHistory();
@@ -649,6 +679,8 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   void _settleInterruptedTurn({required bool restoreDraft}) {
+    _trace?.clock.stop();
+    _trace = null;
     final partial = _partial;
     final outgoing = _outgoing;
     if (partial != null) {
@@ -702,6 +734,8 @@ class _ChatScreenState extends State<ChatScreen>
     setState(() {
       // Preserve an unsent outgoing draft when clearing before any reply.
       if (_partial == null && _outgoing != null) _restoreFailedTurn(_outgoing!);
+      _trace?.clock.stop();
+      _trace = null;
       _outgoing = null;
       _partial = null;
       _messages.clear();
@@ -791,6 +825,12 @@ class _ChatScreenState extends State<ChatScreen>
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (message.trace != null)
+              CallDetails(
+                key: ObjectKey(message.trace),
+                trace: message.trace!,
+                waiting: false,
+              ),
             if (message.images.isNotEmpty)
               Wrap(
                 spacing: 6,
@@ -979,7 +1019,7 @@ class _ChatScreenState extends State<ChatScreen>
             child: Text(
               _currentModel == null
                   ? '点击顶部选择模型'
-                  : '${_currentModel!.label} · 发送时会附带当前对话上下文',
+                  : '${_currentModel!.label} · ${_options.history ? "携带上下文" : "仅本次消息"} · ${_options.thinking.label}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodySmall,
@@ -1018,13 +1058,19 @@ class _ChatScreenState extends State<ChatScreen>
                   child: ListView.builder(
                     controller: _scroll,
                     padding: const EdgeInsets.all(16),
-                    itemCount: _messages.length,
-                    itemBuilder: (_, index) => _messageBubble(_messages[index]),
+                    itemCount:
+                        _messages.length +
+                        (_trace != null && _partial == null ? 1 : 0),
+                    itemBuilder: (_, index) => index < _messages.length
+                        ? _messageBubble(_messages[index])
+                        : CallDetails(
+                            key: ObjectKey(_trace),
+                            trace: _trace!,
+                            waiting: true,
+                          ),
                   ),
                 ),
         ),
-        if (_sending)
-          const Padding(padding: EdgeInsets.only(top: 4), child: Text('正在回复…')),
         if (_recognizing)
           const Padding(
             padding: EdgeInsets.only(top: 4),
@@ -1071,6 +1117,28 @@ class _ChatScreenState extends State<ChatScreen>
                       ),
                     ),
                   ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 6,
+                  ),
+                  child: TextField(
+                    controller: _input,
+                    readOnly: _sending,
+                    minLines: 1,
+                    maxLines: MediaQuery.viewInsetsOf(context).bottom > 0
+                        ? 2
+                        : 4,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => _send(),
+                    decoration: const InputDecoration(
+                      hintText: '发消息给龙骨',
+                      border: InputBorder.none,
+                      isDense: true,
+                      hintMaxLines: 1,
+                    ),
+                  ),
+                ),
                 Row(
                   children: [
                     IconButton(
@@ -1090,20 +1158,40 @@ class _ChatScreenState extends State<ChatScreen>
                       ),
                     ),
                     Expanded(
-                      child: TextField(
-                        controller: _input,
-                        readOnly: _sending,
-                        minLines: 1,
-                        maxLines: MediaQuery.viewInsetsOf(context).bottom > 0
-                            ? 2
-                            : 4,
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) => _send(),
-                        decoration: const InputDecoration(
-                          hintText: '发消息给龙骨',
-                          border: InputBorder.none,
-                          isDense: true,
-                          hintMaxLines: 1,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Tooltip(
+                          message: '调用设置',
+                          child: TextButton(
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
+                              backgroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .primary
+                                  .withValues(alpha: .09),
+                            ),
+                            onPressed: _sending || _switching || _recognizing
+                                ? null
+                                : _callOptions,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.tune_rounded, size: 16),
+                                const SizedBox(width: 5),
+                                Flexible(
+                                  child: Text(
+                                    _options.thinking == ThinkingMode.automatic
+                                        ? '调用设置'
+                                        : '思考 · ${_options.thinking.label}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -1175,6 +1263,7 @@ class _ChatMessage {
     this.images = const [],
     this.imageCount = 0,
     this.interrupted = false,
+    this.trace,
   });
 
   final String text;
@@ -1182,6 +1271,7 @@ class _ChatMessage {
   final List<ChatImage> images;
   final int imageCount;
   final bool interrupted;
+  final CallTrace? trace;
 
   _ChatMessage asInterrupted() => _ChatMessage(
     text,
@@ -1189,6 +1279,7 @@ class _ChatMessage {
     images: images,
     imageCount: imageCount,
     interrupted: true,
+    trace: trace,
   );
 }
 
@@ -1339,7 +1430,71 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _feedCount = 0;
   bool _openingChat = false;
   bool _refreshingPet = false;
+  bool _pickingModel = false;
+  ModelProfile? _homeModel;
   int _petIntentEpoch = 0;
+
+  Future<void> _readHomeModel() async {
+    try {
+      final model = await ModelProfileStore().loadActiveProfile();
+      if (mounted) setState(() => _homeModel = model);
+    } catch (_) {
+      if (mounted) setState(() => _homeModel = null);
+    }
+  }
+
+  Future<void> _openModels() async {
+    if (_pickingModel) return;
+    setState(() => _pickingModel = true);
+    try {
+      final store = await ModelProfileStore.open();
+      final profiles = await store.loadProfiles();
+      final active = await store.loadActiveId();
+      if (!mounted) return;
+      final choice = profiles.isEmpty
+          ? ('', '')
+          : await pickModel(context, profiles, active);
+      if (!mounted || choice == null) return;
+      if (choice.$1.isEmpty) {
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(builder: (_) => const ModelSettingsScreen()),
+        );
+      } else {
+        await store.activateModel(choice.$1, choice.$2);
+      }
+      if (mounted) await _readHomeModel();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('切换模型失败，请检查模型配置')));
+      }
+    } finally {
+      if (mounted) setState(() => _pickingModel = false);
+    }
+  }
+
+  Future<void> _openSettings() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => SettingsScreen(
+          themeMode: widget.themeMode,
+          onThemeModeChanged: widget.onThemeModeChanged,
+        ),
+      ),
+    );
+    if (mounted) await Future.wait([_refreshPet(), _readHomeModel()]);
+  }
+
+  Future<void> _openConversation() async {
+    if (_openingChat || _pickingModel) return;
+    _openingChat = true;
+    try {
+      await Navigator.of(context).push<void>(_floatingChatRoute());
+    } finally {
+      _openingChat = false;
+      if (mounted) await _readHomeModel();
+    }
+  }
 
   @override
   void initState() {
@@ -1349,6 +1504,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (call.method == 'openChat') await _consumePetAction();
     });
     _refreshPet();
+    _readHomeModel();
     WidgetsBinding.instance.addPostFrameCallback((_) => _consumePetAction());
   }
 
@@ -1367,12 +1523,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         'consumePendingPetAction',
       );
       if (action == 'chat' && mounted && !_openingChat) {
-        _openingChat = true;
-        try {
-          await Navigator.of(context).push<void>(_floatingChatRoute());
-        } finally {
-          _openingChat = false;
-        }
+        await _openConversation();
       }
     } on MissingPluginException {
       // The Web preview has no Android overlay service.
@@ -1517,87 +1668,131 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
+    final colors = theme.colorScheme;
     return Scaffold(
+      appBar: AppBar(
+        backgroundColor: theme.scaffoldBackgroundColor,
+        surfaceTintColor: Colors.transparent,
+        titleSpacing: 16,
+        title: Row(
+          children: [
+            Text(
+              '龙骨',
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Flexible(
+              child: TextButton(
+                onPressed: _pickingModel ? null : _openModels,
+                style: TextButton.styleFrom(
+                  backgroundColor: colors.surfaceContainerLow,
+                  foregroundColor: colors.onSurface,
+                  side: BorderSide(color: colors.outlineVariant),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        _homeModel?.model.isNotEmpty == true
+                            ? _homeModel!.model
+                            : '选择模型',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: '设置',
+            onPressed: _openSettings,
+            icon: const Icon(Icons.tune_rounded),
+          ),
+          const SizedBox(width: 6),
+        ],
+      ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Align(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+              child: Material(
+                color: colors.surfaceContainer,
+                elevation: 4,
+                shadowColor: Colors.black26,
+                shape: StadiumBorder(
+                  side: BorderSide(color: colors.outlineVariant),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: _openConversation,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 9, 10, 9),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.chat_bubble_outline_rounded,
+                          color: colors.primary,
+                          size: 21,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            '和龙骨聊聊',
+                            style: theme.textTheme.bodyLarge?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        CircleAvatar(
+                          radius: 18,
+                          backgroundColor: colors.primary,
+                          child: Icon(
+                            Icons.arrow_upward_rounded,
+                            size: 20,
+                            color: colors.onPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
       body: SafeArea(
+        top: false,
+        bottom: false,
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 560),
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 18, 20, 30),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
               children: [
-                Row(
-                  children: [
-                    Text(
-                      '龙骨',
-                      style: theme.textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.6,
-                      ),
-                    ),
-                    const Spacer(),
-                    const _StatusPill(
-                      label: '本机运行',
-                      icon: Icons.phone_android_rounded,
-                    ),
-                    const SizedBox(width: 9),
-                    _GlassSettingsButton(
-                      onTap: () async {
-                        await Navigator.of(context).push<void>(
-                          MaterialPageRoute<void>(
-                            builder: (_) => SettingsScreen(
-                              themeMode: widget.themeMode,
-                              onThemeModeChanged: widget.onThemeModeChanged,
-                            ),
-                          ),
-                        );
-                        if (mounted) await _refreshPet();
-                      },
-                    ),
-                  ],
+                RuntimeDashboard(
+                  onManageModels: _openModels,
+                  selection: _homeModel,
                 ),
-                const SizedBox(height: 22),
-                Text(
-                  '运行状态',
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  '龙骨的实时状态与连接概况',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                FilledButton.icon(
-                  onPressed: () =>
-                      Navigator.of(context).push<void>(_floatingChatRoute()),
-                  icon: const Icon(Icons.chat_bubble_outline_rounded),
-                  label: const Text('和龙骨聊聊'),
-                ),
-                const SizedBox(height: 20),
-                const RuntimeDashboard(),
-                const SizedBox(height: 20),
+                const SizedBox(height: 12),
                 Container(
-                  padding: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
                   decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: dark
-                          ? const [Color(0xFF292D48), Color(0xFF202B3A)]
-                          : const [Color(0xFFEDEBFF), Color(0xFFEAF3FF)],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    ),
-                    borderRadius: BorderRadius.circular(30),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x105A6EAE),
-                        blurRadius: 24,
-                        offset: Offset(0, 10),
-                      ),
-                    ],
+                    color: colors.surfaceContainerLow,
+                    border: Border.all(color: colors.outlineVariant),
+                    borderRadius: BorderRadius.circular(20),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1608,15 +1803,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const _StatusPill(
-                                  label: '桌宠',
-                                  icon: Icons.auto_awesome_rounded,
-                                ),
-                                const SizedBox(height: 14),
                                 Text(
-                                  '龙骨',
-                                  style: theme.textTheme.headlineMedium
-                                      ?.copyWith(fontWeight: FontWeight.w800),
+                                  '悬浮桌宠',
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
                                 ),
                                 const SizedBox(height: 5),
                                 Text(
@@ -1636,17 +1827,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               onTap: () => _interactWithPet('pet'),
                               onDoubleTap: () => _interactWithPet('play'),
                               child: _DragonboneAvatar(
-                                size: 112,
+                                size: 72,
                                 imageBytes: _petImage,
                               ),
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: 8),
                       SizedBox(
                         width: double.infinity,
-                        child: FilledButton.icon(
+                        child: FilledButton.tonalIcon(
                           onPressed: _busy ? null : _togglePet,
                           icon: Icon(
                             _petEnabled
@@ -1659,14 +1850,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                 : _petEnabled
                                 ? '关闭悬浮桌宠'
                                 : '启用悬浮桌宠',
-                          ),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFF5476E8),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 15),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(17),
-                            ),
                           ),
                         ),
                       ),
@@ -1710,7 +1893,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         Text(
                           _status!,
                           style: theme.textTheme.bodySmall?.copyWith(
-                            color: const Color(0xFF7B5134),
+                            color: colors.error,
                           ),
                         ),
                       ],
@@ -1724,71 +1907,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
   }
-}
-
-class _StatusPill extends StatelessWidget {
-  const _StatusPill({required this.label, required this.icon});
-
-  final String label;
-  final IconData icon;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-    decoration: BoxDecoration(
-      color: Theme.of(context).colorScheme.surface,
-      borderRadius: BorderRadius.circular(18),
-    ),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 15, color: const Color(0xFF52786B)),
-        const SizedBox(width: 5),
-        Text(label, style: Theme.of(context).textTheme.labelMedium),
-      ],
-    ),
-  );
-}
-
-class _GlassSettingsButton extends StatelessWidget {
-  const _GlassSettingsButton({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Tooltip(
-    message: '设置',
-    child: ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-        child: Material(
-          color: Colors.white.withValues(alpha: 0.56),
-          child: InkWell(
-            onTap: onTap,
-            child: Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xBFFFFFFF), Color(0x70E9EEFF)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                border: Border.all(color: Colors.white.withValues(alpha: 0.8)),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Icon(
-                Icons.tune_rounded,
-                color: Color(0xFF4F66A8),
-                size: 21,
-              ),
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
 }
 
 class SettingsScreen extends StatefulWidget {
@@ -1808,6 +1926,9 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   String _modelStatus = '读取中';
   String _personaStatus = '读取中';
+  bool _search = false;
+  String _query = '';
+  bool _matches(String value) => value.toLowerCase().contains(_query);
 
   @override
   void initState() {
@@ -1817,12 +1938,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _loadStatuses() async {
     final prefs = await SharedPreferences.getInstance();
+    final profile = await ModelProfileStore(prefs).loadActiveProfile();
     if (!mounted) return;
     setState(() {
-      _modelStatus =
-          (prefs.getString('model.endpoint')?.isNotEmpty ?? false) &&
-              (prefs.getString('model.name')?.isNotEmpty ?? false)
-          ? '已保存'
+      _modelStatus = profile != null && profile.model.isNotEmpty
+          ? profile.model
           : '未配置';
       _personaStatus =
           (prefs.getString('persona.name')?.isNotEmpty ?? false) ||
@@ -1838,7 +1958,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
     child: Builder(
       builder: (context) => Scaffold(
         appBar: AppBar(
-          title: const Text('设置'),
+          title: !_search
+              ? const Text('设置')
+              : TextField(
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    hintText: '搜索设置',
+                    isDense: true,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                  ),
+                  onChanged: (value) =>
+                      setState(() => _query = value.trim().toLowerCase()),
+                ),
+          actions: [
+            IconButton(
+              tooltip: _search ? '结束搜索' : '搜索设置',
+              icon: Icon(_search ? Icons.close_rounded : Icons.search_rounded),
+              onPressed: () => setState(() {
+                _search = !_search;
+                _query = '';
+              }),
+            ),
+          ],
           backgroundColor: Colors.transparent,
           surfaceTintColor: Colors.transparent,
         ),
@@ -1848,109 +1991,123 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 560),
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
                 children: [
-                  Text(
-                    '把龙骨调成你喜欢的样子',
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  if (_matches('外观主题亮色暗色自动夜间'))
+                    _ThemeModeCard(
+                      themeMode: widget.themeMode,
+                      onChanged: widget.onThemeModeChanged,
                     ),
-                  ),
-                  const SizedBox(height: 20),
-                  _ThemeModeCard(
-                    themeMode: widget.themeMode,
-                    onChanged: widget.onThemeModeChanged,
-                  ),
-                  const SizedBox(height: 20),
+                  if (_query.isNotEmpty &&
+                      ![
+                        '外观主题亮色暗色自动夜间',
+                        '在线模型我的模型分组渠道服务密钥api key',
+                        '人格与记忆名字称呼',
+                        '语音输入与朗读',
+                        '悬浮桌宠外观互动刷新帧率',
+                        '权限管理悬浮窗',
+                        'root / sui',
+                        'linux 环境chroot',
+                        '关于版本许可',
+                      ].any(_matches))
+                    const Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text('没有匹配的设置', textAlign: TextAlign.center),
+                    ),
                   _SettingsSection(
                     title: 'AI 与个性',
                     rows: [
-                      _SettingsEntry(
-                        icon: Icons.auto_awesome_rounded,
-                        title: '在线模型',
-                        subtitle: '服务地址、模型名称与密钥',
-                        status: _modelStatus,
-                        onTap: () => _openDetail(context, '在线模型'),
-                      ),
-                      _SettingsEntry(
-                        icon: Icons.face_6_outlined,
-                        title: '人格与记忆',
-                        subtitle: '名字、性格、称呼与长期记忆',
-                        status: _personaStatus,
-                        onTap: () => _openDetail(context, '人格与记忆'),
-                      ),
+                      if (_matches('在线模型我的模型分组渠道服务密钥api key'))
+                        _SettingsEntry(
+                          icon: Icons.auto_awesome_rounded,
+                          title: '在线模型',
+                          subtitle: '我的模型、分组与渠道',
+                          status: _modelStatus,
+                          onTap: () => _openDetail(context, '在线模型'),
+                        ),
+                      if (_matches('人格与记忆名字称呼'))
+                        _SettingsEntry(
+                          icon: Icons.face_6_outlined,
+                          title: '人格与记忆',
+                          subtitle: '名字、性格、称呼与长期记忆',
+                          status: _personaStatus,
+                          onTap: () => _openDetail(context, '人格与记忆'),
+                        ),
                     ],
                   ),
-                  const SizedBox(height: 15),
                   _SettingsSection(
                     title: '桌宠与语音',
                     rows: [
-                      _SettingsEntry(
-                        icon: Icons.mic_none_rounded,
-                        title: '语音输入与朗读',
-                        subtitle: '手动输入、离线朗读与隐私说明',
-                        status: '手动使用',
-                        onTap: () => Navigator.of(context).push<void>(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const VoiceInfoScreen(),
+                      if (_matches('语音输入与朗读'))
+                        _SettingsEntry(
+                          icon: Icons.mic_none_rounded,
+                          title: '语音输入与朗读',
+                          subtitle: '手动输入、离线朗读与隐私说明',
+                          status: '手动使用',
+                          onTap: () => Navigator.of(context).push<void>(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const VoiceInfoScreen(),
+                            ),
                           ),
                         ),
-                      ),
-                      _SettingsEntry(
-                        icon: Icons.pets_rounded,
-                        title: '悬浮桌宠',
-                        subtitle: '外观、互动与运动帧率',
-                        status: '可设置',
-                        onTap: () => Navigator.of(context).push<void>(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const PetSettingsScreen(),
+                      if (_matches('悬浮桌宠外观互动刷新帧率'))
+                        _SettingsEntry(
+                          icon: Icons.pets_rounded,
+                          title: '悬浮桌宠',
+                          subtitle: '外观、互动与运动帧率',
+                          status: '可设置',
+                          onTap: () => Navigator.of(context).push<void>(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const PetSettingsScreen(),
+                            ),
                           ),
                         ),
-                      ),
                     ],
                   ),
-                  const SizedBox(height: 15),
                   _SettingsSection(
                     title: '手机与环境',
                     rows: [
-                      _SettingsEntry(
-                        icon: Icons.admin_panel_settings_outlined,
-                        title: '权限管理',
-                        subtitle: '按需开启悬浮窗与查看权限说明',
-                        status: '按需开启',
-                        onTap: () => Navigator.of(context).push<void>(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const PermissionSettingsScreen(),
+                      if (_matches('权限管理悬浮窗'))
+                        _SettingsEntry(
+                          icon: Icons.admin_panel_settings_outlined,
+                          title: '权限管理',
+                          subtitle: '按需开启悬浮窗与查看权限说明',
+                          status: '按需开启',
+                          onTap: () => Navigator.of(context).push<void>(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const PermissionSettingsScreen(),
+                            ),
                           ),
                         ),
-                      ),
-                      _SettingsEntry(
-                        icon: Icons.shield_outlined,
-                        title: 'Root / Sui',
-                        subtitle: '查看身份与授权状态',
-                        status: '未连接',
-                        onTap: () => _openDetail(context, 'Root / Sui'),
-                      ),
-                      _SettingsEntry(
-                        icon: Icons.terminal_rounded,
-                        title: 'Linux 环境',
-                        subtitle: '本机 chroot 与手动挂载目录',
-                        status: '未安装',
-                        onTap: () => _openDetail(context, 'Linux 环境'),
-                      ),
+                      if (_matches('root / sui'))
+                        _SettingsEntry(
+                          icon: Icons.shield_outlined,
+                          title: 'Root / Sui',
+                          subtitle: '查看身份与授权状态',
+                          status: '未连接',
+                          onTap: () => _openDetail(context, 'Root / Sui'),
+                        ),
+                      if (_matches('linux 环境chroot'))
+                        _SettingsEntry(
+                          icon: Icons.terminal_rounded,
+                          title: 'Linux 环境',
+                          subtitle: '本机 chroot 与手动挂载目录',
+                          status: '尚未接入',
+                          onTap: () => _openDetail(context, 'Linux 环境'),
+                        ),
                     ],
                   ),
-                  const SizedBox(height: 15),
                   _SettingsSection(
                     title: '其他',
                     rows: [
-                      _SettingsEntry(
-                        icon: Icons.info_outline_rounded,
-                        title: '关于',
-                        subtitle: '版本、许可与项目信息',
-                        status: _appVersion,
-                        onTap: () => _openDetail(context, '关于'),
-                      ),
+                      if (_matches('关于版本许可'))
+                        _SettingsEntry(
+                          icon: Icons.info_outline_rounded,
+                          title: '关于',
+                          subtitle: '版本、许可与项目信息',
+                          status: _appVersion,
+                          onTap: () => _openDetail(context, '关于'),
+                        ),
                     ],
                   ),
                 ],
@@ -1992,19 +2149,14 @@ class _ThemeModeCardState extends State<_ThemeModeCard> {
   }
 
   @override
-  Widget build(BuildContext context) => SettingsGroup(
-    title: '亮色与暗色',
-    icon: Icons.brightness_6_rounded,
-    children: [
-      Text(
-        '外观模式',
-        style: Theme.of(context).textTheme.bodySmall
-            ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-      ),
-      const SizedBox(height: 10),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
+  Widget build(BuildContext context) => Card(
+    margin: EdgeInsets.zero,
+    child: Padding(
+      padding: const EdgeInsets.all(8),
+      child: Wrap(
+        alignment: WrapAlignment.spaceEvenly,
+        spacing: 4,
+        runSpacing: 4,
         children: [
           for (final item in const [
             (ThemeMode.system, '自动', Icons.settings_suggest_outlined),
@@ -2012,6 +2164,12 @@ class _ThemeModeCardState extends State<_ThemeModeCard> {
             (ThemeMode.dark, '暗色', Icons.dark_mode_outlined),
           ])
             ChoiceChip(
+              side: BorderSide.none,
+              backgroundColor: Theme.of(context)
+                  .colorScheme
+                  .surfaceContainerLow,
+              selectedColor: Theme.of(context).colorScheme.primaryContainer,
+              labelPadding: const EdgeInsets.symmetric(horizontal: 5),
               avatar: Icon(item.$3, size: 18),
               label: Text(item.$2),
               selected: _selected == item.$1,
@@ -2023,7 +2181,7 @@ class _ThemeModeCardState extends State<_ThemeModeCard> {
             ),
         ],
       ),
-    ],
+    ),
   );
 }
 
@@ -2034,15 +2192,36 @@ class _SettingsSection extends StatelessWidget {
   final List<_SettingsEntry> rows;
 
   @override
-  Widget build(BuildContext context) => SettingsGroup(
-    title: title,
-    children: [
-      for (var i = 0; i < rows.length; i++) ...[
-        if (i > 0) const Divider(height: 24),
-        rows[i],
-      ],
-    ],
-  );
+  Widget build(BuildContext context) => rows.isEmpty
+      ? const SizedBox.shrink()
+      : Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 18, 8, 7),
+              child: Text(
+                title,
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            Card(
+              margin: EdgeInsets.zero,
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  for (var i = 0; i < rows.length; i++) ...[
+                    if (i > 0)
+                      const Divider(height: 1, indent: 62, endIndent: 14),
+                    rows[i],
+                  ],
+                ],
+              ),
+            ),
+          ],
+        );
 }
 
 class _SettingsEntry extends StatelessWidget {
@@ -2067,15 +2246,16 @@ class _SettingsEntry extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(16),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
+        padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 12),
         child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Container(
               width: 38,
               height: 38,
               decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primaryContainer,
+                color: Theme.of(context).colorScheme.primary
+                    .withValues(alpha: .1),
                 shape: BoxShape.circle,
                 border: Border.all(
                   color: Theme.of(context).colorScheme.outlineVariant,
@@ -2083,7 +2263,7 @@ class _SettingsEntry extends StatelessWidget {
               ),
               child: Icon(
                 icon,
-                color: Theme.of(context).colorScheme.onPrimaryContainer,
+                color: Theme.of(context).colorScheme.primary,
                 size: 20,
               ),
             ),
@@ -2092,33 +2272,30 @@ class _SettingsEntry extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    title,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
-                  const SizedBox(height: 8),
-                  // Status belongs below the title, so long versions never steal
-                  // the title's width or force it into a narrow trailing column.
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration: ShapeDecoration(
-                      shape: StadiumBorder(
-                        side: BorderSide(
-                          color: Theme.of(context).colorScheme.outlineVariant,
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        status,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: Theme.of(context).colorScheme.primary,
                         ),
                       ),
-                      color: Theme.of(context).colorScheme.surfaceContainerLow,
-                    ),
-                    child: Text(
-                      status,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ],
@@ -2617,20 +2794,8 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
   }
 
   Widget _buildChannelCatalog(BuildContext context) => ListView(
-    padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+    padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
     children: [
-      const _FormIntro(
-        icon: Icons.hub_outlined,
-        title: '模型服务',
-        detail: '点圆点切换聊天模型，点模型旁的菜单调整分组。',
-      ),
-      const SizedBox(height: 18),
-      FilledButton.icon(
-        onPressed: _busy ? null : _openNewProfile,
-        icon: const Icon(Icons.add_rounded),
-        label: const Text('添加渠道'),
-      ),
-      const SizedBox(height: 18),
       ModelGroups(
         profiles: _profiles,
         activeId: _activeProfileId,
@@ -2668,6 +2833,19 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
                   )
                 : null,
             actions: [
+              if (!_showEditor && !_initializing)
+                Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: FilledButton.tonalIcon(
+                    onPressed: _busy ? null : _openNewProfile,
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('添加渠道'),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      minimumSize: const Size(0, 38),
+                    ),
+                  ),
+                ),
               if (_showEditor &&
                   _profiles.any((p) => p.id == _editingProfileId))
                 IconButton(
