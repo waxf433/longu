@@ -18,6 +18,9 @@ internal class PetPackPlayer(private val view: ImageView) {
     private val playback = PetAnimationClock()
     private var pack: PetPackStore.Pack? = null
     private val frames get() = pack?.animations?.get(playback.action).orEmpty()
+    private val currentFile get() = frames.getOrNull(playback.index)?.let {
+        if (playback.facingLeft) it.leftFile ?: it.file else it.file
+    }
     private var shownKey: String? = null
     private var closed = false
     private val clock = object : Runnable {
@@ -57,6 +60,17 @@ internal class PetPackPlayer(private val view: ImageView) {
         if (playback.setPaused(paused, SystemClock.uptimeMillis())) startClock()
     }
 
+    fun setFacing(facing: Float) {
+        if (!playback.setFacing(facing < 0f)) return
+        if (playback.active && currentFile?.absolutePath != shownKey) {
+            // The view flips immediately. Never leave the opposite directional artwork visible
+            // during its replacement decode; cached frames are applied in this same call.
+            view.setImageDrawable(null)
+            shownKey = null
+        }
+        displayFrame()
+    }
+
     private fun startClock() {
         handler.removeCallbacks(clock)
         if (!playback.active) return
@@ -66,8 +80,8 @@ internal class PetPackPlayer(private val view: ImageView) {
 
     private fun displayFrame() {
         if (!playback.active) return
-        val frame = frames.getOrNull(playback.index) ?: return
-        val key = frame.file.absolutePath
+        val file = currentFile ?: return
+        val key = file.absolutePath
         if (key == shownKey) return
         val cached = synchronized(cache) { cache[key] }
         if (cached != null && !cached.isRecycled) {
@@ -80,7 +94,7 @@ internal class PetPackPlayer(private val view: ImageView) {
         try {
             executor.execute {
                 val bitmap = try {
-                    BitmapFactory.decodeFile(frame.file.absolutePath, BitmapFactory.Options().apply {
+                    BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply {
                         inPreferredConfig = Bitmap.Config.ARGB_8888
                     })?.let { decoded ->
                         if (decoded.width <= 512 && decoded.height <= 512) decoded
@@ -107,7 +121,7 @@ internal class PetPackPlayer(private val view: ImageView) {
                             }
                         }
                     }
-                    val wanted = frames.getOrNull(playback.index)?.file?.absolutePath
+                    val wanted = currentFile?.absolutePath
                     if (bitmap != null && wanted == key) {
                         view.setImageBitmap(bitmap)
                         shownKey = key

@@ -93,16 +93,26 @@ img/shime2.png                   MyCharacter/img/shime2.png
 锚点是原图中的像素坐标：角色位置减去锚点得到图片左上角。所有映射动作按原始尺寸与锚点
 一起计算统一比例，生成 512×512 透明画布，水平锚点固定在正中；图像并集贴画布底边，多余
 竖直空间留在顶部。不会各帧单独拉满，也不会把图外锚点强行截到图片边缘。
-同图不同锚点会生成不同的规范化图片；总共最多 256 个“图片路径＋锚点”组合，超过则拒绝。
+同图不同锚点或镜像方式会生成不同的规范化图片；左右素材合计最多 256 个
+“图片路径＋锚点＋镜像方式”组合，超过则拒绝。
 极远的锚点可能让角色显得很小；这保留其相对位置，不代表复刻 Shimeji 的地板或窗口物理。
 缺省锚点采用龙骨兼容策略：图片底部中心（奇数宽度的 x 向下取整），预览提示；这不是上游默认值。
 锚点含表达式时跳过该姿势，错误的静态格式或超范围坐标会拒绝整个导入，保持当前角色。
 
-Shimeji 的 `Image` 按朝左原图解释；导入时将整个对齐画布水平镜像为龙骨的朝右基准，运行时
-继续按龙骨运动方向翻转，防止行走倒退。独立 `ImageRight` 尚未导入，预览会明确提示使用
-`Image` 的镜像代替。`LookRight` 不是通用 Pose 镜像属性；它所属的内置 Look 动作及其他动态
-朝向逻辑不执行。上述处理只影响本次新导入，旧版已保存的角色包不自动改图；需要重新导入
-原 ZIP 才采用锚点与朝向对齐。Dragonbone JSON 包保持原有独立图片归一化方式。
+Shimeji 的 `Image` 按朝左原图解释；`ImageRight` 可提供独立的静态右向 PNG，路径规则与
+`Image` 完全相同。其锚点使用 `(右图宽度−左图锚点x, 左图锚点y)`，即使两图尺寸不同也采用
+全部动作与左右图片共同计算的比例和画布。没有显式锚点时，先从左图尺寸取得兼容锚点，再
+派生右图锚点；不会独立猜测右图中心。派生锚点可超过 XML 坐标范围，内部有独立边界校验。
+含动态 `ImageRight` 的姿势跳过并提示；非法静态路径、缺少图片会拒绝导入，保持当前角色。
+
+有 `ImageRight` 时按运动方向切换独立左右图片，转向保持当前动作和帧时长，不会从首帧重播；
+屏幕关闭时转向也不会开始解码。第一次切换到未缓存的方向时短暂留空等待解码，避免将旧方向
+图片错误翻转；缓存命中则直接替换。没有 `ImageRight` 时仍使用 `Image` 的镜像作为朝右素材。
+左右文件都预处理成与现有视图翻转配合的基准，避免二次翻转。已保存包没有可选 `leftFile`
+时继续沿用原有镜像行为；需要重新导入原 ZIP 才采用新的双向素材。持久化只写入生成的
+私有扁平文件名；`leftFile` 是内部清单字段，原始 Dragonbone JSON 包不接受它。
+`LookRight` 不是通用 Pose 镜像属性；其内置 Look 动作及其他动态朝向逻辑不执行。
+Dragonbone JSON 包保持原有独立图片归一化方式。
 
 动作名映射不区分大小写，依次选择首个有可用姿势的候选：
 
@@ -155,9 +165,16 @@ python3 tools/create_sample_pet_pack.py /path/to/dragonbone-sprout.zip
 python3 tools/create_sample_pet_pack.py --shimeji /path/to/dragonbone-sprout-shimeji.zip
 ```
 
+生成独立左右素材版本（56 张 PNG，左右各 28 张；左向粉色标记，右向金色标记）：
+
+```sh
+python3 tools/create_sample_pet_pack.py --shimeji --directional /path/to/dragonbone-sprout-directional.zip
+```
+
 纯 JVM 回归 fixture 位于 `android/app/src/test/resources/shimeji/actions.xml`，使用常见 namespace、
 Action/Animation/Pose、锚点和前向/嵌套动作引用；对应测试校验顺序、tick 转换、动作映射、
-播放器时钟、共用画布几何与恶意 ZIP/XML 拒绝。Shimeji 示例每帧包含不同透明边距及匹配锚点，
+播放器时钟、方向切换失效回调、共用画布几何、双向派生锚点与恶意 ZIP/XML 拒绝。
+Shimeji 示例每帧包含不同透明边距及匹配锚点，
 用于验收位置稳定性；fixture 图片使用测试字节占位，不用于 Android 图片解码验收。
 
 本机已有 Gradle 分发自带的 Kotlin 编译器和 JUnit 4 时，可跳过 Android Gradle/NDK 直接回归：

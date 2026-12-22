@@ -2,6 +2,15 @@
 
 > 本文件用于跨模型、跨会话交接。接手时先读本文件，再对照 `git status`、当前代码和 Timeline；完成工作后在“最新进度”追加记录，不要覆盖历史，也不要把旧计划误当成已经实现。
 
+## 最新进度 — 2026-12-23 05:10（Shimeji 独立左右朝向图片）
+
+- 在 `cc2d46b` 上继续接入静态 `ImageRight`；动态右图姿势跳过，非法/缺图拒绝导入。`LookRight` 内置动作不执行。
+- 新增纯逻辑 `PetDirectionalFrames`：Image为左向原图、右图锚点由 `(rightWidth-leftAnchorX,leftAnchorY)` 派生，左右原始尺寸一起计算共同画布；无右图时沿用镜像回退。内部派生锚点允许±65536，XML输入仍±32768。路径/锚点/镜像方式共同去重，最多256变体。
+- 导入私有清单增加可选 `leftFile`，左右图均计入24MiB输出预算；读取左右文件使用相同扁平路径、存在性、体积和尺寸检查。旧包无leftFile保持原有镜像播放，不改已保存图片。JSON输入仍不允许leftFile。
+- 播放器按运动方向选文件，转向只失效旧解码代际，不重置当前帧、动作或deadline。唯一解码槽在任务真正完成前保持占用；暂停时转向不开始解码。首次方向缓存未命中时清空旧方向画面，避免错误镜像，完成后显示当前文件。
+- 原创样例生成器新增 `--shimeji --directional`：左右各28张PNG，左向粉色标记、右向金色标记，保留可变边距锚点。生成 `.artifacts/dragonbone-sprout-directional.zip`，未覆盖旧示例。
+- 验证：83项宠物JVM测试（含方向切换时钟/代际、256变体、异尺寸左右锚点与缺图/动态分支），全量251项Flutter测试、flutter analyze及Android SDK35导入器/播放器类型检查通过。独立只读集成审查通过。Android Bitmap、stage→重启重载、真实悬浮窗左右播放与Root/Linux仍需真机验收；CI APK待构建。
+
 ## 最新进度 — 2026-12-23 04:30（Shimeji 静态锚点和朝向兼容）
 
 - 在合并版 `77350ae` 上继续推进角色包兼容，Root/Linux、宠物设置及紧凑抽屉保持。构建前 fetch origin/main 并确认同步。
@@ -9,7 +18,8 @@
 - 新增纯逻辑 `PetFrameLayout`：全部映射动作共用原始像素坐标与缩放比例、水平锚点居中、图像并集底对齐，512透明方画布预处理；按 Shimeji 朝左原图整画布镜像为龙骨朝右基准。同图不同锚点分别缓存，最多256变体，输出体积上限保留。旧包不自动修改，重新导入才采用新对齐。
 - `LookRight` 为上游内置 Look 动作参数，不误当通用 Pose 镜像属性；独立 ImageRight 尚不导入并准确提示。上游参考版本与链接记录在角色包文档。修复大图采样整除边界，1025像素等图按向上取整选采样。
 - 原创 Shimeji 示例增加每帧不同透明边距和匹配锚点，输出 `.artifacts/dragonbone-sprout-anchors.zip`；JSON 示例不变。新增解析/负锚点/共享比例/防裁切/底对齐/镜像中心/采样边界回归。
-- 验证：70项宠物纯JVM回归通过，Android SDK35对导入器类型检查通过；全量251项Flutter测试及flutter analyze通过。独立审查发现动态锚点检查顺序问题，已修复并加入缺图/无效时长仍跳过分支的测试。CI APK待构建，Android Bitmap绘制与真机播放仍需设备验收。
+- 验证：70项宠物纯JVM回归通过，Android SDK35对导入器类型检查通过；全量251项Flutter测试及flutter analyze通过。独立审查发现动态锚点检查顺序问题，已修复并加入缺图/无效时长仍跳过分支的测试。Android Bitmap绘制与真机播放仍需设备验收。
+- 提交 `cc2d46b` 已推送 main；CI #48/run `51162844583` 成功（完整Android构建、原生单测、权限和签名检查）。已下载 `/sdcard/Download/DSH-Go/Dragonbone-1.0.0-test.48.1.apk`（163280702字节），本地CRC及固定证书验签通过；APK SHA256 `756f7befeb405d1f9ac408c3419e880d24b846478f791036b2f39594dc04dabe`。示例 `/sdcard/Download/DSH-Go/Dragonbone-Sprout-Anchors.zip`。未自动安装，旧版保留。
 
 ## 最新进度 — 2026-12-23 03:35（main 合并 feat/root-chroot）
 

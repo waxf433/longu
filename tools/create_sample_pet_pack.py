@@ -9,7 +9,7 @@ import zlib
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 
-def sprite(pose, phase, padding=0):
+def sprite(pose, phase, padding=0, facing=None):
     width = height = 96 + padding * 2
     pixels = bytearray(width * height * 4)
 
@@ -42,6 +42,12 @@ def sprite(pose, phase, padding=0):
     for x in (37, 59):
         ellipse(x, 47 + bob, 3, 1 if phase == 3 else 4, dark)
     ellipse(48, 58 + bob, 4, 2, dark)
+    if facing is not None:
+        # Asymmetric original artwork makes directional selection visible.
+        ellipse(24 if facing == "left" else 72, 53 + bob, 10, 6, green)
+        ellipse(25 if facing == "left" else 71, 51 + bob, 2, 2, dark)
+        ellipse(42 if facing == "left" else 54, 65 + bob, 4, 4,
+                (235, 165, 156, 255) if facing == "left" else (230, 179, 85, 255))
     if pose in ("pet", "feed", "play"):
         ellipse(29, 57 + bob, 4, 3, (235, 165, 156, 255))
         ellipse(67, 57 + bob, 4, 3, (235, 165, 156, 255))
@@ -59,7 +65,9 @@ def sprite(pose, phase, padding=0):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-def create(destination, shimeji=False):
+def create(destination, shimeji=False, directional=False):
+    if directional and not shimeji:
+        raise SystemExit("--directional requires --shimeji")
     manifest = {
         "formatVersion": 1,
         "name": "小芽龙 · 示例角色",
@@ -91,13 +99,19 @@ def create(destination, shimeji=False):
                 for phase in range(4):
                     filename = f"{pose}_{phase}.png"
                     padding = phase * 4
-                    SubElement(animation, "Pose", Image=f"/{filename}", Duration="10",
-                               ImageAnchor=f"{48 + padding},{96 + padding}")
-                    archive.writestr(f"img/{filename}", sprite(pose, phase, padding))
+                    attributes = dict(Image=f"/{filename}", Duration="10",
+                                      ImageAnchor=f"{48 + padding},{96 + padding}")
+                    if directional:
+                        right_filename = f"{pose}_{phase}_right.png"
+                        attributes["ImageRight"] = f"/{right_filename}"
+                        archive.writestr(f"img/{right_filename}", sprite(pose, phase, padding, "right"))
+                    SubElement(animation, "Pose", **attributes)
+                    archive.writestr(f"img/{filename}", sprite(pose, phase, padding, "left" if directional else None))
             archive.writestr("conf/actions.xml", tostring(root, encoding="utf-8", xml_declaration=True))
             archive.writestr("README.txt", "小芽龙 Shimeji 静态动作示例。原创程序绘制，CC0-1.0。\n"
                              "包含 Stand/Walk/Jump/Fall/ClimbWall/Dragged/Play。\n"
-                             "不同帧含不同透明边距，ImageAnchor 保持角色位置一致。\n")
+                             "不同帧含不同透明边距，ImageAnchor 保持角色位置一致。\n"
+                             + ("Image 为粉色标记左向原图，ImageRight 为金色标记右向原图，可观察独立左右图切换。\n" if directional else ""))
         else:
             archive.writestr("pet.json", json.dumps(manifest, ensure_ascii=False, indent=2))
             for name, image in images.items():
@@ -109,5 +123,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--shimeji", action="store_true", help="Export conf/actions.xml and img/ layout")
+    parser.add_argument("--directional", action="store_true", help="With --shimeji, include independent ImageRight artwork")
     args = parser.parse_args()
-    create(args.destination, shimeji=args.shimeji)
+    create(args.destination, shimeji=args.shimeji, directional=args.directional)

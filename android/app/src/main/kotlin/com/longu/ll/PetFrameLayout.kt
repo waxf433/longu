@@ -8,7 +8,9 @@ internal object PetFrameLayout {
     data class Source(val width: Int, val height: Int, val anchor: Anchor? = null) {
         init {
             require(width in 1..32768 && height in 1..32768) { "Invalid frame dimensions" }
-            anchor?.let { require(it.x in -32768..32768 && it.y in -32768..32768) { "ImageAnchor exceeds limits" } }
+            // A right-facing source derives x = rightWidth - leftAnchor.x, up to 65536.
+            // User-provided XML anchors retain their stricter bounds in the parser.
+            anchor?.let { require(it.x in -65536..65536 && it.y in -65536..65536) { "ImageAnchor exceeds limits" } }
         }
         val effectiveAnchor get() = anchor ?: Anchor(width / 2, height)
     }

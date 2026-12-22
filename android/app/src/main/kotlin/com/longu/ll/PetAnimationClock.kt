@@ -12,6 +12,8 @@ internal class PetAnimationClock {
         private set
     var index = 0
         private set
+    var facingLeft = false
+        private set
     private val durations get() = animations[action].orEmpty()
     val active get() = !closed && !paused && durations.isNotEmpty()
 
@@ -41,6 +43,14 @@ internal class PetAnimationClock {
         // A result from before screen-off must never update the view, even after resume.
         generation++
         if (!paused) restartDuration(now)
+        return true
+    }
+
+    /** Direction changes invalidate pixels, but must not restart or advance the timeline. */
+    fun setFacing(left: Boolean): Boolean {
+        if (closed || facingLeft == left) return false
+        facingLeft = left
+        generation++
         return true
     }
 

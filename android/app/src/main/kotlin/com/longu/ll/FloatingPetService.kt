@@ -164,6 +164,7 @@ class FloatingPetService : Service() {
         val player = packPlayer ?: PetPackPlayer(view).also { packPlayer = it }
         // Initialize pause before load: a service created while screen-off must not start decoding.
         player.setPaused(destroyed || !screenOn)
+        player.setFacing(facing)
         val pack = PetPackStore.active(this)
         val bytes = if (pack == null) state["imageBytes"] as? ByteArray else null
         val changed = !imageInitialized || pack?.token != imageToken ||
@@ -320,6 +321,7 @@ class FloatingPetService : Service() {
     }
 
     private fun renderMotion() {
+        packPlayer?.setFacing(facing)
         petView?.let {
             // Compress upward from the feet without expanding outside the safe window bounds.
             it.scaleX = facing

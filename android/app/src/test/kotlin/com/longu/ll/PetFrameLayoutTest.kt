@@ -54,10 +54,25 @@ class PetFrameLayoutTest {
             { PetFrameLayout.Source(0, 10) },
             { PetFrameLayout.Source(32769, 10) },
             { PetFrameLayout.Source(20, 20, PetFrameLayout.Anchor(Int.MIN_VALUE, 0)) },
+            { PetFrameLayout.Source(20, 20, PetFrameLayout.Anchor(65537, 0)) },
+            { PetFrameLayout.Source(20, 20, PetFrameLayout.Anchor(0, -65537)) },
             { PetFrameLayout.plan(List(257) { PetFrameLayout.Source(1, 1) }) },
             { PetFrameLayout.plan(listOf(PetFrameLayout.Source(1, 1)), 513) })
         for (call in calls) {
             try { call(); fail("Invalid geometry accepted") } catch (_: IllegalArgumentException) { }
+        }
+    }
+
+    @Test fun internalDerivedAnchorBoundsStillProduceAnUnclippedCanvas() {
+        val sources = listOf(
+            PetFrameLayout.Source(32768, 10, PetFrameLayout.Anchor(65536, 10)),
+            PetFrameLayout.Source(10, 10, PetFrameLayout.Anchor(-65536, -65536)))
+        val canvas = PetFrameLayout.plan(sources)
+        for (source in sources) {
+            val placement = canvas.place(source)
+            assertTrue(placement.left >= -.001f && placement.top >= -.001f)
+            assertTrue(placement.left + placement.width <= 512.001f)
+            assertTrue(placement.top + placement.height <= 512.001f)
         }
     }
 

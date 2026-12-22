@@ -15,7 +15,7 @@ import java.util.UUID
 
 /** App-private, data-only character packages. The active pointer is the sole activation commit. */
 object PetPackStore {
-    data class Frame(val file: File, val durationMs: Int)
+    data class Frame(val file: File, val durationMs: Int, val leftFile: File? = null)
     data class Pack(val token: String, val name: String, val author: String, val license: String,
                     val animations: Map<String, List<Frame>>, val format: String = "dragonbone") {
         fun metadata(): Map<String, Any> = mapOf("name" to name, "author" to author, "license" to license,
@@ -68,26 +68,19 @@ object PetPackStore {
             PetPackArchive.copyZip(input, zip)
             val contents = PetPackArchive.scan(zip)
             val warnings = mutableListOf<String>()
-            var shimejiLayout: PetFrameLayout.Canvas? = null
-            val shimejiSources = mutableMapOf<Pair<String, PetFrameLayout.Anchor?>, PetFrameLayout.Source>()
+            var directional: PetDirectionalFrames.Result? = null
             val manifest = if (contents.format == "shimeji") {
                 val parsed = PetPackShimeji.parse(contents)
                 warnings.addAll(parsed.warnings)
-                val variants = parsed.animations.values.flatten().map { it.path to it.anchor }.distinct()
-                require(variants.size <= 256) { "Shimeji pack exceeds 256 image/anchor variants" }
                 val bounds = mutableMapOf<String, Pair<Int, Int>>()
-                for ((path, anchor) in variants) {
-                    val size = bounds.getOrPut(path) { imageBounds(contents.images.getValue(path)).let { it.outWidth to it.outHeight } }
-                    shimejiSources[path to anchor] = PetFrameLayout.Source(size.first, size.second, anchor)
+                directional = PetDirectionalFrames.plan(parsed.animations) { path ->
+                    bounds.getOrPut(path) { imageBounds(contents.images.getValue(path)).let { it.outWidth to it.outHeight } }
                 }
-                shimejiLayout = PetFrameLayout.plan(shimejiSources.values)
-                warnings.add("静态 ImageAnchor 已按统一画布对齐；未指定时使用图片底部中心。Shimeji 朝左原图已转换为龙骨朝右基准")
+                warnings.add("静态 ImageAnchor 已按左右素材共用画布对齐；未指定时使用 Image 底部中心。ImageRight 按独立右向图片播放，未提供时使用 Image 的镜像")
                 val actions = JSONObject()
                 parsed.animations.forEach { (action, frames) ->
                     actions.put(action, JSONArray().apply { frames.forEach {
-                        put(JSONObject().put("file", it.path).put("durationMs", it.durationMs).apply {
-                            it.anchor?.let { anchor -> put("anchorX", anchor.x).put("anchorY", anchor.y) }
-                        })
+                        put(JSONObject().put("file", it.path).put("durationMs", it.durationMs))
                     } })
                 }
                 JSONObject().put("formatVersion", 1).put("name", contents.sourceName).put("animations", actions).toString().toByteArray(Charsets.UTF_8)
@@ -106,9 +99,24 @@ object PetPackStore {
             val animationsJson = json.optJSONObject("animations") ?: throw IllegalArgumentException("animations must be an object")
             requireKeys(animationsJson, PetPackRules.actions)
             val animations = linkedMapOf<String, List<Frame>>()
-            val normalized = linkedMapOf<Pair<String, PetFrameLayout.Anchor?>, File>()
+            data class NormalizedKey(val path: String, val source: PetFrameLayout.Source?, val mirror: Boolean)
+            val normalized = linkedMapOf<NormalizedKey, File>()
             val usedPaths = mutableSetOf<String>()
             var normalizedBytes = 0L
+            fun normalizedFile(path: String, variant: PetDirectionalFrames.Variant? = null): File {
+                usedPaths.add(path)
+                return normalized.getOrPut(NormalizedKey(path, variant?.source, variant?.mirror ?: false)) {
+                    val bytes = contents.images[path] ?: throw IllegalArgumentException("Missing frame image: $path")
+                    val target = File(directory, "frame_${normalized.size}.png")
+                    if (normalizeImage(bytes, target, variant?.source, directional?.layout, variant?.mirror ?: false))
+                        warnings.add("图片已缩小至512像素以内：$path")
+                    normalizedBytes += target.length()
+                    require(normalizedBytes <= PetPackRules.MAX_TOTAL_BYTES - PetPackRules.MAX_VALIDATED_BYTES) {
+                        "Normalized pack exceeds 24 MB"
+                    }
+                    target
+                }
+            }
             if (author == "未注明") warnings.add("作者未注明")
             if (license == "未注明") warnings.add("许可未注明；导入不代表已获授权")
             for (action in animationsJson.keys()) {
@@ -118,25 +126,16 @@ object PetPackStore {
                 val frames = mutableListOf<Frame>()
                 for (index in 0 until array.length()) {
                     val frame = array.optJSONObject(index) ?: throw IllegalArgumentException("Invalid frame")
-                    requireKeys(frame, if (contents.format == "shimeji") setOf("file", "durationMs", "anchorX", "anchorY") else setOf("file", "durationMs"))
+                    requireKeys(frame, setOf("file", "durationMs"))
                     val path = frame.opt("file") as? String ?: throw IllegalArgumentException("Frame file is required")
                     require(PetPackRules.imagePath(path)) { "Invalid frame image path" }
                     val rawDuration = frame.opt("durationMs") as? Number
                         ?: throw IllegalArgumentException("Frame durationMs is required")
                     val duration = if (contents.format == "shimeji") PetPackRules.playbackDuration(rawDuration) else PetPackRules.duration(rawDuration)
-                    val anchor = if (frame.has("anchorX")) PetFrameLayout.Anchor(frame.getInt("anchorX"), frame.getInt("anchorY")) else null
-                    usedPaths.add(path)
-                    val image = normalized.getOrPut(path to anchor) {
-                        val bytes = contents.images[path] ?: throw IllegalArgumentException("Missing frame image: $path")
-                        val target = File(directory, "frame_${normalized.size}.png")
-                        if (normalizeImage(bytes, target, shimejiSources[path to anchor], shimejiLayout)) warnings.add("图片已缩小至512像素以内：$path")
-                        normalizedBytes += target.length()
-                        require(normalizedBytes <= PetPackRules.MAX_TOTAL_BYTES - PetPackRules.MAX_VALIDATED_BYTES) {
-                            "Normalized pack exceeds 24 MB"
-                        }
-                        target
-                    }
-                    frames.add(Frame(image, duration))
+                    val pair = directional?.animations?.getValue(action)?.get(index)
+                    val image = pair?.right?.let { normalizedFile(it.path, it) } ?: normalizedFile(path)
+                    val leftImage = pair?.left?.let { normalizedFile(it.path, it) }
+                    frames.add(Frame(image, duration, leftImage))
                 }
                 animations[action] = frames
             }
@@ -225,7 +224,8 @@ object PetPackStore {
     }
 
     private fun normalizeImage(source: ByteArray, target: File,
-                               placement: PetFrameLayout.Source? = null, layout: PetFrameLayout.Canvas? = null): Boolean {
+                               placement: PetFrameLayout.Source? = null, layout: PetFrameLayout.Canvas? = null,
+                               mirror: Boolean = false): Boolean {
         if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("Import cancelled")
         val bounds = imageBounds(source)
         val sample = PetFrameLayout.decodeSample(bounds.outWidth, bounds.outHeight)
@@ -244,8 +244,9 @@ object PetPackStore {
                 try {
                     val rect = layout.place(placement)
                     val canvas = Canvas(aligned)
-                    // Shimeji's Image is the left-facing source; Dragonbone uses a right-facing baseline.
-                    canvas.scale(-1f, 1f, layout.size / 2f, layout.size / 2f)
+                    // Left sources are pre-mirrored so the existing view flip restores the original.
+                    // An explicit right source is already right-facing and must not be mirrored.
+                    if (mirror) canvas.scale(-1f, 1f, layout.size / 2f, layout.size / 2f)
                     canvas.drawBitmap(bitmap, null, RectF(rect.left, rect.top, rect.left + rect.width, rect.top + rect.height),
                         Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
                     target.outputStream().use { require(aligned.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Could not encode aligned frame" } }
@@ -262,7 +263,9 @@ object PetPackStore {
         val animations = JSONObject()
         pack.animations.forEach { (action, frames) ->
             animations.put(action, JSONArray().apply { frames.forEach { frame ->
-                put(JSONObject().put("file", frame.file.name).put("durationMs", frame.durationMs))
+                put(JSONObject().put("file", frame.file.name).put("durationMs", frame.durationMs).apply {
+                    frame.leftFile?.let { put("leftFile", it.name) }
+                })
             } })
         }
         val manifest = JSONObject().put("name", pack.name).put("author", pack.author)
@@ -278,6 +281,16 @@ object PetPackStore {
         val format = json.optString("format", "dragonbone")
         require(format in setOf("dragonbone", "shimeji"))
         val animations = linkedMapOf<String, List<Frame>>()
+        val checked = mutableMapOf<String, File>()
+        fun readFrameFile(filename: String): File = checked.getOrPut(filename) {
+            require(Regex("frame_[0-9]{1,3}\\.png").matches(filename))
+            val file = File(directory, filename)
+            require(file.isFile && file.length() <= PetPackRules.MAX_FILE_BYTES)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            require(bounds.outWidth in 1..512 && bounds.outHeight in 1..512)
+            file
+        }
         val actions = json.getJSONObject("animations")
         for (action in actions.keys()) {
             require(action in PetPackRules.actions)
@@ -285,18 +298,17 @@ object PetPackStore {
             require(frames.length() in 1..if (format == "shimeji") PetPackRules.MAX_SHIMEJI_FRAMES else PetPackRules.MAX_FRAMES)
             animations[action] = (0 until frames.length()).map { index ->
                 val frame = frames.getJSONObject(index)
-                val filename = frame.getString("file")
-                require(Regex("frame_[0-9]{1,3}\\.png").matches(filename))
-                val file = File(directory, filename)
-                require(file.isFile && file.length() <= PetPackRules.MAX_FILE_BYTES)
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(file.absolutePath, bounds)
-                require(bounds.outWidth in 1..512 && bounds.outHeight in 1..512)
+                val file = readFrameFile(frame.getString("file"))
+                val leftFile = if (frame.has("leftFile")) {
+                    require(format == "shimeji") { "Directional images require Shimeji format" }
+                    readFrameFile(frame.getString("leftFile"))
+                } else null
                 val duration = frame.get("durationMs") as Number
-                Frame(file, if (format == "shimeji") PetPackRules.playbackDuration(duration) else PetPackRules.duration(duration))
+                Frame(file, if (format == "shimeji") PetPackRules.playbackDuration(duration) else PetPackRules.duration(duration), leftFile)
             }
         }
         require(animations.containsKey("idle"))
+        require(checked.size <= if (format == "shimeji") 256 else 64) { "Too many saved frame images" }
         return Pack(token, text(json, "name", 80, true), text(json, "author", 120, false), text(json, "license", 500, false), animations, format)
     }
 

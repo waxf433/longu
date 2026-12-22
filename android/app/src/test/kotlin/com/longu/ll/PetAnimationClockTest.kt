@@ -133,4 +133,36 @@ class PetAnimationClockTest {
         assertNull(clock.delay(1000))
         assertNull(clock.beginDecode())
     }
+
+    @Test fun turningInvalidatesDecodeWithoutRestartingTimelineOrReleasingSlot() {
+        val clock = PetAnimationClock()
+        clock.load(animations, 0)
+        clock.tick(100)
+        val right = clock.beginDecode()!!
+        assertTrue(clock.setFacing(true))
+        assertTrue(clock.facingLeft)
+        assertFalse(clock.setFacing(true))
+        assertEquals(1, clock.index)
+        assertEquals(200L, clock.delay(150))
+        assertNull(clock.beginDecode())
+        assertFalse(clock.finishDecode(right))
+        val left = clock.beginDecode()!!
+        assertTrue(clock.finishDecode(left))
+        assertTrue(clock.tick(350))
+        assertEquals(2, clock.index)
+    }
+
+    @Test fun directionWhilePausedIsRetainedWithoutDecodingAndClosedIgnoresTurns() {
+        val clock = PetAnimationClock()
+        clock.setPaused(true, 0)
+        clock.load(animations, 0)
+        assertTrue(clock.setFacing(true))
+        assertNull(clock.beginDecode())
+        clock.setPaused(false, 1000)
+        assertTrue(clock.facingLeft)
+        assertEquals(100L, clock.delay(1000))
+        clock.close()
+        assertFalse(clock.setFacing(false))
+        assertNull(clock.beginDecode())
+    }
 }

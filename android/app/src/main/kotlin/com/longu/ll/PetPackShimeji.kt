@@ -12,7 +12,7 @@ import javax.xml.parsers.SAXParserFactory
 
 /** Imports only declarative visual timelines. Never evaluates Shimeji expressions or loads code. */
 internal object PetPackShimeji {
-    data class Frame(val path: String, val durationMs: Int, val anchor: PetFrameLayout.Anchor? = null)
+    data class Frame(val path: String, val durationMs: Int, val anchor: PetFrameLayout.Anchor? = null, val rightPath: String? = null)
     data class Result(val animations: Map<String, List<Frame>>, val warnings: List<String>)
     private data class Node(val tag: String, val attrs: Map<String, String>, val children: MutableList<Node> = mutableListOf())
     private val aliases = linkedMapOf(
@@ -41,7 +41,6 @@ internal object PetPackShimeji {
         fun inspect(node: Node) {
             if (node.attrs.containsKey("Condition")) warnings.add("含 Condition 的动画/动作/姿势已跳过，不求值条件")
             if (node.attrs.values.any { it.contains("#{") || it.contains("\u0024{") }) warnings.add("XML 表达式不会执行；必需静态字段含表达式时跳过该分支")
-            if (node.attrs.containsKey("ImageRight")) warnings.add("独立 ImageRight 图片暂未导入；使用 Image 的镜像作为朝右图片")
             if (node.attrs.keys.any { it in setOf("Velocity", "X", "Y", "LookRight", "BorderType", "Class", "Loop") })
                 warnings.add("速度、动态朝向、边界、类和循环控制未导入；运动与朝向由龙骨控制")
             if (node.tag !in setOf("Shimeji", "ActionList", "Action", "Animation", "Pose", "ActionReference")) warnings.add("未兼容的 XML 元素已跳过：${node.tag}")
@@ -77,6 +76,11 @@ internal object PetPackShimeji {
                     when (child.tag) {
                         "Animation" -> if (child === chosen) {
                             for (pose in child.children.filter { it.tag == "Pose" && static(it) }) {
+                                val imageRight = pose.attrs["ImageRight"]
+                                if (imageRight != null && (imageRight.contains("#{") || imageRight.contains("\u0024{"))) {
+                                    warnings.add("动态 ImageRight 的姿势已跳过，不求值表达式")
+                                    continue
+                                }
                                 val ticks = pose.attrs["Duration"]?.toIntOrNull()
                                 val image = pose.attrs["Image"]
                                 if (ticks == null || image == null || image.contains("#{") || image.contains("\u0024{")) {
@@ -91,6 +95,9 @@ internal object PetPackShimeji {
                                 require(ticks in 1..3600) { "Pose Duration must be 1..3600 ticks" }
                                 val path = imagePath(image)
                                 require(contents.images.containsKey(path)) { "Missing Shimeji image: $path" }
+                                val rightPath = imageRight?.let { value ->
+                                    imagePath(value).also { require(contents.images.containsKey(it)) { "Missing Shimeji ImageRight: $it" } }
+                                }
                                 val anchor = rawAnchor?.let { value ->
                                     val pair = value.split(',').map { it.trim().toIntOrNull() }
                                     require(pair.size == 2 && pair.all { it != null && it in -32768..32768 }) {
@@ -98,7 +105,7 @@ internal object PetPackShimeji {
                                     }
                                     PetFrameLayout.Anchor(requireNotNull(pair[0]), requireNotNull(pair[1]))
                                 }
-                                append(listOf(Frame(path, (ticks * 1000 + 30) / 60, anchor)))
+                                append(listOf(Frame(path, (ticks * 1000 + 30) / 60, anchor, rightPath)))
                             }
                         }
                         "ActionReference" -> {

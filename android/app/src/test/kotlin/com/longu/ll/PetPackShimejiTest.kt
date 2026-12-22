@@ -63,14 +63,41 @@ class PetPackShimejiTest {
         }
     }
 
-    @Test fun lookRightIsNotMisinterpretedAsAPoseMirrorFlagAndImageRightWarns() {
+    @Test fun staticImageRightIsImportedAndLookRightDoesNotChangeIt() {
         val result = parse(document(action(body = "<Animation><Pose Image='/shime1.png' ImageRight='/shime2.png' " +
             "ImageAnchor='12,30' LookRight='true' Duration='6'/></Animation>")))
         val frame = result.animations.getValue("idle").single()
         assertEquals("img/shime1.png", frame.path)
+        assertEquals("img/shime2.png", frame.rightPath)
         assertEquals(PetFrameLayout.Anchor(12, 30), frame.anchor)
-        assertTrue(result.warnings.any { it.contains("ImageRight") })
         assertTrue(result.warnings.any { it.contains("朝向由龙骨控制") })
+        assertFalse(result.warnings.any { it.contains("ImageRight") })
+        val referenced = parse(document(action(body = "<Animation><Pose Image='img/shime1.png' ImageRight='img/shime2.png' Duration='6'/></Animation>") +
+            action("Walk", "<ActionReference Name='Stand'/>")))
+        assertEquals(referenced.animations.getValue("idle"), referenced.animations.getValue("walk"))
+        assertNull(referenced.animations.getValue("idle").single().anchor)
+    }
+
+    @Test fun dynamicImageRightSkipsPoseBeforeValidatingAnyStaticPoseFields() {
+        for (expression in listOf("#{rightImage}", "\u0024{rightImage}")) {
+            val result = parse(document(action(body = "<Animation>" +
+                "<Pose Image='../invalid.jpg' ImageRight='$expression' ImageAnchor='bad' Duration='0'/>" +
+                "<Pose Image='/missing.png' ImageRight='$expression' Duration='6'/>" +
+                "<Pose ImageRight='$expression'/>" +
+                "<Pose Image='/shime2.png' Duration='6'/></Animation>")))
+            assertEquals(listOf("img/shime2.png"), result.animations.getValue("idle").map { it.path })
+            assertTrue(result.warnings.any { it.contains("动态 ImageRight") && it.contains("不求值") })
+        }
+    }
+
+    @Test fun staticImageRightUsesPngPathRulesAndMustExist() {
+        for (right in listOf("", "../shime2.png", "/../shime2.png", "//shime2.png", "C:/shime2.png",
+            "foo\\shime2.png", "./shime2.png", "shime2.jpg", "/missing.png")) rejected {
+            parse(document(action(body = "<Animation><Pose Image='/shime1.png' ImageRight='$right' Duration='6'/></Animation>")))
+        }
+        // ImageRight presence does not make malformed static anchors or durations acceptable.
+        rejected { parse(document(action(body = "<Animation><Pose Image='/shime1.png' ImageRight='/shime2.png' ImageAnchor='32769,0' Duration='6'/></Animation>"))) }
+        rejected { parse(document(action(body = "<Animation><Pose Image='/shime1.png' ImageRight='/shime2.png' Duration='0'/></Animation>"))) }
     }
 
     @Test fun conditionsAndExpressionsAreSkippedAndWarnedWithoutEvaluation() {
@@ -184,10 +211,19 @@ class PetPackShimejiTest {
         val parsed = PetPackShimeji.parse(contents)
         assertEquals(setOf("idle", "walk", "jump", "fall", "climb", "drag", "play"), parsed.animations.keys)
         assertTrue(parsed.animations.values.all { it.isNotEmpty() })
+        val directional = parsed.animations.values.flatten().any { it.rightPath != null }
         for (frames in parsed.animations.values) for (frame in frames) {
-            val bytes = contents.images.getValue(frame.path)
-            assertTrue(bytes.size > 8)
-            assertArrayEquals(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10), bytes.copyOfRange(0, 8))
+            for (image in listOfNotNull(frame.path, frame.rightPath)) {
+                val bytes = contents.images.getValue(image)
+                assertTrue(bytes.size > 8)
+                assertArrayEquals(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10), bytes.copyOfRange(0, 8))
+            }
+            if (directional) {
+                assertNotNull("Directional sample must provide ImageRight for every pose", frame.rightPath)
+                val rightBytes = contents.images.getValue(requireNotNull(frame.rightPath))
+                assertFalse("Directional sample must use distinct left/right images",
+                    contents.images.getValue(frame.path).contentEquals(rightBytes))
+            }
         }
     }
 
