@@ -992,9 +992,11 @@ class _ChatScreenState extends State<ChatScreen>
       _cancellation?.cancel();
       _cancellation = null;
       _settleInterruptedTurn(restoreDraft: false);
+      final newSessionModel = await _newSessionModel();
+      if (!mounted) return;
       final created = await store.create(
-        profileId: _currentModel?.id,
-        model: _currentModel?.model,
+        profileId: newSessionModel?.id,
+        model: newSessionModel?.model,
       );
       if (!mounted) return;
       final snapshot = await store.load();
@@ -1002,6 +1004,7 @@ class _ChatScreenState extends State<ChatScreen>
       setState(() {
         _sessionSnapshot = snapshot;
         _sessionId = created.id;
+        _setChatModel(newSessionModel);
         _messages.clear();
         _restoreDraft(created.id);
         _historyReady = true;
@@ -1016,6 +1019,24 @@ class _ChatScreenState extends State<ChatScreen>
     } finally {
       _changingSession = false;
     }
+  }
+
+  Future<ModelProfile?> _newSessionModel() async {
+    final preferences = await SharedPreferences.getInstance();
+    if (preferences.getString('model.newConversationMode') != 'fixed') {
+      return _currentModel;
+    }
+    final profileId = preferences.getString('model.newConversationProfileId');
+    final model = preferences.getString('model.newConversationModel');
+    if (profileId == null) return _currentModel;
+    final store = await ModelProfileStore.open();
+    final profiles = await store.loadProfiles();
+    final profile = profiles.where((item) => item.id == profileId).firstOrNull;
+    if (profile == null) return _currentModel;
+    if (model == null || !profile.availableModels.contains(model)) {
+      return profile;
+    }
+    return profile.copyWith(model: model);
   }
 
   Future<void> _switchSession(String id) async {
@@ -2099,7 +2120,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _refreshingPet = false;
   final _chat = GlobalKey<_ChatScreenState>();
   ModelProfile? _homeModel;
+  final ValueNotifier<int> _petRevision = ValueNotifier(0);
   int _petIntentEpoch = 0;
+
+  void _updatePet(VoidCallback update) {
+    if (!mounted) return;
+    update();
+    _petRevision.value++;
+  }
 
   Future<void> _openSettings() async {
     await Navigator.of(context).push<void>(
@@ -2179,7 +2207,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _applyPetState(Map<dynamic, dynamic> state) {
     if (!mounted) return;
-    setState(() {
+    _updatePet(() {
       _petEnabled = state['enabled'] == true;
       if (_petEnabled) _status = null;
       _petImage = state['imageBytes'] as Uint8List?;
@@ -2220,7 +2248,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } on MissingPluginException {
       // Keep the default avatar in non-Android previews.
     } on PlatformException catch (error) {
-      if (mounted) setState(() => _status = error.message ?? '暂时无法读取桌宠状态');
+      _updatePet(() => _status = error.message ?? '暂时无法读取桌宠状态');
     } finally {
       _refreshingPet = false;
     }
@@ -2228,7 +2256,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _interactWithPet(String action) async {
     if (_busy) return;
-    setState(() => _busy = true);
+    _updatePet(() => _busy = true);
     try {
       final state = await _petChannel.invokeMapMethod<dynamic, dynamic>(
         'interactWithPet',
@@ -2236,11 +2264,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
       if (state != null) _applyPetState(state);
     } on MissingPluginException {
-      if (mounted) setState(() => _status = '互动需要在 Android 应用中运行。');
+      _updatePet(() => _status = '互动需要在 Android 应用中运行。');
     } on PlatformException catch (error) {
-      if (mounted) setState(() => _status = error.message ?? '互动未完成，请重试');
+      _updatePet(() => _status = error.message ?? '互动未完成，请重试');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      _updatePet(() => _busy = false);
     }
   }
 
@@ -2248,13 +2276,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _petChannel.setMethodCallHandler(null);
+    _petRevision.dispose();
     super.dispose();
   }
 
   Future<void> _togglePet() async {
     if (_busy) return;
     _petIntentEpoch++;
-    setState(() {
+    _updatePet(() {
       _busy = true;
       _status = null;
     });
@@ -2263,7 +2292,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await _petChannel.invokeMethod<void>('stopFloatingPet');
         final preferences = await SharedPreferences.getInstance();
         await preferences.setBool('pet.autoShow', false);
-        if (mounted) setState(() => _petEnabled = false);
+        _updatePet(() => _petEnabled = false);
       } else {
         final preferences = await SharedPreferences.getInstance();
         await preferences.setBool('pet.autoShow', true);
@@ -2301,19 +2330,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           'startFloatingPet',
         );
         if (mounted && started == true) {
-          setState(() => _petEnabled = true);
+          _updatePet(() => _petEnabled = true);
         } else if (mounted) {
-          setState(() => _status = '悬浮桌宠未启动，请在设置的权限管理中检查悬浮窗权限。');
+          _updatePet(() => _status = '悬浮桌宠未启动，请在设置的权限管理中检查悬浮窗权限。');
         }
       }
     } on MissingPluginException {
-      if (mounted) setState(() => _status = '当前是预览环境；悬浮桌宠需要在 Android 应用中运行。');
+      _updatePet(() => _status = '当前是预览环境；悬浮桌宠需要在 Android 应用中运行。');
     } on PlatformException catch (error) {
-      if (mounted) {
-        setState(() => _status = error.message ?? '悬浮桌宠启动失败，请检查系统授权。');
-      }
+      _updatePet(() => _status = error.message ?? '悬浮桌宠启动失败，请检查系统授权。');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      _updatePet(() => _busy = false);
     }
   }
 
@@ -2322,7 +2349,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     key: _drawers,
     model: _homeModel,
     onAction: _onPanelAction,
-    petCard: _petCard(context),
+    petCard: ValueListenableBuilder<int>(
+      valueListenable: _petRevision,
+      builder: (context, _, _) => _petCard(context),
+    ),
     child: ChatScreen(
       key: _chat,
       sessionStore: widget.sessionStore,
@@ -2333,7 +2363,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           setState(() => _homeModel = profile);
         }
       },
-      callAvatar: _DragonboneAvatar(size: 104, imageBytes: _petImage),
+      callAvatar: ValueListenableBuilder<int>(
+        valueListenable: _petRevision,
+        builder: (context, _, _) =>
+            _DragonboneAvatar(size: 104, imageBytes: _petImage),
+      ),
     ),
   );
 
@@ -2951,6 +2985,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
   List<String> _selectedModels = [];
   bool _expandModels = false;
   bool _showEditor = false;
+  String _newSessionMode = 'last';
 
   bool get _busy => _initializing || _saving || _checking || _loadingModels;
 
@@ -2997,6 +3032,10 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
             [if (_model.text.trim().isNotEmpty) _model.text.trim()];
         _expandModels = false;
         _hasSavedKey = key?.isNotEmpty ?? false;
+        _newSessionMode =
+            prefs.getString('model.newConversationMode') == 'fixed'
+            ? 'fixed'
+            : 'last';
       });
     } catch (_) {
       _notice('无法读取渠道配置，请稍后重试');
@@ -3061,6 +3100,9 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       final store = await ModelProfileStore.open();
       final selected = await store.activateModel(choice.$1, choice.$2);
       final profiles = await store.loadProfiles();
+      if (_newSessionMode == 'fixed') {
+        await _saveFixedDefault(selected);
+      }
       if (!mounted) return;
       setState(() {
         _profiles = profiles;
@@ -3070,6 +3112,35 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       _notice('无法切换模型，请重新打开模型列表');
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _saveFixedDefault(ModelProfile profile) async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString('model.newConversationProfileId', profile.id);
+    await preferences.setString('model.newConversationModel', profile.model);
+  }
+
+  Future<void> _setNewSessionMode(String mode) async {
+    if (_busy || !{'last', 'fixed'}.contains(mode)) return;
+    final previous = _newSessionMode;
+    setState(() => _newSessionMode = mode);
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      if (mode == 'fixed') {
+        final profile = _profiles
+            .where((item) => item.id == _activeProfileId)
+            .firstOrNull;
+        if (profile != null) await _saveFixedDefault(profile);
+      }
+      if (!await preferences.setString('model.newConversationMode', mode)) {
+        throw StateError('Unable to save new conversation model mode');
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _newSessionMode = previous);
+        _notice('新对话默认模型设置未能保存');
+      }
     }
   }
 
@@ -3193,6 +3264,9 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
       await prefs.setString('model.protocol', _protocol);
       await prefs.setString('model.endpoint', endpoint);
       await prefs.setString('model.name', model);
+      if (_newSessionMode == 'fixed') {
+        await _saveFixedDefault(profile);
+      }
       _profiles = await store.loadProfiles();
       if (!mounted) return;
       FocusScope.of(context).unfocus();
@@ -3402,7 +3476,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
                     ),
                     if (active != null)
                       Text(
-                        '新对话默认模型（上次选择）',
+                        '${_profiles.length} 个渠道 · ${_profiles.fold<int>(0, (total, profile) => total + profile.availableModels.length)} 个可用型号',
                         style: Theme.of(context).textTheme.bodySmall
                             ?.copyWith(color: colors.onSurfaceVariant),
                       ),
@@ -3416,6 +3490,52 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
                       ),
                   ],
                 ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: colors.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: colors.outlineVariant),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '新对话默认模型',
+                style: Theme.of(context).textTheme.titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 10),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(
+                    value: 'last',
+                    label: Text('沿用上次'),
+                    icon: Icon(Icons.history_rounded),
+                  ),
+                  ButtonSegment(
+                    value: 'fixed',
+                    label: Text('固定默认'),
+                    icon: Icon(Icons.push_pin_outlined),
+                  ),
+                ],
+                selected: {_newSessionMode},
+                onSelectionChanged: _profiles.isEmpty
+                    ? null
+                    : (selection) => _setNewSessionMode(selection.single),
+              ),
+              const SizedBox(height: 7),
+              Text(
+                _newSessionMode == 'fixed'
+                    ? '新会话使用当前默认型号；历史会话仍保留各自的型号选择。'
+                    : '新会话沿用最近使用的型号；每个会话之后都可单独切换。',
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: colors.onSurfaceVariant),
               ),
             ],
           ),
@@ -3505,23 +3625,31 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
                 ? AbsorbPointer(absorbing: _busy, child: _buildEditor(context))
                 : _buildChannelCatalog(context),
           ),
+          bottomNavigationBar: _showEditor
+              ? SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                    child: FilledButton.icon(
+                      onPressed: _busy ? null : _save,
+                      icon: _saving
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.save_outlined),
+                      label: Text(_saving ? '正在保存…' : '保存配置'),
+                    ),
+                  ),
+                )
+              : null,
         ),
       ),
     ),
   );
 
   Widget _buildEditor(BuildContext context) {
-    final actionButton = FilledButton.icon(
-      onPressed: _busy ? null : _save,
-      icon: _saving
-          ? const SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : const Icon(Icons.save_outlined),
-      label: Text(_saving ? '正在保存…' : '保存配置'),
-    );
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
       children: [
@@ -3680,9 +3808,6 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
             ),
           ],
         ),
-        const SizedBox(height: 14),
-        actionButton,
-        const SizedBox(height: 8),
         Text(
           '支持 OpenAI 兼容、Anthropic、Google Gemini 和 Ollama 协议。连接列表只验证服务端模型目录可达，不代表已验证对话推理。',
           textAlign: TextAlign.center,

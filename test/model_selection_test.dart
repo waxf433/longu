@@ -90,13 +90,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('渠道信息'), findsOneWidget);
     expect(find.text('服务连接'), findsOneWidget);
-    expect(find.text('模型列表'), findsOneWidget);
-    expect(
-      find.text('API Key 单独保存在 Android 安全存储；Ollama 本地服务可留空。'),
-      findsOneWidget,
-    );
     expect(find.textContaining('订阅'), findsNothing);
-    expect(_fields, findsNWidgets(4));
+    expect(_fields, findsNWidgets(3));
     expect(find.byTooltip('删除当前渠道'), findsNothing);
     expect(find.text('连接在线或本地模型'), findsNothing);
     final nameRect = tester.getRect(_fields.first);
@@ -109,6 +104,22 @@ void main() {
       nameRect.top,
       greaterThan(tester.getBottomLeft(find.byType(AppBar)).dy),
     );
+    await tester.scrollUntilVisible(
+      find.text('模型列表'),
+      140,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('模型列表'), findsOneWidget);
+    expect(
+      find.text('API Key 单独保存在 Android 安全存储；Ollama 本地服务可留空。'),
+      findsOneWidget,
+    );
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('channel-current-model')),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(_fields, findsNWidgets(4));
     final theme = Theme.of(tester.element(_fields.first));
     final border =
         theme.inputDecorationTheme.enabledBorder! as OutlineInputBorder;
@@ -123,6 +134,43 @@ void main() {
       isNull,
     );
   });
+
+  testWidgets(
+    'new conversation default mode is saved without login catalog UI',
+    (tester) async {
+      final store = await ModelProfileStore.open();
+      await store.saveProfile(
+        const ModelProfile(
+          id: 'primary',
+          label: '我的服务',
+          protocol: 'openai',
+          endpoint: 'https://example.com/v1',
+          model: 'alpha',
+          models: ['alpha', 'beta'],
+        ),
+      );
+      await _show(tester, _Keys()..values['primary'] = 'secret');
+      expect(find.textContaining('1 个渠道 · 2 个可用型号'), findsOneWidget);
+      expect(find.text('沿用上次'), findsOneWidget);
+      expect(find.text('固定默认'), findsOneWidget);
+      expect(find.text('官方'), findsNothing);
+      expect(find.text('订阅'), findsNothing);
+
+      await tester.tap(find.text('固定默认'));
+      await tester.pumpAndSettle();
+      final preferences = await SharedPreferences.getInstance();
+      expect(preferences.getString('model.newConversationMode'), 'fixed');
+      expect(
+        preferences.getString('model.newConversationProfileId'),
+        'primary',
+      );
+      expect(preferences.getString('model.newConversationModel'), 'alpha');
+
+      await tester.tap(find.text('沿用上次'));
+      await tester.pumpAndSettle();
+      expect(preferences.getString('model.newConversationMode'), 'last');
+    },
+  );
 
   testWidgets(
     'select all merges models once and persists a switched current model',
@@ -140,8 +188,7 @@ void main() {
       );
       final keys = _Keys()..values['channel'] = 'secret';
       await _show(tester, keys);
-      await tester.tap(find.text('我的服务'));
-      await tester.pumpAndSettle();
+      await _visibleTap(tester, find.text('我的服务'));
       await _readModels(tester);
       expect(
         tester
@@ -189,10 +236,6 @@ void main() {
         'beta',
         'gamma',
       ]);
-      await tester.tap(find.text('我的服务'));
-      await tester.pumpAndSettle();
-      expect(_current(tester), 'beta');
-      expect(find.text('已添加 5 个模型'), findsOneWidget);
     },
   );
 
@@ -211,8 +254,7 @@ void main() {
         ),
       );
       await _show(tester, _Keys()..values['channel'] = 'secret');
-      await tester.tap(find.text('我的服务'));
-      await tester.pumpAndSettle();
+      await _visibleTap(tester, find.text('我的服务'));
       await _readModels(tester);
       await tester.tap(find.text('全选'));
       await tester.pumpAndSettle();

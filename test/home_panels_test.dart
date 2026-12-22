@@ -2,6 +2,7 @@ import 'package:dragonbone/main.dart';
 import 'package:dragonbone/home_panels.dart';
 import 'package:dragonbone/chat_session_store.dart';
 import 'package:dragonbone/chat_history_store.dart';
+import 'package:dragonbone/model_profile_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -77,6 +78,48 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('fixed default only binds newly created sessions', (
+    tester,
+  ) async {
+    final profiles = await ModelProfileStore.open();
+    await profiles.saveProfile(
+      const ModelProfile(
+        id: 'last-used',
+        label: '最近使用',
+        protocol: 'openai',
+        endpoint: 'https://last.example/v1',
+        model: 'alpha',
+      ),
+    );
+    await profiles.saveProfile(
+      const ModelProfile(
+        id: 'pinned',
+        label: '固定默认',
+        protocol: 'openai',
+        endpoint: 'https://fixed.example/v1',
+        model: 'beta',
+      ),
+    );
+    await profiles.selectProfile('last-used');
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString('model.newConversationMode', 'fixed');
+    await preferences.setString('model.newConversationProfileId', 'pinned');
+    await preferences.setString('model.newConversationModel', 'beta');
+    const sessions = ChatSessionStore();
+    await open(tester, sessionStore: sessions);
+    final original = (await sessions.load()).current!;
+    expect(original.profileId, 'last-used');
+
+    await tester.tap(find.byTooltip('新对话'));
+    await tester.pumpAndSettle();
+    final snapshot = await sessions.load();
+    expect(snapshot.sessions, hasLength(2));
+    expect(snapshot.current!.profileId, 'pinned');
+    expect(snapshot.current!.model, 'beta');
+    expect(snapshot.sessions.first.profileId, 'last-used');
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'expanded history switches the main chat without mixing messages',
@@ -369,6 +412,60 @@ void main() {
     await tester.pumpAndSettle();
     expect(drawer, findsNothing);
     expect(tester.getTopLeft(find.text('内容 5')).dy, lessThan(350));
+    expect(tester.takeException(), isNull);
+  });
+
+  test(
+    'drawer geometry accounts for asymmetric insets and clamps progress',
+    () {
+      final left = PanelGeometry.forViewport(
+        viewport: const Size(360, 760),
+        safeInsets: const EdgeInsets.fromLTRB(20, 0, 40, 0),
+        details: true,
+      );
+      final right = PanelGeometry.forViewport(
+        viewport: const Size(360, 760),
+        safeInsets: const EdgeInsets.fromLTRB(20, 0, 40, 0),
+        details: false,
+      );
+      expect(left.width, 262);
+      expect(left.travel, 310);
+      expect(right.travel, 290);
+      expect(left.translation(details: true, progress: 0), -310);
+      expect(left.translation(details: true, progress: 1), 0);
+      expect(left.translation(details: true, progress: 2), 0);
+      expect(right.translation(details: false, progress: -1), 290);
+    },
+  );
+
+  testWidgets('disabled animations settle both sides immediately', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 760));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final key = GlobalKey<PanelSwipeState>();
+    var actions = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: child!,
+        ),
+        home: PanelSwipe(
+          key: key,
+          onAction: (_) => actions++,
+          child: const Scaffold(body: Text('Chat')),
+        ),
+      ),
+    );
+    key.currentState!.open(false);
+    await tester.pump();
+    expect(drawer, findsOneWidget);
+    expect(tester.getTopRight(drawer).dx, closeTo(352, 1));
+    key.currentState!.close();
+    await tester.pump();
+    expect(drawer, findsNothing);
+    expect(actions, 0);
     expect(tester.takeException(), isNull);
   });
 }
