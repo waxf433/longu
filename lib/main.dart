@@ -24,6 +24,7 @@ import 'pet_settings.dart';
 import 'permission_settings.dart';
 import 'home_panels.dart';
 import 'root_settings.dart';
+import 'linux_settings.dart';
 import 'settings_ui.dart';
 import 'voice_controller.dart';
 import 'voice_call.dart';
@@ -2649,9 +2650,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       if (_matches('linux 环境chroot'))
                         _SettingsEntry(
                           icon: Icons.terminal_rounded,
-                          title: '本机引擎',
-                          subtitle: 'Root chroot、手动挂载与本机任务',
-                          status: '等待受控后端',
+                          title: 'Linux 环境',
+                          subtitle: 'Alpine rootfs、chroot 与终端任务',
+                          status: '可管理',
                           onTap: () => _openDetail(context, 'Linux 环境'),
                         ),
                       if (_matches('关于版本许可'))
@@ -2877,30 +2878,16 @@ class SettingsDetailScreen extends StatelessWidget {
     if (title == '在线模型') return const ModelSettingsScreen();
     if (title == '人格与记忆') return const PersonaSettingsScreen();
     if (title == 'Root / Sui') return const RootSettingsScreen();
+    if (title == 'Linux 环境') return const LinuxSettingsScreen();
     final isAbout = title == '关于';
-    final linuxStatus = title == 'Linux 环境';
     return SettingsPageFrame(
       title: title,
       children: [
         SettingsGroup(
-          title: isAbout
-              ? '龙骨 · Dragonbone'
-              : linuxStatus
-              ? '本机 Linux 引擎'
-              : '$title尚未接入',
-          icon: isAbout
-              ? Icons.info_outline_rounded
-              : linuxStatus
-              ? Icons.terminal_rounded
-              : Icons.tune_rounded,
+          title: isAbout ? '龙骨 · Dragonbone' : '$title尚未接入',
+          icon: isAbout ? Icons.info_outline_rounded : Icons.tune_rounded,
           children: [
-            Text(
-              isAbout
-                  ? '独立的 Android 桌宠与 AI 助手。'
-                  : linuxStatus
-                  ? 'Dragonbone 尚未接入 Root chroot 管理，因此无法确认引擎是否已安装或运行；启动时不会伪报引擎状态，也不会自动调用 su。接入后会默认不挂载 Android 用户目录，并逐项显示手动挂载范围。'
-                  : '该功能尚未启用；不会在后台索取相关权限。',
-            ),
+            Text(isAbout ? '独立的 Android 桌宠与 AI 助手。' : '该功能尚未启用；不会在后台索取相关权限。'),
           ],
         ),
         if (isAbout) ...[
@@ -2909,7 +2896,7 @@ class SettingsDetailScreen extends StatelessWidget {
             icon: Icons.tag_rounded,
             title: '版本',
             detail: '$_appVersion ($_appBuildNumber) · Android ARM64',
-            tag: '阶段 C',
+            tag: '阶段 D',
           ),
           const SizedBox(height: 10),
           const _InfoCard(

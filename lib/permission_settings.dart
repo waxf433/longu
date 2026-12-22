@@ -208,7 +208,7 @@ class _PermissionSettingsScreenState extends State<PermissionSettingsScreen>
         icon: Icons.extension_outlined,
         children: [
           Text(
-            'Sui/Shizuku、Linux 环境和后台语音唤醒尚未接入；Root 检查只在设置 → Root / Sui 中手动发起，不会在后台请求授权。',
+            'Sui/Shizuku 和后台语音唤醒尚未接入；Root 检查与 chroot 启动只在对应设置页手动发起，不会在后台请求授权。',
           ),
         ],
       ),

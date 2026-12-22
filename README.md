@@ -1,23 +1,23 @@
 # 龙骨 · Dragonbone
 
-面向 Android ARM64 Root 手机的独立 AI 桌宠，由 Flutter 和 Kotlin 构建。当前包含龙骨首页、自定义图片外观、悬浮桌宠自由活动与本地互动、在线模型协议配置、流式聊天与独立会话、手动语音输入和回复朗读、人格与记忆设置，以及阶段 C 的 Root 环境检测与受控只读检查。
+面向 Android ARM64 Root 手机的独立 AI 桌宠，由 Flutter 和 Kotlin 构建。当前包含龙骨首页、自定义图片外观、悬浮桌宠自由活动与本地互动、在线模型协议配置、流式聊天与独立会话、手动语音输入和回复朗读、人格与记忆设置、阶段 C 的 Root 检测，以及阶段 D 的 Alpine rootfs 下载/校验/安装、最小挂载 chroot、手动终端与 Git 工具（模型工具调用尚未接入）。
 
 ## 架构
 
 - Flutter：桌宠首页、在线模型设置与对话、人格和记忆设置、Root/Sui、Linux 环境和权限界面。
-- Kotlin：Android 悬浮窗入口和生命周期；阶段 C 新增最小 Root broker，后续承接前台麦克风服务及 Sui 桥接。
-- API Key 使用 Android Keystore 支持的安全存储；模型地址、型号和人格资料保存在本机偏好中。最近一段对话的文字保存在本机，可恢复和清空；图片附件只在页面内存中保留。
+- Kotlin：Android 悬浮窗入口和生命周期；阶段 C 的最小 Root broker；阶段 D 的 Linux bridge（rootfs 解压安装、最小挂载 chroot 启动与降权命令执行）；后续承接前台麦克风服务及 Sui 桥接。
+- API Key 使用 Android Keystore 支持的安全存储；模型地址、型号和人格资料保存在本机偏好中。独立会话的文字保存在本机，可切换、恢复和清空；图片附件只在页面内存中保留。
 - 已接入 OpenAI Chat Completions 兼容、Anthropic Messages、Google Gemini generateContent 和 Ollama 原生 `/api/chat` 协议，并支持多渠道保存和切换。OpenAI 兼容协议可用于实现兼容 API 的 DeepSeek、Qwen 等服务；具体参数支持仍由服务商决定。
 - 聊天可附带图片；支持的视觉模型由服务端型号决定。图片只在当前会话内存中保留，并随请求发送至用户配置的服务端。
-- 尚未实现语音唤醒、任意 Root shell、chroot 或自动文件挂载。Root 环境检测与固定只读检查已接入，边界见下文。
+- 尚未实现语音唤醒、任意 Root shell、Android 用户目录挂载和模型工具调用。Root 检测与 chroot 环境已接入，边界见下文。
 - Android 悬浮窗在设置 → 权限管理中打开系统授权页。桌宠默认开启：已有授权时打开 App 自动显示，首次授权返回后自动显示；手动关闭会记住选择，不在恢复前台时强制重开。未授权时首页仅提示前往设置；网页预览不提供该能力。
 
 ## 分阶段计划
 
 1. **A · 已完成**：独立 Android 工程、龙骨首页、悬浮桌宠基础入口。
 2. **B · 部分完成**：多协议模型、流式输出、手动语音输入/朗读、人格与记忆、独立会话已接入；后台语音唤醒尚未实现。
-3. **C · 当前**：KernelSU/Root 管理器检测、Root 权限界面和最小受控 Root broker（仅固定只读检查）；任意 Root shell 与系统操作未开放。
-4. **D**：ARM64 Linux rootfs 校验安装、受控 chroot、Git 和终端任务。
+3. **C · 已完成**：KernelSU/Root 管理器检测、Root 权限界面和最小受控 Root broker（仅固定只读检查）；任意 Root shell 与系统操作未开放。
+4. **D · 当前**：ARM64 Alpine rootfs 下载/校验/安装/更新/卸载、最小挂载 chroot、降权终端任务与 Git 工具；模型工具调用待接入。
 5. **E–G**：手动挂载边界、可选 Sui/Shizuku 手机工具、角色包导入。
 6. **H**：真机验证、诊断、性能优化和清理。
 
@@ -34,7 +34,7 @@ flutter build apk --release
 
 ## 数据、权限与恢复
 
-模型渠道地址、型号和名称、人格名字/性格/称呼/长期记忆保存在本机偏好。每个渠道的 API Key 独立保存在 Android 安全存储；Android 备份已关闭，避免恢复加密偏好后缺少原 Keystore 密钥。独立会话保存在 `chat.sessions.v2` 偏好：最多 50 个会话、总量 2 MiB，每个会话最多 200 条消息；超限按更新时间保留并报告保存失败，不静默丢弃当前会话。首次升级从旧的 `chat.history.v1` 无损迁移，旧键只在新记录写入成功后移除。会话记录包含消息文字、图片数量、中断状态、会话标题及当前会话的渠道/模型绑定；聊天附件的原图和 base64 不落盘，恢复时明确提示未保存，不作为图片重新发送。清除当前会话与清除长期记忆分开操作，保留草稿、模型、人格与记忆。自定义宠物图片单独保存在 App 私有文件 `pet_custom.png`，外观、位置和互动计数保存在独立的 `pet_appearance` 偏好；更换图片或恢复默认不删除人格、渠道与长期记忆。Root 检查结果只保留在当前页面内存中，不写入偏好、日志或模型上下文；应用不新增危险权限，manifest 仅增加对四个 Root 管理器包名的可见性查询。关闭 App 服务会移除悬浮窗。系统授权页由 Android 管理，可在系统“特殊应用权限”中撤销。尚未实现 Linux rootfs、挂载项和数据导出。
+模型渠道地址、型号和名称、人格名字/性格/称呼/长期记忆保存在本机偏好。每个渠道的 API Key 独立保存在 Android 安全存储；Android 备份已关闭，避免恢复加密偏好后缺少原 Keystore 密钥。独立会话保存在 `chat.sessions.v2` 偏好：最多 50 个会话、总量 2 MiB，每个会话最多 200 条消息；超限按更新时间保留并报告保存失败，不静默丢弃当前会话。首次升级从旧的 `chat.history.v1` 无损迁移，旧键只在新记录写入成功后移除。会话记录包含消息文字、图片数量、中断状态、会话标题及当前会话的渠道/模型绑定；聊天附件的原图和 base64 不落盘，恢复时明确提示未保存，不作为图片重新发送。清除当前会话与清除长期记忆分开操作，保留草稿、模型、人格与记忆。自定义宠物图片单独保存在 App 私有文件 `pet_custom.png`，外观、位置和互动计数保存在独立的 `pet_appearance` 偏好；更换图片或恢复默认不删除人格、渠道与长期记忆。Root 检查结果只保留在当前页面内存中，不写入偏好、日志或模型上下文；应用不新增危险权限，manifest 仅增加对四个 Root 管理器包名的可见性查询。Linux 环境数据位于应用私有 `files/linux/`：`rootfs/`（解压后的 Alpine）、`projects/`（项目目录，更新 rootfs 保留）、`downloads/`（下载缓存）；元数据在 `rootfs/etc/dragonbone-rootfs.properties`。任务记录在独立偏好 `linux.tasks.v1`（最多 20 条，输出截断，URL 用户信息脱敏，可清空），不写入人格、对话或长期记忆。关闭 App 服务会移除悬浮窗。系统授权页由 Android 管理，可在系统“特殊应用权限”中撤销。尚未实现 Android 挂载项和数据导出。
 
 ## 宠物与悬浮互动
 
@@ -99,6 +99,18 @@ Root broker 是 Kotlin 侧独立通道 `com.longu.ll/root`，Flutter 只能调�
 
 当前实现与测试：Dart 侧有解析和确认/超时/不可用/忙碌状态测试；原生 `RootRulesTest` 覆盖 UID 分类、拒绝、超时、不可用、输出清理与截断、管理器列表和固定命令。KernelSU/其他管理器的真实授权弹窗、拒绝、超时、包可见性、实际 ABI 和 su 路径仍需在对应 Root 真机验证；模拟器、网页预览或本地 JVM 测试不能证明设备 Root 行为。Root 检查未在真机上执行过。
 
+## 本机 Linux 环境（阶段 D）
+
+设置 → Linux 环境 管理应用私有的 ARM64 Alpine Linux 环境。当前固定 Alpine minirootfs **3.25.1 / aarch64**（官方镜像 `dl-cdn.alpinelinux.org`，压缩包约 3.9 MiB，SHA-256 `ec3045bc27d4fdb0a6f4405f7f8a71058477832225c03f853f062e949d442964`）。首次下载前会展示来源、文件、大小、校验值和影响并再次确认；下载支持暂停/继续（HTTP Range 断点续传）和进度显示。下载文件保存在应用私有 `files/linux/downloads/`，完成后再由原生层重新计算 SHA-256，校验失败不会替换现有环境。rootfs 解压到 `files/linux/rootfs/`，项目目录单独放在 `files/linux/projects/`，因此更新/重装 rootfs 不会删除用户项目。卸载前会列出将删除的 rootfs、下载缓存和可选的项目目录，并确认；对话、人格、记忆、模型配置和 Root 授权不受影响。
+
+chroot 检查会通过 `su` 运行固定只读命令，确认 Root、ARM64 以及 `chroot`、`mount`、`umount` 可用；每次执行任务前也会先展示完整命令、工作目录、影响与风险提示。启动 chroot 时 Root 只用于挂载和 chroot 启动，命令通过 rootfs 内的 BusyBox `su` 降权为应用 UID（用户 `dragon`，即本应用的 UID）运行，不保留 Root 身份。最小挂载清单：`/proc`（进程信息）、`/tmp`（tmpfs 临时文件）、`/dev/null`、`/dev/zero`、`/dev/random`、`/dev/urandom`（单设备绑定）、`/home/dragon/projects`（绑定应用内部项目目录）。**不挂载 Android 用户目录、`/data`、`/storage` 或系统目录**；Android 路径挂载属于阶段 E，需用户逐项手动添加。chroot 不是安全沙箱；`/proc` 会暴露进程信息，应用 UID 仍能访问本应用私有数据，配置错误或内核漏洞可能影响主机。
+
+终端任务会显示工作目录、完整命令、运行中/成功/失败/已取消/结果未知状态、输出、退出码、是否经过 Root 与挂载项；可取消任务。取消后如果无法确认进程结束，会显示结果未知且不会自动重试；超时/取消/失败都不会自动重放命令。命令风险检查会提示删除/覆盖、递归权限修改、包安装、系统配置、Git 写操作、网络访问和提权/挂载尝试，但这些只是提示，本地确认和执行器才是强制边界。Git 工具提供状态、差异、暂存差异、日志、分支、远程查看、新建/切换分支、提交、推送和新建项目；分支/提交/推送等写操作先确认，提交会暂存当前项目全部改动（`git add -A`），推送前必须先“查看远程”并在确认框中显示目标远程。输出中的 URL 用户信息会脱敏为 `***` 后显示和保存；不要把令牌放进命令或远程 URL。任务记录保存在独立偏好 `linux.tasks.v1`（最多 20 条，输出截断），不写入人格/对话/长期记忆，也不会自动发给模型；页面可清空。
+
+rootfs 安装时会在 rootfs 内写入 `dragon` 用户（UID/GID 为应用 UID）和 `/etc/resolv.conf`（优先读取 Android `net.dns1-4`，取不到时使用 `1.1.1.1` / `8.8.8.8`），chroot 共享手机网络。rootfs 内的包管理器（如 `apk add`）只影响该 rootfs。模型工具调用尚未接入，当前终端和 Git 操作在 Linux 环境页面手动发起；`LinuxTaskController` 与风险/确认接口已为后续工具调用准备。详细架构、挂载表与真机清单见 [Linux 环境与 chroot](docs/root-chroot.md)。
+
+测试：Dart `test/linux_environment_test.dart`（目录元数据、下载暂停/续传/大小不符/HTTP 错误/不完整、存储与 ABI 检查、安装失败保留环境、卸载）、`test/linux_tasks_test.dart`（流式输出、工作目录/命令校验、取消与结果未知、不自动重试、输出上限与持久化、风险识别、Git 命令构造与凭据脱敏）、`test/linux_settings_test.dart`（下载确认与暂停/继续、卸载确认、chroot 检查、终端确认/取消、Git 远程与推送确认、大字号窄屏）。原生 `RootfsTarTest` 覆盖 tar/PAX/GNU 长路径、路径穿越与 symlink 穿越拒绝、设备节点跳过、校验和、截断与大小限制；`ChrootRulesTest` 覆盖引号转义、工作目录限制、最小挂载包装脚本、注入尝试、支持检查解析与清理脚本。
+
 ## 构建环境
 
 项目使用 Flutter 3.47.7、Java 17、Android Gradle Plugin 9.1.0、Kotlin 2.4.0、Gradle 9.3.1 和 Android API 36。Linux/macOS/Windows 构建机还需要安装与主机系统匹配的 Android SDK Command-line Tools、API 36、Build Tools 36.0.0，并设置 `ANDROID_HOME`。本仓库不提交 SDK、JDK 或本地 `android/local.properties`。
@@ -119,11 +131,12 @@ flutter test
 flutter build apk --debug
 ```
 
-Ubuntu 手机 proot 环境可以装 Java 17 和 Ubuntu 提供的 ARM64 SDK 基础工具，但官方最新 SDK 管理器入口和 Google build-tools 面向 x86_64，Ubuntu SDK 平台最高为 API 23；Flutter 3.47.7 要求 API 36。这个设备不能直接运行完整 Android 打包工具链。推荐通过上述 GitHub Actions x86_64 runner 构建 APK；本机仍能运行 Flutter 分析、widget 测试和 Web 预览，原生单测由 CI 的 `:app:testDebugUnitTest` 执行。
+Ubuntu 手机 proot 环境可以装 Java 17 和 Ubuntu 提供的 ARM64 SDK 基础工具，但官方最新 SDK 管理器入口和 Google build-tools 面向 x86_64，Ubuntu SDK 平台最高为 API 23；Flutter 3.47.7 要求 API 36。这个设备不能直接运行完整 Android 打包工具链。推荐通过上述 GitHub Actions x86_64 runner 构建 APK；本机仍能运行 Flutter 分析、widget 测试和 Web 预览，原生单测由 CI 的 `:app:testDebugUnitTest` 执行（含 `RootRulesTest`、`RootfsTarTest`、`ChrootRulesTest`）。
 
 ## 开源依赖评估
 
-- [libsu](https://github.com/topjohnwu/libsu)：Apache-2.0，提供 Root shell 与 Root service API；适合后续需要更完整 Root 操作时评估。加入前应保留许可证、版权声明和上游 NOTICE（如所用版本提供）。阶段 C 的 Root 检查只运行固定 `su` 命令，未引入 libsu。
+- [libsu](https://github.com/topjohnwu/libsu)：Apache-2.0，提供 Root shell 与 Root service API；适合后续需要更完整 Root 操作时评估。加入前应保留许可证、版权声明和上游 NOTICE（如所用版本提供）。阶段 C/D 只运行固定 `su` 命令与 chroot 包装脚本，未引入 libsu。
 - [Shizuku API](https://github.com/RikkaApps/Shizuku-API)：MIT，提供 Shizuku/Sui binder 和权限 API；适合后续可选系统操作通道。需保留 MIT 版权与许可文本，并按文档分别展示 shell/ADB 与 Root 身份。当前没有引入，因为 Sui/Shizuku 在阶段 F。
+- Alpine Linux minirootfs 由用户在应用内确认后从官方镜像下载，不随 APK 分发；rootfs 内各软件包遵循其各自许可证，应用未复制第三方源码。本阶段未新增 Dart 或 Android 第三方依赖。
 
 没有复制第三方应用源码或外部角色素材。当前首屏以 ColorOS 常见的宽松圆角卡片、浅色渐层和紧凑状态标签为视觉参考，组件、文案和图标排布均为本项目实现；未使用 OPPO/ColorOS 商标、专有字体或界面资源。
