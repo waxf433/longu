@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -44,7 +45,14 @@ const _appBuildNumber = String.fromEnvironment(
   defaultValue: 'local',
 );
 
-void main() => runApp(const DragonboneApp());
+void main() {
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks([
+      '大肥鱼桌宠 · 1190fasheqi/dafeiyu-pet',
+    ], await rootBundle.loadString('assets/pets/dafeiyu/LICENSE'));
+  });
+  runApp(const DragonboneApp());
+}
 
 class DragonboneApp extends StatefulWidget {
   const DragonboneApp({super.key});
@@ -3104,6 +3112,16 @@ class SettingsDetailScreen extends StatelessWidget {
             detail: '在设置的权限管理中按需开启悬浮窗；其他权限按功能使用时处理',
             tag: '按需授权',
           ),
+          const SizedBox(height: 10),
+          const Text(
+            '默认形象：DeepSeek 大肥鱼（社区二创）\n素材来源：1190fasheqi/dafeiyu-pet · MIT\n非 DeepSeek 官方产品或授权背书。',
+          ),
+          TextButton.icon(
+            onPressed: () =>
+                showLicensePage(context: context, applicationName: '龙骨'),
+            icon: const Icon(Icons.description_outlined),
+            label: const Text('开源许可'),
+          ),
         ],
       ],
     );
@@ -4415,12 +4433,12 @@ class _DragonboneAvatar extends StatelessWidget {
     ),
     clipBehavior: Clip.antiAlias,
     child: imageBytes == null
-        ? Image.asset('assets/images/dragonbone_icon.jpg', fit: BoxFit.contain)
+        ? Image.asset('assets/pets/dafeiyu/front.png', fit: BoxFit.contain)
         : Image.memory(
             imageBytes!,
             fit: BoxFit.contain,
             errorBuilder: (_, error, stack) =>
-                Image.asset('assets/images/dragonbone_icon.jpg'),
+                Image.asset('assets/pets/dafeiyu/front.png'),
           ),
   );
 }

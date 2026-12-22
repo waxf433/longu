@@ -212,7 +212,9 @@ class FloatingPetService : Service() {
         // Initialize pause before load: a service created while screen-off must not start decoding.
         player.setPaused(destroyed || !screenOn)
         player.setFacing(facing)
-        val pack = PetPackStore.active(this)
+        val pack = PetPackStore.active(this) ?: if (state["usingDefaultImage"] == true) {
+            try { BuiltinPetStore.pack(this) } catch (_: Exception) { null }
+        } else null
         val bytes = if (pack == null) state["imageBytes"] as? ByteArray else null
         val changed = !imageInitialized || pack?.token != imageToken ||
             (pack == null && !(bytes?.contentEquals(imageBytes) ?: (imageBytes == null)))
@@ -220,7 +222,7 @@ class FloatingPetService : Service() {
             if (view.drawable == null && pack != null) {
                 // A visible baseline while the first asynchronous frame is loading.
                 try {
-                    assets.open("flutter_assets/assets/images/dragonbone_icon.jpg").use { view.setImageBitmap(BitmapFactory.decodeStream(it)) }
+                    assets.open("flutter_assets/assets/pets/dafeiyu/front.png").use { view.setImageBitmap(BitmapFactory.decodeStream(it)) }
                 } catch (_: Exception) { view.setImageResource(android.R.drawable.ic_menu_view) }
             }
             player.load(pack)

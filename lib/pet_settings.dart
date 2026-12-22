@@ -8,7 +8,7 @@ import 'pet_pack_animation.dart';
 import 'settings_ui.dart';
 
 const _petChannelName = 'com.longu.ll/pet';
-const _defaultPetAsset = 'assets/images/dragonbone_icon.jpg';
+const _defaultPetAsset = 'assets/pets/dafeiyu/front.png';
 
 /// The state shared by the Flutter pet UI and the native floating-pet service.
 class PetState {
@@ -24,6 +24,7 @@ class PetState {
     this.feedCount = 0,
     this.message = '',
     this.petPack,
+    this.usingDefaultImage = true,
   }) : frameRate = frameRate < 15 ? 15 : (frameRate > 120 ? 120 : frameRate);
 
   final bool enabled;
@@ -37,6 +38,7 @@ class PetState {
   final int feedCount;
   final String message;
   final Map<String, Object?>? petPack;
+  final bool usingDefaultImage;
 
   PetState copyWith({
     bool? enabled,
@@ -52,6 +54,7 @@ class PetState {
     String? message,
     Map<String, Object?>? petPack,
     bool clearPetPack = false,
+    bool? usingDefaultImage,
   }) {
     return PetState(
       enabled: enabled ?? this.enabled,
@@ -65,6 +68,7 @@ class PetState {
       feedCount: (feedCount ?? this.feedCount).clamp(0, 1 << 31),
       message: message ?? this.message,
       petPack: clearPetPack ? null : (petPack ?? this.petPack),
+      usingDefaultImage: usingDefaultImage ?? this.usingDefaultImage,
     );
   }
 
@@ -80,6 +84,7 @@ class PetState {
     'feedCount': feedCount,
     'message': message,
     'petPack': petPack,
+    'usingDefaultImage': usingDefaultImage,
   };
 
   factory PetState.fromMap(Object? value) {
@@ -99,6 +104,9 @@ class PetState {
     final rawFeedCount = value['feedCount'];
     return PetState(
       enabled: value['enabled'] == true,
+      usingDefaultImage: value['usingDefaultImage'] is bool
+          ? value['usingDefaultImage'] as bool
+          : value['imageBytes'] == null && value['petPack'] == null,
       imageBytes: image,
       size: _clampSize(rawSize is num ? rawSize.toInt() : 80),
       fit: _validFit(
@@ -1096,7 +1104,10 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                           Text(
                             _pendingImage != null
                                 ? '待确认的新外观'
-                                : _state.petPack?['name'] as String? ?? '龙骨',
+                                : _state.petPack?['name'] as String? ??
+                                      (_state.usingDefaultImage
+                                          ? 'DeepSeek 大肥鱼'
+                                          : '自定义图片'),
                             textAlign: TextAlign.center,
                             style: Theme.of(pageContext).textTheme.titleLarge
                                 ?.copyWith(fontWeight: FontWeight.w700),
@@ -1111,7 +1122,9 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                                 visualDensity: VisualDensity.compact,
                                 label: Text(
                                   _state.petPack == null
-                                      ? '静态外观'
+                                      ? (_state.usingDefaultImage
+                                            ? '内置三视图'
+                                            : '静态外观')
                                       : _packFormatLabel(
                                           _state.petPack?['format'],
                                         ),
@@ -1183,7 +1196,9 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                         children: [
                           Text(
                             _state.petPack == null
-                                ? '当前使用静态外观'
+                                ? (_state.usingDefaultImage
+                                      ? '当前使用内置 DeepSeek 大肥鱼'
+                                      : '当前使用静态外观')
                                 : '当前角色包：${_state.petPack!['name']}',
                           ),
                           const SizedBox(height: 8),

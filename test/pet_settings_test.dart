@@ -59,6 +59,11 @@ class _FakeController extends PetController {
       imageBytes: imageBytes,
       clearImage: resetImage == true,
       clearPetPack: imageBytes != null || resetImage == true,
+      usingDefaultImage: resetImage == true
+          ? true
+          : imageBytes != null
+          ? false
+          : null,
       size: size,
       fit: fit,
       longPressMenu: longPressMenu,
@@ -325,6 +330,45 @@ Future<void> _openPack(WidgetTester tester) async {
 }
 
 void main() {
+  test(
+    'native default choice survives state edits without replacing custom pets',
+    () {
+      final builtIn = PetState.fromMap({'usingDefaultImage': true});
+      expect(builtIn.copyWith(size: 96).usingDefaultImage, isTrue);
+      final custom = PetState.fromMap({
+        'usingDefaultImage': false,
+        'imageBytes': Uint8List(1),
+      });
+      expect(
+        PetState.fromMap(custom.copyWith(frameRate: 90).toMap())
+            .usingDefaultImage,
+        isFalse,
+      );
+      final imported = PetState.fromMap({
+        'usingDefaultImage': false,
+        'petPack': {'name': '我的角色'},
+      });
+      expect(imported.petPack?['name'], '我的角色');
+      expect(imported.usingDefaultImage, isFalse);
+    },
+  );
+
+  testWidgets('fresh pet settings show the bundled fat-fish identity', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_screen(controller: _FakeController()));
+    await tester.pumpAndSettle();
+    expect(find.text('DeepSeek 大肥鱼'), findsOneWidget);
+    expect(find.text('内置三视图'), findsOneWidget);
+    final image = await tester.runAsync(() async {
+      final data = await rootBundle.load('assets/pets/dafeiyu/front.png');
+      return decodeImageFromList(data.buffer.asUint8List());
+    });
+    expect(image!.width, 229);
+    expect(image.height, 306);
+    image.dispose();
+  });
+
   test(
     'library channel preserves opaque identities and image source',
     () async {
@@ -1165,8 +1209,8 @@ void main() {
     expect(pet.state.petCount, 7);
     expect(pet.state.feedCount, 3);
     expect(pet.state.frameRate, 120);
-    await _scrollTo(tester, find.text('当前使用静态外观'), -120);
-    expect(find.text('当前使用静态外观'), findsOneWidget);
+    await _scrollTo(tester, find.text('当前使用内置 DeepSeek 大肥鱼'), -120);
+    expect(find.text('当前使用内置 DeepSeek 大肥鱼'), findsOneWidget);
   });
 
   for (final reset in [false, true]) {
@@ -1210,7 +1254,9 @@ void main() {
         expect(pet.state.petCount, 7);
         expect(pet.lastSave!['frameRate'], 120);
         expect(pet.state.frameRate, 120);
-        final current = find.text(reset ? '当前使用静态外观' : '当前角色包：自定义图片');
+        final current = find.text(
+          reset ? '当前使用内置 DeepSeek 大肥鱼' : '当前角色包：自定义图片',
+        );
         await _scrollTo(tester, current, 120);
         expect(current, findsOneWidget);
       },

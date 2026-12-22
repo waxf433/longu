@@ -20,6 +20,8 @@ object PetAppearanceStore {
         mapOf(
             "enabled" to enabled,
             "manuallyClosed" to prefs.getBoolean("manuallyClosed", false),
+            "usingDefaultImage" to (PetPackStore.active(context) == null &&
+                (prefs.getBoolean("useDefaultImage", false) || !customImageFile(context).isFile)),
             "imageBytes" to loadImageBytes(context),
             "petPack" to PetPackStore.active(context)?.metadata(),
             "size" to prefs.getInt("size", DEFAULT_SIZE).coerceIn(48, 128),
@@ -130,7 +132,7 @@ object PetAppearanceStore {
             }
         }
         return try {
-            context.assets.open("flutter_assets/assets/images/dragonbone_icon.jpg").use { it.readBytes() }
+            context.assets.open("flutter_assets/assets/pets/dafeiyu/front.png").use { it.readBytes() }
         } catch (_: Exception) {
             null
         }
