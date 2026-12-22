@@ -1019,6 +1019,11 @@ class _ChatScreenState extends State<ChatScreen>
     if (!mounted || confirmed != true || !identical(_failedAttempt, attempt)) {
       return;
     }
+    _messages.removeWhere(
+      (message) =>
+          identical(message, attempt.outgoing) ||
+          identical(message.trace, attempt.trace),
+    );
     setState(() {
       _failedAttempt = null;
       if (attempt.voiceText == null) {
@@ -1059,6 +1064,7 @@ class _ChatScreenState extends State<ChatScreen>
       _cancellation?.cancel();
       _cancellation = null;
       _settleInterruptedTurn(restoreDraft: false);
+      _failedAttempt = null;
       final newSessionModel = await _newSessionModel();
       if (!mounted) return;
       final created = await store.create(
@@ -1128,6 +1134,7 @@ class _ChatScreenState extends State<ChatScreen>
       await store.select(id);
       if (!mounted || epoch != _historyEpoch) return;
       setState(() {
+        _failedAttempt = null;
         _sessionId = target.id;
         _messages
           ..clear()
