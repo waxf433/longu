@@ -3,6 +3,9 @@ package com.longu.ll
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -65,13 +68,26 @@ object PetPackStore {
             PetPackArchive.copyZip(input, zip)
             val contents = PetPackArchive.scan(zip)
             val warnings = mutableListOf<String>()
+            var shimejiLayout: PetFrameLayout.Canvas? = null
+            val shimejiSources = mutableMapOf<Pair<String, PetFrameLayout.Anchor?>, PetFrameLayout.Source>()
             val manifest = if (contents.format == "shimeji") {
                 val parsed = PetPackShimeji.parse(contents)
                 warnings.addAll(parsed.warnings)
+                val variants = parsed.animations.values.flatten().map { it.path to it.anchor }.distinct()
+                require(variants.size <= 256) { "Shimeji pack exceeds 256 image/anchor variants" }
+                val bounds = mutableMapOf<String, Pair<Int, Int>>()
+                for ((path, anchor) in variants) {
+                    val size = bounds.getOrPut(path) { imageBounds(contents.images.getValue(path)).let { it.outWidth to it.outHeight } }
+                    shimejiSources[path to anchor] = PetFrameLayout.Source(size.first, size.second, anchor)
+                }
+                shimejiLayout = PetFrameLayout.plan(shimejiSources.values)
+                warnings.add("静态 ImageAnchor 已按统一画布对齐；未指定时使用图片底部中心。Shimeji 朝左原图已转换为龙骨朝右基准")
                 val actions = JSONObject()
                 parsed.animations.forEach { (action, frames) ->
                     actions.put(action, JSONArray().apply { frames.forEach {
-                        put(JSONObject().put("file", it.path).put("durationMs", it.durationMs))
+                        put(JSONObject().put("file", it.path).put("durationMs", it.durationMs).apply {
+                            it.anchor?.let { anchor -> put("anchorX", anchor.x).put("anchorY", anchor.y) }
+                        })
                     } })
                 }
                 JSONObject().put("formatVersion", 1).put("name", contents.sourceName).put("animations", actions).toString().toByteArray(Charsets.UTF_8)
@@ -90,7 +106,8 @@ object PetPackStore {
             val animationsJson = json.optJSONObject("animations") ?: throw IllegalArgumentException("animations must be an object")
             requireKeys(animationsJson, PetPackRules.actions)
             val animations = linkedMapOf<String, List<Frame>>()
-            val normalized = linkedMapOf<String, File>()
+            val normalized = linkedMapOf<Pair<String, PetFrameLayout.Anchor?>, File>()
+            val usedPaths = mutableSetOf<String>()
             var normalizedBytes = 0L
             if (author == "未注明") warnings.add("作者未注明")
             if (license == "未注明") warnings.add("许可未注明；导入不代表已获授权")
@@ -101,16 +118,18 @@ object PetPackStore {
                 val frames = mutableListOf<Frame>()
                 for (index in 0 until array.length()) {
                     val frame = array.optJSONObject(index) ?: throw IllegalArgumentException("Invalid frame")
-                    requireKeys(frame, setOf("file", "durationMs"))
+                    requireKeys(frame, if (contents.format == "shimeji") setOf("file", "durationMs", "anchorX", "anchorY") else setOf("file", "durationMs"))
                     val path = frame.opt("file") as? String ?: throw IllegalArgumentException("Frame file is required")
                     require(PetPackRules.imagePath(path)) { "Invalid frame image path" }
                     val rawDuration = frame.opt("durationMs") as? Number
                         ?: throw IllegalArgumentException("Frame durationMs is required")
                     val duration = if (contents.format == "shimeji") PetPackRules.playbackDuration(rawDuration) else PetPackRules.duration(rawDuration)
-                    val image = normalized.getOrPut(path) {
+                    val anchor = if (frame.has("anchorX")) PetFrameLayout.Anchor(frame.getInt("anchorX"), frame.getInt("anchorY")) else null
+                    usedPaths.add(path)
+                    val image = normalized.getOrPut(path to anchor) {
                         val bytes = contents.images[path] ?: throw IllegalArgumentException("Missing frame image: $path")
                         val target = File(directory, "frame_${normalized.size}.png")
-                        if (normalizeImage(bytes, target)) warnings.add("图片已缩小至512像素以内：$path")
+                        if (normalizeImage(bytes, target, shimejiSources[path to anchor], shimejiLayout)) warnings.add("图片已缩小至512像素以内：$path")
                         normalizedBytes += target.length()
                         require(normalizedBytes <= PetPackRules.MAX_TOTAL_BYTES - PetPackRules.MAX_VALIDATED_BYTES) {
                             "Normalized pack exceeds 24 MB"
@@ -122,7 +141,7 @@ object PetPackStore {
                 animations[action] = frames
             }
             require(animations.containsKey("idle")) { "idle animation is required" }
-            if (contents.images.size > normalized.size) warnings.add("未使用的图片不会导入")
+            if (contents.images.size > usedPaths.size) warnings.add("未使用的图片不会导入")
             val pack = Pack(token, name, author, license, animations, contents.format)
             writePack(directory, pack)
             check(zip.canonicalFile.parentFile == directory.canonicalFile)
@@ -197,13 +216,19 @@ object PetPackStore {
         return value
     }
 
-    private fun normalizeImage(source: ByteArray, target: File): Boolean {
+    private fun imageBounds(source: ByteArray): BitmapFactory.Options {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(source, 0, source.size, bounds)
         require(bounds.outWidth in 1..32768 && bounds.outHeight in 1..32768) { "Invalid or excessive image dimensions" }
         require(bounds.outMimeType in setOf("image/png", "image/jpeg", "image/webp")) { "Unsupported encoded image" }
-        var sample = 1
-        while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) sample *= 2
+        return bounds
+    }
+
+    private fun normalizeImage(source: ByteArray, target: File,
+                               placement: PetFrameLayout.Source? = null, layout: PetFrameLayout.Canvas? = null): Boolean {
+        if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("Import cancelled")
+        val bounds = imageBounds(source)
+        val sample = PetFrameLayout.decodeSample(bounds.outWidth, bounds.outHeight)
         val bitmap = try {
             BitmapFactory.decodeByteArray(source, 0, source.size, BitmapFactory.Options().apply {
                 inSampleSize = sample
@@ -213,7 +238,21 @@ object PetPackStore {
             ?: throw IllegalArgumentException("Invalid frame image")
         try {
             require(bitmap.width <= 512 && bitmap.height <= 512) { "Decoded frame exceeds 512 pixels" }
-            target.outputStream().use { require(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Could not encode frame" } }
+            if (placement != null && layout != null) {
+                val aligned = try { Bitmap.createBitmap(layout.size, layout.size, Bitmap.Config.ARGB_8888) }
+                    catch (error: OutOfMemoryError) { throw IllegalArgumentException("Frame canvas cannot be allocated", error) }
+                try {
+                    val rect = layout.place(placement)
+                    val canvas = Canvas(aligned)
+                    // Shimeji's Image is the left-facing source; Dragonbone uses a right-facing baseline.
+                    canvas.scale(-1f, 1f, layout.size / 2f, layout.size / 2f)
+                    canvas.drawBitmap(bitmap, null, RectF(rect.left, rect.top, rect.left + rect.width, rect.top + rect.height),
+                        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    target.outputStream().use { require(aligned.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Could not encode aligned frame" } }
+                } finally { aligned.recycle() }
+            } else {
+                target.outputStream().use { require(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Could not encode frame" } }
+            }
             require(target.length() <= PetPackRules.MAX_FILE_BYTES) { "Normalized frame is too large" }
         } finally { bitmap.recycle() }
         return sample > 1

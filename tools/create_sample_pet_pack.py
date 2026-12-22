@@ -9,11 +9,13 @@ import zlib
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 
-def sprite(pose, phase):
-    width = height = 96
+def sprite(pose, phase, padding=0):
+    width = height = 96 + padding * 2
     pixels = bytearray(width * height * 4)
 
     def ellipse(cx, cy, rx, ry, color):
+        cx += padding
+        cy += padding
         for y in range(max(0, int(cy - ry)), min(height, int(cy + ry) + 1)):
             for x in range(max(0, int(cx - rx)), min(width, int(cx + rx) + 1)):
                 if ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1:
@@ -88,11 +90,14 @@ def create(destination, shimeji=False):
                 animation = SubElement(action, "Animation")
                 for phase in range(4):
                     filename = f"{pose}_{phase}.png"
-                    SubElement(animation, "Pose", Image=f"/{filename}", Duration="10")
-                    archive.writestr(f"img/{filename}", images[f"frames/{filename}"])
+                    padding = phase * 4
+                    SubElement(animation, "Pose", Image=f"/{filename}", Duration="10",
+                               ImageAnchor=f"{48 + padding},{96 + padding}")
+                    archive.writestr(f"img/{filename}", sprite(pose, phase, padding))
             archive.writestr("conf/actions.xml", tostring(root, encoding="utf-8", xml_declaration=True))
             archive.writestr("README.txt", "小芽龙 Shimeji 静态动作示例。原创程序绘制，CC0-1.0。\n"
-                             "包含 Stand/Walk/Jump/Fall/ClimbWall/Dragged/Play。\n")
+                             "包含 Stand/Walk/Jump/Fall/ClimbWall/Dragged/Play。\n"
+                             "不同帧含不同透明边距，ImageAnchor 保持角色位置一致。\n")
         else:
             archive.writestr("pet.json", json.dumps(manifest, ensure_ascii=False, indent=2))
             for name, image in images.items():

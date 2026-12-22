@@ -2,12 +2,22 @@
 
 > 本文件用于跨模型、跨会话交接。接手时先读本文件，再对照 `git status`、当前代码和 Timeline；完成工作后在“最新进度”追加记录，不要覆盖历史，也不要把旧计划误当成已经实现。
 
+## 最新进度 — 2026-12-23 04:30（Shimeji 静态锚点和朝向兼容）
+
+- 在合并版 `77350ae` 上继续推进角色包兼容，Root/Linux、宠物设置及紧凑抽屉保持。构建前 fetch origin/main 并确认同步。
+- `ImageAnchor` 两个静态整数（范围±32768，允许负/图外坐标）随动作引用保留；动态锚点的姿势跳过并提示，静态错误拒绝导入。缺锚点采用龙骨底部中心兼容策略，明确不是上游默认。
+- 新增纯逻辑 `PetFrameLayout`：全部映射动作共用原始像素坐标与缩放比例、水平锚点居中、图像并集底对齐，512透明方画布预处理；按 Shimeji 朝左原图整画布镜像为龙骨朝右基准。同图不同锚点分别缓存，最多256变体，输出体积上限保留。旧包不自动修改，重新导入才采用新对齐。
+- `LookRight` 为上游内置 Look 动作参数，不误当通用 Pose 镜像属性；独立 ImageRight 尚不导入并准确提示。上游参考版本与链接记录在角色包文档。修复大图采样整除边界，1025像素等图按向上取整选采样。
+- 原创 Shimeji 示例增加每帧不同透明边距和匹配锚点，输出 `.artifacts/dragonbone-sprout-anchors.zip`；JSON 示例不变。新增解析/负锚点/共享比例/防裁切/底对齐/镜像中心/采样边界回归。
+- 验证：70项宠物纯JVM回归通过，Android SDK35对导入器类型检查通过；全量251项Flutter测试及flutter analyze通过。独立审查发现动态锚点检查顺序问题，已修复并加入缺图/无效时长仍跳过分支的测试。CI APK待构建，Android Bitmap绘制与真机播放仍需设备验收。
+
 ## 最新进度 — 2026-12-23 03:35（main 合并 feat/root-chroot）
 
 - 用户明确要求合并协作分支并构建。将 `origin/feat/root-chroot` 的 `57d43f2` 合入 main（宠物/抽屉基线 `52d4e8f`），协作 worktree 保持不动。
 - 唯一内容冲突在 `home_panels.dart`：保留主线紧凑几何与短屏滚动容器，同时加入 chrootLoader、onManageChroot、terminalCard 的完整传递。左上角状态详情保持打开左抽屉。
 - 合并范围包含 Ubuntu Base 环境管理、Sui/Shizuku 申请、左抽屉 Linux 状态/终端卡、共享 LinuxTaskHub 和模型 Linux 文本工具调用；也包含本轮 Shimeji ZIP 导入与宠物设置优化。
-- 合并审查确认 MainActivity 生命周期、Shizuku 依赖/provider、LinuxTaskHub 共享控制器、两个宠物设置入口与桌宠服务均保留。`flutter analyze` 无问题、全量 Flutter 测试251项通过；额外直接 JVM 运行 RootfsTarTest/ChrootRulesTest 共20项通过。宠物侧61项原生回归已通过。APK 等待合并提交的 CI 构建、验签与下载。
+- 合并审查确认 MainActivity 生命周期、Shizuku 依赖/provider、LinuxTaskHub 共享控制器、两个宠物设置入口与桌宠服务均保留。`flutter analyze` 无问题、全量 Flutter 测试251项通过；额外直接 JVM 运行 RootfsTarTest/ChrootRulesTest 共20项通过。宠物侧61项原生回归已通过。
+- 合并提交 `77350ae` 已推送 main，CI run `51148915091`（#47）成功，含 Flutter/Android 原生测试及签名权限校验。APK `/sdcard/Download/DSH-Go/Dragonbone-1.0.0-test.47.1.apk` 已下载（163280678字节），本地 ZIP CRC、apksigner 验证通过，固定证书SHA256 `613953e72be3caa5d247cd468dbc6ab3c216104b8b9fb7ca45de8a1b0a182762`。APK SHA256 `42fb05f4aaf34b15c181dd667f137a764bc150d59a6ec2ef5d260b53a2007bf8`。未安装、未删除旧版。原创示例 `/sdcard/Download/DSH-Go/Dragonbone-Sprout-Shimeji.zip` 已提供，可在桌宠设置导入。
 - Sui 实际授权、Root/chroot 运行与 Android 悬浮宠物导入仍未真机实测；下方各分支阶段记录保留为历史。
 
 ## 最新进度 — 2026-12-23 03:25（main：Shimeji 角色包、宠物设置、紧凑抽屉）

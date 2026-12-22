@@ -60,8 +60,8 @@ img/shime2.png                   MyCharacter/img/shime2.png
   <ActionList>
     <Action Name="Stand" Type="Stay">
       <Animation>
-        <Pose Image="/shime1.png" Duration="6"/>
-        <Pose Image="/shime2.png" Duration="12"/>
+        <Pose Image="/shime1.png" ImageAnchor="64,128" Duration="6"/>
+        <Pose Image="/shime2.png" ImageAnchor="64,128" Duration="12"/>
       </Animation>
     </Action>
     <Action Name="Walk" Type="Sequence">
@@ -89,6 +89,21 @@ img/shime2.png                   MyCharacter/img/shime2.png
 转成毫秒时四舍五入：1 tick → 17ms、2 → 33ms、6 → 100ms、12 → 200ms。
 缺少必要字段或使用动态字段的姿势跳过并提示；没有任何可用静态姿势则拒绝导入。
 
+`ImageAnchor="x,y"` 接受两个 -32768–32768 的整数字面量（可含周围空格，允许负数和图外锚点）。
+锚点是原图中的像素坐标：角色位置减去锚点得到图片左上角。所有映射动作按原始尺寸与锚点
+一起计算统一比例，生成 512×512 透明画布，水平锚点固定在正中；图像并集贴画布底边，多余
+竖直空间留在顶部。不会各帧单独拉满，也不会把图外锚点强行截到图片边缘。
+同图不同锚点会生成不同的规范化图片；总共最多 256 个“图片路径＋锚点”组合，超过则拒绝。
+极远的锚点可能让角色显得很小；这保留其相对位置，不代表复刻 Shimeji 的地板或窗口物理。
+缺省锚点采用龙骨兼容策略：图片底部中心（奇数宽度的 x 向下取整），预览提示；这不是上游默认值。
+锚点含表达式时跳过该姿势，错误的静态格式或超范围坐标会拒绝整个导入，保持当前角色。
+
+Shimeji 的 `Image` 按朝左原图解释；导入时将整个对齐画布水平镜像为龙骨的朝右基准，运行时
+继续按龙骨运动方向翻转，防止行走倒退。独立 `ImageRight` 尚未导入，预览会明确提示使用
+`Image` 的镜像代替。`LookRight` 不是通用 Pose 镜像属性；它所属的内置 Look 动作及其他动态
+朝向逻辑不执行。上述处理只影响本次新导入，旧版已保存的角色包不自动改图；需要重新导入
+原 ZIP 才采用锚点与朝向对齐。Dragonbone JSON 包保持原有独立图片归一化方式。
+
 动作名映射不区分大小写，依次选择首个有可用姿势的候选：
 
 | 龙骨动作 | Shimeji 动作名 |
@@ -106,8 +121,8 @@ img/shime2.png                   MyCharacter/img/shime2.png
 导入后的每个时间线循环播放，切换动作从首帧开始；暂停后恢复当前帧的完整时长。
 
 兼容限制会出现在导入预览 warnings：含 `Condition` 的分支跳过；不求值 `#{…}`、`${…}`，
-不执行脚本、Java/JAR、概率、行为切换或动作循环控制。`ImageAnchor`、`Velocity`、朝向、
-边界等属性目前不驱动渲染或物理，建议图片使用统一画布。多个静态 Animation 只取第一个。
+不执行脚本、Java/JAR、概率、行为切换或动作循环控制。静态 `ImageAnchor` 用于渲染，
+`Velocity`、动态朝向、边界等属性不驱动龙骨物理。多个静态 Animation 只取第一个。
 引用上的 Duration/循环属性忽略，动作引用仅按静态顺序展开一次。
 
 安全与资源限制：
@@ -142,7 +157,8 @@ python3 tools/create_sample_pet_pack.py --shimeji /path/to/dragonbone-sprout-shi
 
 纯 JVM 回归 fixture 位于 `android/app/src/test/resources/shimeji/actions.xml`，使用常见 namespace、
 Action/Animation/Pose、锚点和前向/嵌套动作引用；对应测试校验顺序、tick 转换、动作映射、
-播放器时钟和恶意 ZIP/XML 拒绝。fixture 图片使用测试字节占位，不用于 Android 图片解码验收。
+播放器时钟、共用画布几何与恶意 ZIP/XML 拒绝。Shimeji 示例每帧包含不同透明边距及匹配锚点，
+用于验收位置稳定性；fixture 图片使用测试字节占位，不用于 Android 图片解码验收。
 
 本机已有 Gradle 分发自带的 Kotlin 编译器和 JUnit 4 时，可跳过 Android Gradle/NDK 直接回归：
 
@@ -154,3 +170,7 @@ bash android/app/src/test/run-pet-pack-tests.sh /path/to/dragonbone-sprout-shime
 最后一个 ZIP 参数可选；提供时额外实际扫描 ZIP 并验证 7 种动作和引用图片的 PNG 签名。
 这些 JVM 测试不模拟 Android Bitmap 解码、私有文件系统或真实设备上的原子确认/取消；
 Android importer/player 源码另用 Android SDK 类型检查，设备端导入仍需在 App 内验收。
+
+坐标与朝向语义参考 [Shimeji-ee Mascot](https://github.com/gil/shimeji-ee/blob/0a24ef484fc9fc8b6fc1931dd574c57a51b1bb63/src/com/group_finity/mascot/Mascot.java)、
+[ImagePairLoader](https://github.com/gil/shimeji-ee/blob/0a24ef484fc9fc8b6fc1931dd574c57a51b1bb63/src/com/group_finity/mascot/image/ImagePairLoader.java) 与
+[AnimationBuilder](https://github.com/gil/shimeji-ee/blob/0a24ef484fc9fc8b6fc1931dd574c57a51b1bb63/src/com/group_finity/mascot/config/AnimationBuilder.java)。

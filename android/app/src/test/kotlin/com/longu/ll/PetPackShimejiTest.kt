@@ -25,7 +25,8 @@ class PetPackShimejiTest {
         assertEquals(listOf(100, 200, 17, 50, 17, 50), result.animations.getValue("walk").map { it.durationMs })
         assertEquals(33, result.animations.getValue("fall").single().durationMs)
         assertEquals(7, result.animations.getValue("play").size)
-        assertTrue(result.warnings.any { it.contains("锚点") })
+        assertEquals(PetFrameLayout.Anchor(64, 128), result.animations.getValue("idle").first().anchor)
+        assertNull(result.animations.getValue("fall").single().anchor)
         assertTrue(result.warnings.any { it.contains("Embedded") && it.contains("不加载 Class") })
     }
 
@@ -43,6 +44,33 @@ class PetPackShimejiTest {
             assertEquals(6, PetPackShimeji.parse(contents).animations.getValue("walk").size)
             assertTrue(PetPackShimeji.parse(contents).warnings.any { it.contains("behaviors.xml") })
         }
+    }
+
+    @Test fun staticAnchorsPreserveNegativeCoordinatesAndReferences() {
+        val result = parse(document(action(body = "<Animation><Pose Image='/shime1.png' ImageAnchor=' -12, 140 ' Duration='6'/></Animation>") +
+            action("Walk", "<ActionReference Name='Stand'/>")))
+        assertEquals(PetFrameLayout.Anchor(-12, 140), result.animations.getValue("idle").single().anchor)
+        assertEquals(result.animations.getValue("idle"), result.animations.getValue("walk"))
+    }
+
+    @Test fun dynamicAnchorIsSkippedAndMalformedStaticAnchorsAreRejected() {
+        val result = parse(document(action(body = "<Animation><Pose Image='/missing.png' ImageAnchor='#{x},0' Duration='0'/>" +
+            "<Pose Image='/shime2.png' Duration='6'/></Animation>")))
+        assertEquals("img/shime2.png", result.animations.getValue("idle").single().path)
+        assertTrue(result.warnings.any { it.contains("动态 ImageAnchor") })
+        for (anchor in listOf("", "1", "1,2,3", "1.5,2", "32769,0", "-32769,0", "0,2147483648")) rejected {
+            parse(document(action(body = "<Animation><Pose Image='/shime1.png' ImageAnchor='$anchor' Duration='6'/></Animation>")))
+        }
+    }
+
+    @Test fun lookRightIsNotMisinterpretedAsAPoseMirrorFlagAndImageRightWarns() {
+        val result = parse(document(action(body = "<Animation><Pose Image='/shime1.png' ImageRight='/shime2.png' " +
+            "ImageAnchor='12,30' LookRight='true' Duration='6'/></Animation>")))
+        val frame = result.animations.getValue("idle").single()
+        assertEquals("img/shime1.png", frame.path)
+        assertEquals(PetFrameLayout.Anchor(12, 30), frame.anchor)
+        assertTrue(result.warnings.any { it.contains("ImageRight") })
+        assertTrue(result.warnings.any { it.contains("朝向由龙骨控制") })
     }
 
     @Test fun conditionsAndExpressionsAreSkippedAndWarnedWithoutEvaluation() {
