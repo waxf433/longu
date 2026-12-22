@@ -148,7 +148,9 @@ void main() {
       expect(find.text('服务返回的摘要'), findsNothing);
       await tester.tap(find.textContaining('思考中'));
       await tester.pumpAndSettle();
-      expect(find.text('服务返回的摘要'), findsOneWidget);
+      expect(find.text('服务返回的摘要'), findsNothing);
+      expect(find.textContaining('为避免展示隐藏的内部推理内容'), findsOneWidget);
+      expect(find.text('本次调用未启用工具执行器，暂无工具调用记录。'), findsOneWidget);
       transport.input.add(
         utf8.encode(
           'data: {"choices":[{"delta":{"content":"正文回复"},"finish_reason":"stop"}]}\n\n',
@@ -161,7 +163,8 @@ void main() {
       expect(find.text('服务返回的摘要'), findsNothing);
       await tester.tap(find.textContaining('思考详情'));
       await tester.pumpAndSettle();
-      expect(find.text('服务返回的摘要'), findsOneWidget);
+      expect(find.textContaining('为避免展示隐藏的内部推理内容'), findsOneWidget);
+      expect(find.text('本次调用未启用工具执行器，暂无工具调用记录。'), findsOneWidget);
       final saved = (await SharedPreferences.getInstance()).getString(
         ChatHistoryStore.storageKey,
       )!;

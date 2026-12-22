@@ -52,36 +52,50 @@ class PanelSwipe extends StatefulWidget {
   PanelSwipeState createState() => PanelSwipeState();
 }
 
+enum _PanelSide { status, shortcuts }
+
+enum _PanelPhase { closed, dragging, settlingOpen, settlingClosed, open }
+
 class PanelSwipeState extends State<PanelSwipe>
     with SingleTickerProviderStateMixin {
-  late final _progress = AnimationController(vsync: this);
+  late final AnimationController _progress = AnimationController(vsync: this);
   static const _spring = SpringDescription(
     mass: 1,
     stiffness: 784,
     damping: 56,
   );
-  bool? _details;
-  bool _targetOpen = false;
-  bool _dragging = false;
+  _PanelSide? _side;
+  _PanelPhase _phase = _PanelPhase.closed;
+  _PanelPhase _phaseBeforeDrag = _PanelPhase.closed;
   double _travel = 1;
-  double get _direction => _details == true ? 1 : -1;
+  int _motionEpoch = 0;
+
+  bool get _isVisible => _side != null;
+  bool get _details => _side == _PanelSide.status;
+  double get _direction => _details ? 1 : -1;
+
+  static bool _wasTargetingOpen(_PanelPhase phase) =>
+      phase == _PanelPhase.open || phase == _PanelPhase.settlingOpen;
 
   void open(bool details) {
-    if (_details != null) return;
-    setState(() => _details = details);
-    _settle(true);
+    if (_isVisible) return;
+    setState(() {
+      _side = details ? _PanelSide.status : _PanelSide.shortcuts;
+      _phase = _PanelPhase.settlingOpen;
+    });
+    _animateTo(true);
   }
 
-  void close() => _settle(false);
+  void close() => _animateTo(false);
 
-  Future<void> _settle(
+  Future<void> _animateTo(
     bool open, {
     double velocity = 0,
     HomeAction? action,
   }) async {
-    if (_details == null) return;
-    _dragging = false;
-    _targetOpen = open;
+    if (_side == null) return;
+    final epoch = ++_motionEpoch;
+    _phase = open ? _PanelPhase.settlingOpen : _PanelPhase.settlingClosed;
     final end = open ? 1.0 : 0.0;
     final start = _progress.value;
     _progress.stop();
@@ -109,23 +123,34 @@ class PanelSwipeState extends State<PanelSwipe>
         return;
       }
     }
-    if (!mounted) return;
+    if (!mounted || epoch != _motionEpoch) return;
     _progress.value = end;
-    if (!open) {
-      setState(() => _details = null);
-      if (action != null) widget.onAction(action);
+    if (open) {
+      _phase = _PanelPhase.open;
+    } else {
+      setState(() {
+        _phase = _PanelPhase.closed;
+        _side = null;
+      });
+      if (action != null && mounted) widget.onAction(action);
     }
   }
 
   void _start(DragStartDetails _) {
+    ++_motionEpoch;
+    _phaseBeforeDrag = _phase;
     _progress.stop();
-    _dragging = true;
+    _phase = _PanelPhase.dragging;
   }
 
   void _update(DragUpdateDetails event) {
     final dx = event.delta.dx;
-    if (!_dragging || dx == 0) return;
-    if (_details == null) setState(() => _details = dx > 0);
+    if (_phase != _PanelPhase.dragging || dx == 0) return;
+    if (_side == null) {
+      setState(() {
+        _side = dx > 0 ? _PanelSide.status : _PanelSide.shortcuts;
+      });
+    }
     _progress.value = (_progress.value + dx * _direction / _travel).clamp(
       0.0,
       1.0,
@@ -133,16 +158,29 @@ class PanelSwipeState extends State<PanelSwipe>
   }
 
   void _end(DragEndDetails event) {
-    if (!_dragging) return;
-    _dragging = false;
+    if (_phase != _PanelPhase.dragging) return;
+    if (_side == null) {
+      _phase = _PanelPhase.closed;
+      return;
+    }
     final speed = (event.primaryVelocity ?? 0) * _direction;
-    final threshold = _targetOpen ? .68 : .32;
+    final threshold = _wasTargetingOpen(_phaseBeforeDrag) ? .68 : .32;
     final open = speed.abs() >= 480 ? speed > 0 : _progress.value >= threshold;
-    _settle(open, velocity: speed / _travel);
+    _animateTo(open, velocity: speed / _travel);
+  }
+
+  void _cancelDrag() {
+    if (_phase != _PanelPhase.dragging) return;
+    if (_side == null) {
+      _phase = _PanelPhase.closed;
+      return;
+    }
+    _animateTo(_wasTargetingOpen(_phaseBeforeDrag));
   }
 
   @override
   void dispose() {
+    ++_motionEpoch;
     _progress.dispose();
     super.dispose();
   }
@@ -154,13 +192,13 @@ class PanelSwipeState extends State<PanelSwipe>
     final geometry = PanelGeometry.forViewport(
       viewport: MediaQuery.sizeOf(context),
       safeInsets: insets,
-      details: details == true,
+      details: details,
     );
     _travel = geometry.travel;
     return PopScope(
-      canPop: details == null,
+      canPop: !_isVisible,
       onPopInvokedWithResult: (popped, _) {
-        if (!popped && _details != null) _settle(false);
+        if (!popped && _isVisible) _animateTo(false);
       },
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
@@ -168,23 +206,21 @@ class PanelSwipeState extends State<PanelSwipe>
         onHorizontalDragStart: _start,
         onHorizontalDragUpdate: _update,
         onHorizontalDragEnd: _end,
-        onHorizontalDragCancel: () {
-          if (_dragging) _settle(_targetOpen);
-        },
+        onHorizontalDragCancel: _cancelDrag,
         child: Stack(
           fit: StackFit.expand,
           children: [
             ExcludeFocus(
-              excluding: details != null,
+              excluding: _isVisible,
               child: RepaintBoundary(child: widget.child),
             ),
-            if (details != null) ...[
+            if (_isVisible) ...[
               FadeTransition(
                 opacity: _progress,
                 child: ModalBarrier(
                   color: const Color(0x70060A10),
                   semanticsLabel: '关闭侧栏',
-                  onDismiss: () => _settle(false),
+                  onDismiss: close,
                 ),
               ),
               SafeArea(
@@ -241,7 +277,7 @@ class PanelSwipeState extends State<PanelSwipe>
                                         ),
                                         IconButton(
                                           tooltip: '关闭面板',
-                                          onPressed: () => _settle(false),
+                                          onPressed: close,
                                           icon: const Icon(Icons.close_rounded),
                                         ),
                                       ],
@@ -251,15 +287,17 @@ class PanelSwipeState extends State<PanelSwipe>
                                     child: details
                                         ? _DetailsPanel(
                                             petCard: widget.petCard,
-                                            onModels: () => _settle(
+                                            onModels: () => _animateTo(
                                               false,
                                               action: HomeAction.models,
                                             ),
                                           )
                                         : _ShortcutPanel(
                                             model: widget.model,
-                                            onAction: (action) =>
-                                                _settle(false, action: action),
+                                            onAction: (action) => _animateTo(
+                                              false,
+                                              action: action,
+                                            ),
                                           ),
                                   ),
                                 ],

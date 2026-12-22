@@ -556,11 +556,19 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('请重试这句话'), findsOneWidget);
-    expect(find.text('请求失败（测试）'), findsOneWidget);
+    expect(find.text('请求失败（测试）'), findsWidgets);
+    expect(find.text('确认后重试'), findsOneWidget);
     expect(
       tester.widget<TextField>(find.byType(TextField)).controller?.text,
       '请重试这句话',
     );
+    await tester.tap(find.text('确认后重试'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('可能重复计费'), findsOneWidget);
+    expect(client.calls, 1);
+    await tester.tap(find.text('确认重试'));
+    await tester.pumpAndSettle();
+    expect(client.calls, 2);
   });
 }
 
@@ -621,7 +629,11 @@ class _MemoryChatClient implements ChatClient {
 }
 
 class _FailingChatClient implements ChatClient {
+  int calls = 0;
+
   @override
-  Future<String> complete(Uri uri, String apiKey, Map<String, Object> body) =>
-      throw const ChatRequestException('请求失败（测试）');
+  Future<String> complete(Uri uri, String apiKey, Map<String, Object> body) {
+    calls++;
+    return Future.error(const ChatRequestException('请求失败（测试）'));
+  }
 }
