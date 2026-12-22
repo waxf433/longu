@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 
 import 'linux_environment.dart';
 import 'linux_tasks.dart';
+import 'root_settings.dart';
 import 'settings_ui.dart';
 
 class LinuxSettingsScreen extends StatefulWidget {
@@ -64,7 +65,9 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
         : LinuxTaskHub.instance.controller;
     _manager.addListener(_onChange);
     _tasks.addListener(_onChange);
-    unawaited(_manager.refresh());
+    widget.bridge.access.addListener(_onAccessChanged);
+    _support = widget.bridge.lastSupport;
+    unawaited(_manager.ensureLoaded());
     unawaited(_tasks.loadHistory());
   }
 
@@ -72,6 +75,7 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
   void dispose() {
     _manager.removeListener(_onChange);
     _tasks.removeListener(_onChange);
+    widget.bridge.access.removeListener(_onAccessChanged);
     if (_ownsManager) _manager.dispose();
     if (_ownsTasks) _tasks.dispose();
     _commandController.dispose();
@@ -95,6 +99,10 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
       }
     }
     setState(() {});
+  }
+
+  void _onAccessChanged() {
+    if (mounted) setState(() => _support = widget.bridge.lastSupport);
   }
 
   Future<bool> _confirm({
@@ -226,6 +234,7 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
   }
 
   Future<void> _checkSupport() async {
+    if (_checkingSupport) return;
     final confirmed = await _confirm(
       title: '检查 chroot 支持',
       command: linuxChrootSupportCommand,
@@ -241,7 +250,7 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
       _notice = null;
     });
     try {
-      final result = await widget.bridge.checkChrootSupport();
+      final result = await widget.bridge.checkSupport();
       if (!mounted) return;
       setState(() => _support = result);
     } on MissingPluginException {
@@ -282,8 +291,10 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
     } on MissingPluginException {
       if (mounted) setState(() => _notice = '清理挂载需要在 Android 应用中使用。');
     } on PlatformException catch (error) {
+      widget.bridge.invalidateRoot();
       if (mounted) setState(() => _notice = error.message ?? '清理挂载失败');
     } catch (_) {
+      widget.bridge.invalidateRoot();
       if (mounted) setState(() => _notice = '清理挂载失败，结果未知。');
     } finally {
       if (mounted) setState(() => _cleaning = false);
@@ -297,6 +308,7 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
     } on FormatException catch (error) {
       if (mounted) setState(() => _notice = error.message);
     } on PlatformException catch (error) {
+      widget.bridge.invalidateRoot();
       if (mounted) setState(() => _notice = error.message ?? '无法启动 Linux 任务');
     } on StateError catch (error) {
       if (mounted) setState(() => _notice = error.message);
@@ -755,10 +767,19 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
                     avatar: Icon(_supportIcon(_support!.status), size: 18),
                     label: Text(_supportLabel(_support!.status)),
                   ),
+                if (_support == null &&
+                    widget.bridge.lastRoot?.status == RootProbeStatus.granted)
+                  const Chip(label: Text('已获得 Root · chroot 支持尚未检查')),
                 FilledButton.icon(
                   onPressed: _checkingSupport ? null : _checkSupport,
                   icon: const Icon(Icons.fact_check_outlined),
-                  label: Text(_checkingSupport ? '检查中…' : '检查 chroot 支持'),
+                  label: Text(
+                    _checkingSupport
+                        ? '检查中…'
+                        : _support?.granted == true
+                        ? '重新检查 chroot 支持'
+                        : '检查 chroot 支持',
+                  ),
                 ),
                 OutlinedButton.icon(
                   onPressed: _cleaning ? null : _cleanupMounts,

@@ -71,7 +71,7 @@ void main() {
     expect(find.textContaining('终端任务：运行中 · ls -la（demo）'), findsOneWidget);
     expect(find.textContaining('项目：2 个'), findsOneWidget);
     expect(find.textContaining('chroot 不是安全沙箱'), findsOneWidget);
-    expect(calls, 2);
+    expect(calls, 1);
     await tester.ensureVisible(find.text('打开 Linux 环境'));
     await tester.tap(find.text('打开 Linux 环境'));
     await tester.pump();
@@ -79,7 +79,7 @@ void main() {
     await tester.ensureVisible(find.text('刷新'));
     await tester.tap(find.text('刷新'));
     await tester.pumpAndSettle();
-    expect(calls, 3);
+    expect(calls, 2);
   });
 
   testWidgets('chroot card shows not-installed and missing-plugin states', (

@@ -191,14 +191,14 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('快捷功能'));
+    await tester.dragFrom(const Offset(180, 330), const Offset(-145, 0));
     await tester.pumpAndSettle();
     expect(find.text('快捷功能'), findsOneWidget);
     expect(find.text('我的模型'), findsOneWidget);
     expect(find.text('模型连接'), findsNothing);
     await tester.tap(find.byTooltip('关闭面板'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('状态详情'));
+    await tester.dragFrom(const Offset(180, 330), const Offset(145, 0));
     await tester.pumpAndSettle();
     expect(find.text('状态详情'), findsOneWidget);
     expect(find.text('模型连接'), findsOneWidget);
@@ -228,7 +228,7 @@ void main() {
       find.descendant(of: find.byType(AppBar), matching: find.text('second')),
       findsOneWidget,
     );
-    await tester.tap(find.byTooltip('快捷功能'));
+    await tester.dragFrom(const Offset(180, 330), const Offset(-145, 0));
     await tester.pumpAndSettle();
     expect(find.text('快捷功能'), findsOneWidget);
     expect(find.text('状态详情'), findsNothing);

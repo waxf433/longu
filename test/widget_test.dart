@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:dragonbone/main.dart';
 import 'package:dragonbone/chat_history_store.dart';
 import 'package:dragonbone/model_profile_store.dart';
+import 'package:dragonbone/pet_settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -54,7 +55,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byTooltip('设置'), findsNothing);
-    await tester.tap(find.byTooltip('快捷功能'));
+    await tester.dragFrom(const Offset(400, 300), const Offset(-300, 0));
     await tester.pumpAndSettle();
     await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
@@ -78,26 +79,27 @@ void main() {
   });
 
   testWidgets(
-    'home pet interactions refresh native counters and open settings',
+    'home pet bar only opens settings and refreshes the current role on return',
     (tester) async {
       const channel = MethodChannel('com.longu.ll/pet');
-      var petCount = 2;
+      var petName = '月光小龙';
+      var enabled = false;
       final calls = <String>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
             calls.add(call.method);
             if (call.method == 'canDrawOverlays') return false;
             if (call.method == 'consumePendingPetAction') return null;
-            if (call.method == 'interactWithPet') petCount++;
             return <String, Object>{
-              'enabled': false,
+              'enabled': enabled,
               'size': 80,
               'fit': 'contain',
               'longPressMenu': false,
               'freeMovement': true,
-              'petCount': petCount,
+              'petCount': 2,
               'feedCount': 1,
               'message': '摸摸收到啦',
+              'petPack': <String, Object>{'name': petName},
             };
           });
       addTearDown(
@@ -106,21 +108,32 @@ void main() {
       );
       await tester.pumpWidget(const DragonboneApp());
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('状态详情'));
+      await tester.dragFrom(const Offset(400, 300), const Offset(300, 0));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('摸摸 2'));
+      final bar = find.byKey(const ValueKey('home-pet-settings'));
+      expect(bar.hitTestable(), findsOneWidget);
+      expect(find.text('月光小龙 · 未显示'), findsOneWidget);
+      expect(tester.getSize(bar).height, lessThanOrEqualTo(88));
+      expect(find.text('摸摸 2'), findsNothing);
+      expect(find.text('喂食 1'), findsNothing);
+      expect(find.text('摸摸收到啦'), findsNothing);
+      expect(find.text('启用悬浮桌宠'), findsNothing);
+      expect(find.text('外观与互动'), findsNothing);
+      expect(calls, isNot(contains('interactWithPet')));
+      await tester.tap(bar);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('摸摸 2'));
+      expect(find.byType(PetSettingsScreen), findsOneWidget);
+      expect(find.byKey(const ValueKey('home-drawer')), findsNothing);
+      petName = '晨光小龙';
+      enabled = true;
+      await tester.pageBack();
       await tester.pumpAndSettle();
-      expect(find.text('摸摸 3'), findsOneWidget);
-      expect(find.text('摸摸收到啦'), findsOneWidget);
-      expect(calls, contains('interactWithPet'));
-      await tester.ensureVisible(find.text('外观与互动'));
+      await tester.dragFrom(const Offset(400, 300), const Offset(300, 0));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('外观与互动'));
-      await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(find.text('自由活动'), 160);
-      expect(find.text('自由活动'), findsOneWidget);
+      expect(find.text('晨光小龙 · 桌面陪伴中'), findsOneWidget);
+      expect(find.byType(ChatScreen), findsOneWidget);
+      expect(calls, isNot(contains('interactWithPet')));
+      expect(tester.takeException(), isNull);
     },
   );
 

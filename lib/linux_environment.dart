@@ -5,6 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import 'access_state.dart';
+import 'root_settings.dart';
+
 class LinuxRootfsRelease {
   const LinuxRootfsRelease({
     required this.name,
@@ -319,14 +322,32 @@ class LinuxTaskEvent {
   );
 }
 
-/// Method-channel bridge to the native Linux environment. All methods are
-/// called only after the Flutter UI has shown and confirmed the action.
+/// Environment reads are noninteractive. Privileged actions are called only
+/// after the Flutter UI has shown and confirmed the action.
 class LinuxBridge {
   const LinuxBridge({this.channel = const MethodChannel('com.longu.ll/linux')});
 
   final MethodChannel channel;
 
-  Future<LinuxEnvironment> getEnvironment() async {
+  AccessState get access =>
+      AccessState.forKey(runtimeType == LinuxBridge ? 'native-access' : this);
+
+  ChrootSupportResult? get lastSupport =>
+      access.value<ChrootSupportResult>('support');
+
+  RootProbeResult? get lastRoot => access.value<RootProbeResult>('root');
+
+  Future<LinuxEnvironment> loadEnvironment({bool refresh = false}) async {
+    if (refresh) access.record('linuxEnvironment', null);
+    final environment = await getEnvironment();
+    access.record('linuxEnvironment', environment);
+    return environment;
+  }
+
+  Future<LinuxEnvironment> getEnvironment() =>
+      access.read('linuxEnvironment', _readEnvironment);
+
+  Future<LinuxEnvironment> _readEnvironment() async {
     final map = await channel.invokeMapMethod<dynamic, dynamic>(
       'getEnvironment',
     );
@@ -345,7 +366,9 @@ class LinuxBridge {
       },
     );
     if (map == null) throw const FormatException('empty rootfs result');
-    return LinuxEnvironment.fromMap(map);
+    final environment = LinuxEnvironment.fromMap(map);
+    access.record('linuxEnvironment', environment);
+    return environment;
   }
 
   Future<LinuxUninstallResult> uninstallRootfs({
@@ -356,7 +379,38 @@ class LinuxBridge {
       {'deleteProjects': deleteProjects},
     );
     if (map == null) throw const FormatException('empty uninstall result');
-    return LinuxUninstallResult.fromMap(map);
+    final result = LinuxUninstallResult.fromMap(map);
+    access.record('linuxEnvironment', result.environment);
+    access.record('support', null);
+    return result;
+  }
+
+  Future<ChrootSupportResult> checkSupport() async {
+    try {
+      final support = await checkChrootSupport();
+      access.record('support', support);
+      access.record(
+        'root',
+        RootProbeResult(
+          status: RootProbeStatus.values.byName(support.status.name),
+          command: support.command,
+          message: support.message,
+          uid: support.uid,
+          machine: support.machine,
+          exitCode: support.exitCode,
+          output: support.output,
+        ),
+      );
+      return support;
+    } catch (_) {
+      invalidateRoot();
+      rethrow;
+    }
+  }
+
+  void invalidateRoot() {
+    access.record('root', null);
+    access.record('support', null);
   }
 
   Future<ChrootSupportResult> checkChrootSupport() async {
@@ -372,22 +426,32 @@ class LinuxBridge {
       'cleanupChroot',
     );
     if (map == null) throw const FormatException('empty cleanup result');
-    return ChrootCleanupResult.fromMap(map);
+    final result = ChrootCleanupResult.fromMap(map);
+    if (!result.done) invalidateRoot();
+    return result;
   }
 
   Future<String> runChrootCommand({
     required String command,
     required String workingDirectory,
   }) async {
-    final map = await channel.invokeMapMethod<dynamic, dynamic>(
-      'runChrootCommand',
-      {'command': command, 'workingDirectory': workingDirectory},
-    );
-    final id = map?['taskId'] as String?;
-    if (id == null || id.isEmpty) {
-      throw const FormatException('missing task id');
+    try {
+      final map = await channel.invokeMapMethod<dynamic, dynamic>(
+        'runChrootCommand',
+        {'command': command, 'workingDirectory': workingDirectory},
+      );
+      final id = map?['taskId'] as String?;
+      if (id == null || id.isEmpty) {
+        throw const FormatException('missing task id');
+      }
+      access.record('linuxEnvironment', null);
+      return id;
+    } on PlatformException catch (error) {
+      if (error.code == 'su_unavailable' || error.code == 'su_denied') {
+        invalidateRoot();
+      }
+      rethrow;
     }
-    return id;
   }
 
   Future<String> cancelTask(String taskId) async {
@@ -400,7 +464,25 @@ class LinuxBridge {
   void listenTaskEvents(void Function(LinuxTaskEvent event) onEvent) {
     channel.setMethodCallHandler((call) async {
       if (call.method == 'taskEvent' && call.arguments is Map) {
-        onEvent(LinuxTaskEvent.fromMap(call.arguments as Map));
+        final event = LinuxTaskEvent.fromMap(call.arguments as Map);
+        // Failed launch/command results do not prove authorization remains
+        // usable. Drop old evidence without initiating another su request.
+        if (event.isDone && event.status == 'failed') invalidateRoot();
+        if (event.isDone) {
+          access.record('linuxEnvironment', null);
+          if (event.status == 'succeeded' && event.rootUsed) {
+            access.record(
+              'root',
+              RootProbeResult(
+                status: RootProbeStatus.granted,
+                command: '',
+                uid: 0,
+                message: '本次 Linux 任务已成功通过 Root 启动 chroot；命令以应用 UID 运行。',
+              ),
+            );
+          }
+        }
+        onEvent(event);
       }
       return null;
     });
@@ -617,12 +699,23 @@ class LinuxRootfsManager extends ChangeNotifier {
       ? ''
       : '${environment!.downloadsDir}/${release.fileName}';
 
+  Future<void> ensureLoaded() async {
+    if (environment != null || loading) return;
+    final previous = bridge.access.value<LinuxEnvironment>('linuxEnvironment');
+    if (previous != null) {
+      environment = previous;
+      _notify();
+      return;
+    }
+    await refresh();
+  }
+
   Future<void> refresh() async {
     if (loading) return;
     loading = true;
     _notify();
     try {
-      environment = await bridge.getEnvironment();
+      environment = await bridge.loadEnvironment(refresh: true);
       error = null;
     } on MissingPluginException {
       error = 'Linux 环境管理需要在 Android 应用中使用。';

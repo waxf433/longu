@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dragonbone/access_state.dart';
 import 'package:dragonbone/root_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -94,11 +95,14 @@ class _FakeSuiBridge extends SuiBridge {
   Object? requestError;
   int statusCalls = 0;
   int requestCalls = 0;
+  int listenCalls = 0;
+  Object? statusError;
   void Function(SuiStatus status)? _listener;
 
   @override
   Future<SuiStatus> getStatus() async {
     statusCalls++;
+    if (statusError != null) throw statusError!;
     return status;
   }
 
@@ -111,6 +115,7 @@ class _FakeSuiBridge extends SuiBridge {
 
   @override
   void listen(void Function(SuiStatus status) onStatus) {
+    listenCalls++;
     _listener = onStatus;
   }
 
@@ -142,6 +147,104 @@ Future<void> _confirmProbe(WidgetTester tester) async {
 }
 
 void main() {
+  setUp(AccessState.resetForTesting);
+
+  test(
+    'Sui subscribers share one receiver and invalidate on refresh failure',
+    () async {
+      final sui = _FakeSuiBridge(
+        status: const SuiStatus(available: true, granted: true),
+      );
+      var updates = 0;
+      void first(SuiStatus status) => updates++;
+      void second(SuiStatus status) => updates++;
+      sui.subscribe(first);
+      sui.subscribe(second);
+      expect(sui.listenCalls, 1);
+      await Future.wait([sui.loadStatus(), sui.loadStatus()]);
+      await sui.authorize();
+      expect(sui.statusCalls, 1);
+      expect(sui.requestCalls, 0);
+      sui.unsubscribe(first);
+      sui.emit(const SuiStatus(available: false, granted: false));
+      expect(updates, 1);
+      expect(sui.lastStatus?.granted, isFalse);
+      sui.status = const SuiStatus(available: true, granted: true);
+      await sui.loadStatus(refresh: true);
+      expect(sui.statusCalls, 2);
+      expect(sui.lastStatus?.granted, isTrue);
+      sui.statusError = PlatformException(code: 'service_dead');
+      await expectLater(
+        sui.loadStatus(refresh: true),
+        throwsA(isA<PlatformException>()),
+      );
+      expect(sui.lastStatus, isNull);
+      sui.unsubscribe(second);
+    },
+  );
+
+  test('late Sui status read cannot overwrite a live grant', () async {
+    final state = AccessState();
+    final read = Completer<SuiStatus>();
+    final pending = state.read('sui', () => read.future);
+    final concurrent = state.read(
+      'sui',
+      () => throw StateError('duplicate read'),
+    );
+    const granted = SuiStatus(available: true, granted: true);
+    state.record('sui', granted);
+    read.complete(const SuiStatus(available: true, granted: false));
+    expect(await pending, same(granted));
+    expect(await concurrent, same(granted));
+    expect(state.value<SuiStatus>('sui'), same(granted));
+  });
+
+  testWidgets('successful Root and Sui grants survive page recreation', (
+    tester,
+  ) async {
+    final bridge = _FakeBridge();
+    final sui = _FakeSuiBridge(
+      status: const SuiStatus(available: true, granted: true),
+    );
+    Widget page() => MaterialApp(
+      home: RootSettingsScreen(bridge: bridge, suiBridge: sui),
+    );
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+    await _openProbeDialog(tester);
+    await _confirmProbe(tester);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+    expect(bridge.probeCalls, 1);
+    expect(bridge.environmentCalls, 1);
+    expect(sui.statusCalls, 1);
+    expect(sui.requestCalls, 0);
+    expect(find.text('已获得 Root'), findsOneWidget);
+    final authorized = find.widgetWithText(FilledButton, 'Sui 已授权');
+    await tester.scrollUntilVisible(
+      authorized,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(tester.widget<FilledButton>(authorized).onPressed, isNull);
+
+    // The listener remains alive between pages and records service death.
+    await tester.pumpWidget(const SizedBox());
+    sui.emit(const SuiStatus(available: false, granted: false));
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+    final unavailable = find.text('未检测到 Sui/Shizuku 服务');
+    await tester.scrollUntilVisible(
+      unavailable,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(unavailable, findsOneWidget);
+    expect(sui.statusCalls, 1);
+    expect(sui.requestCalls, 0);
+  });
+
   test('root environment and probe result parse native maps safely', () {
     final environment = RootEnvironment.fromMap({
       'androidRelease': '15',

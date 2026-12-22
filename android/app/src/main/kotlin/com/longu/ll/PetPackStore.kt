@@ -21,7 +21,7 @@ object PetPackStore {
     data class Frame(val file: File, val durationMs: Int, val leftFile: File? = null)
     data class Pack(val token: String, val name: String, val author: String, val license: String,
                     val animations: Map<String, List<Frame>>, val format: String = "dragonbone") {
-        fun metadata(): Map<String, Any> = mapOf("name" to name, "author" to author, "license" to license,
+        fun metadata(): Map<String, Any> = mapOf("token" to token, "name" to name, "author" to author, "license" to license,
             "animations" to animations.mapValues { it.value.size }, "format" to format)
     }
     private val lock = Any()
@@ -29,7 +29,7 @@ object PetPackStore {
     private var current: Pack? = null
     private var staged: Pack? = null
     private var importingToken: String? = null
-    private val tokenPattern = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    private var libraryTokens: LinkedHashSet<String>? = null
 
     fun active(context: Context): Pack? = synchronized(lock) {
         if (!loaded) {
@@ -40,9 +40,13 @@ object PetPackStore {
                     require(size == 36 && it.read() == -1)
                     String(bytes, 0, size, Charsets.UTF_8)
                 }
-                require(tokenPattern.matches(token))
+                require(PetPackLibrary.validToken(token))
                 readPack(packDirectory(context, token), token)
-            } catch (_: Exception) { null }
+            } catch (error: java.io.FileNotFoundException) {
+                if (File(root(context), "active").exists()) throw error
+                null
+            } catch (error: java.io.IOException) { throw error }
+              catch (_: Exception) { null }
             loaded = true
         }
         current
@@ -57,20 +61,21 @@ object PetPackStore {
         val token = UUID.randomUUID().toString()
         synchronized(lock) {
             active(context)
-            staged?.let { deletePack(context, it.token) }
+            staged?.let { deleteStage(context, it.token) }
             staged = null
             check(importingToken == null) { "Another pet pack import is running" }
             importingToken = token
-            cleanupUnused(context)
+            cleanupStages(context)
         }
         var completed = false
         try {
-            val directory = packDirectory(context, token)
+            val directory = stageDirectory(context, token)
             check(directory.mkdir()) { "Could not create private pack stage" }
             val zip = File(directory, "source.zip")
             PetPackArchive.copyZip(input, zip)
-            val contents = PetPackArchive.scan(zip)
+            val contents = PetPackCodexImages.expand(PetPackArchive.scan(zip))
             val warnings = mutableListOf<String>()
+            warnings.addAll(contents.warnings)
             var directional: PetDirectionalFrames.Result? = null
             val manifest = if (contents.format == "shimeji") {
                 val parsed = PetPackShimeji.parse(contents)
@@ -108,10 +113,11 @@ object PetPackStore {
             var normalizedBytes = 0L
             fun normalizedFile(path: String, variant: PetDirectionalFrames.Variant? = null): File {
                 usedPaths.add(path)
-                return normalized.getOrPut(NormalizedKey(path, variant?.source, variant?.mirror ?: false)) {
+                val mirror = variant?.mirror ?: (path in contents.mirrorPaths)
+                return normalized.getOrPut(NormalizedKey(path, variant?.source, mirror)) {
                     val bytes = contents.images[path] ?: throw IllegalArgumentException("Missing frame image: $path")
                     val target = File(directory, "frame_${normalized.size}.png")
-                    if (normalizeImage(bytes, target, variant?.source, directional?.layout, variant?.mirror ?: false))
+                    if (normalizeImage(bytes, target, variant?.source, directional?.layout, mirror))
                         warnings.add("图片已缩小至512像素以内：$path")
                     normalizedBytes += target.length()
                     require(normalizedBytes <= PetPackRules.MAX_TOTAL_BYTES - PetPackRules.MAX_VALIDATED_BYTES) {
@@ -138,6 +144,7 @@ object PetPackStore {
                     val pair = directional?.animations?.getValue(action)?.get(index)
                     val image = pair?.right?.let { normalizedFile(it.path, it) } ?: normalizedFile(path)
                     val leftImage = pair?.left?.let { normalizedFile(it.path, it) }
+                        ?: contents.leftPaths[path]?.let { normalizedFile(it) }
                     frames.add(Frame(image, duration, leftImage))
                 }
                 animations[action] = frames
@@ -156,31 +163,39 @@ object PetPackStore {
         } finally {
             synchronized(lock) {
                 if (importingToken == token) importingToken = null
-                if (!completed) deletePack(context, token)
+                if (!completed) deleteStage(context, token)
             }
         }
     }
 
     fun confirm(context: Context, token: String) = synchronized(lock) {
-        val pack = staged?.takeIf { it.token == token } ?: throw IllegalArgumentException("Pet pack preview expired")
-        val atomic = pointer(context)
-        val output = atomic.startWrite()
-        try {
-            output.write(token.toByteArray(Charsets.UTF_8))
-            atomic.finishWrite(output)
-        } catch (error: Exception) {
-            atomic.failWrite(output)
+        require(PetPackLibrary.validToken(token)) { "Invalid pack token" }
+        staged?.takeIf { it.token == token } ?: throw IllegalArgumentException("Pet pack preview expired")
+        val tokens = loadLibrary(context)
+        val source = stageDirectory(context, token)
+        // Revalidate before admission. A rejected confirmation leaves the stage available to cancel.
+        readPack(source, token)
+        val sizes = tokens.associateWith { PetPackLibrary.bytes(packDirectory(context, it)) }
+        PetPackLibrary.admit(sizes, token, PetPackLibrary.bytes(source))
+        val target = packDirectory(context, token)
+        check(!target.exists() && source.renameTo(target)) { "Could not retain pet pack" }
+        val next = LinkedHashSet(tokens).apply { add(token) }
+        try { writeLibrary(context, next) } catch (error: Exception) {
+            check(target.renameTo(source)) { "Could not restore pet pack stage" }
             throw error
         }
+        libraryTokens = next
+        // Once retained, even a failed active-pointer write must never delete the saved material.
+        staged = null
+        val pack = readPack(target, token)
+        writePointer(context, token)
         current = pack
         loaded = true
-        staged = null
-        cleanupUnused(context)
     }
 
     fun cancel(context: Context, token: String) = synchronized(lock) {
         val pack = staged?.takeIf { it.token == token } ?: return@synchronized
-        deletePack(context, pack.token)
+        deleteStage(context, pack.token)
         staged = null
     }
 
@@ -282,18 +297,182 @@ object PetPackStore {
 
     fun deactivate(context: Context) = synchronized(lock) {
         active(context)
+        // Migrate the old active package before clearing its sole historical pointer.
+        loadLibrary(context)
+        writePointer(context, "")
+        current = null
+        loaded = true
+    }
+
+    fun library(context: Context): List<Map<String, Any>> = synchronized(lock) {
+        val tokens = loadLibrary(context)
+        val activeToken = active(context)?.token
+        tokens.map { token ->
+            val pack = readPack(packDirectory(context, token), token)
+            pack.metadata() + mapOf("active" to (token == activeToken),
+                "bytes" to PetPackLibrary.bytes(packDirectory(context, token)))
+        }
+    }
+
+    fun activate(context: Context, token: String) = synchronized(lock) {
+        PetPackLibrary.selected(loadLibrary(context), token)
+        val pack = readPack(packDirectory(context, token), token)
+        PetPackLibrary.bytes(packDirectory(context, token))
+        writePointer(context, token)
+        current = pack
+        loaded = true
+    }
+
+    fun delete(context: Context, token: String) = synchronized(lock) {
+        val tokens = loadLibrary(context)
+        PetPackLibrary.removable(tokens, token, active(context)?.token)
+        val directory = packDirectory(context, token)
+        // Validate every target before deleting any file. No path supplied by the channel is used.
+        PetPackLibrary.bytes(directory)
+        val next = LinkedHashSet(tokens).apply { remove(token) }
+        val removed = File(root(context), "deleted_$token")
+        check(!removed.exists() && directory.renameTo(removed)) { "Could not remove saved pet" }
+        try { writeLibrary(context, next) } catch (error: Exception) {
+            check(removed.renameTo(directory)) { "Could not restore saved pet" }
+            throw error
+        }
+        libraryTokens = next
+        try { deleteDirectory(removed) } catch (_: Exception) { /* Retried during stage cleanup. */ }
+    }
+
+    /** The caller supplies a freshly normalized private PNG; it is never used as a path token. */
+    fun importImage(context: Context, image: File) = synchronized(lock) {
+        check(importingToken == null && staged == null) { "Finish the pet pack preview first" }
+        val token = UUID.randomUUID().toString()
+        val directory = stageDirectory(context, token)
+        check(directory.mkdir()) { "Could not stage pet image" }
+        try {
+            val target = File(directory, "frame_0.png")
+            image.copyTo(target)
+            val pack = Pack(token, "自定义图片", "本地导入", "未注明",
+                mapOf("idle" to listOf(Frame(target, 1000))), "image")
+            writePack(directory, pack)
+            staged = pack
+            confirm(context, token)
+        } finally {
+            if (staged?.token == token) staged = null
+            if (directory.exists()) deleteDirectory(directory)
+        }
+    }
+
+    /** Fail closed on IO errors; recovery never clears or rewrites the active pointer. */
+    private fun loadLibrary(context: Context): LinkedHashSet<String> {
+        libraryTokens?.let { return it }
+        val atomic = AtomicFile(File(root(context), "library.json"))
+        var recover = false
+        val indexed = try {
+            atomic.openRead().use { input ->
+                val bytes = input.readBytesBounded(PetPackLibrary.MAX_INDEX_BYTES.toInt())
+                val json = JSONObject(String(bytes, Charsets.UTF_8))
+                require(json.getInt("version") == 1)
+                val array = json.getJSONArray("tokens")
+                require(array.length() <= PetPackLibrary.MAX_SCAN_DIRECTORIES)
+                LinkedHashSet<String>().apply {
+                    for (index in 0 until array.length()) {
+                        val token = array.getString(index)
+                        require(PetPackLibrary.validToken(token) && add(token))
+                    }
+                }
+            }
+        } catch (error: java.io.FileNotFoundException) {
+            // Only an absent index is recoverable as a scan. Permission/other IO failures propagate.
+            if (File(root(context), "library.json").exists()) throw error
+            recover = true
+            linkedSetOf()
+        } catch (_: org.json.JSONException) {
+            recover = true
+            linkedSetOf()
+        } catch (_: IllegalArgumentException) {
+            recover = true
+            linkedSetOf()
+        }
+        if (!recover) PetPackLibrary.recoverDeletions(root(context), indexed)
+        val tokens = if (recover) linkedSetOf<String>().apply {
+            for (token in PetPackLibrary.candidates(root(context))) {
+                try {
+                    readPack(packDirectory(context, token), token)
+                    PetPackLibrary.bytes(packDirectory(context, token))
+                    add(token)
+                } catch (error: java.io.IOException) { throw error }
+                catch (_: Exception) { /* Damaged/unvalidated directories are never admitted or deleted. */ }
+            }
+        } else indexed
+        // Old versions had only an active pointer. Preserve that package even with an older index.
+        val previous = LinkedHashSet(tokens)
+        active(context)?.let { tokens.add(it.token) }
+        if (recover) {
+            val legacy = File(context.filesDir, "pet_custom.png")
+            // Fixed migration identity prevents duplicate copies after interrupted index recovery.
+            val token = "00000000-0000-4000-8000-000000000001"
+            if (legacy.isFile && token !in tokens) {
+                val directory = packDirectory(context, token)
+                // Retry only this fixed migration target after an interrupted earlier migration.
+                if (directory.exists()) deleteDirectory(directory)
+                check(directory.mkdir()) { "Could not migrate saved pet image" }
+                try {
+                    require(legacy.length() in 1..(10L * 1024 * 1024))
+                    val frame = File(directory, "frame_0.png")
+                    legacy.copyTo(frame)
+                    writePack(directory, Pack(token, "之前的自定义图片", "本地导入", "未注明",
+                        mapOf("idle" to listOf(Frame(frame, 1000))), "image"))
+                    readPack(directory, token)
+                    val sizes = tokens.associateWith { PetPackLibrary.bytes(packDirectory(context, it)) }
+                    PetPackLibrary.admit(sizes, token, PetPackLibrary.bytes(directory))
+                    tokens.add(token)
+                } catch (_: PetPackLibrary.CapacityException) {
+                    // A full library must remain readable so the user can free space.
+                    // The legacy image remains untouched as the static fallback.
+                    deleteDirectory(directory)
+                } catch (error: Exception) {
+                    deleteDirectory(directory)
+                    throw error
+                }
+            }
+        }
+        if (recover || tokens != previous) writeLibrary(context, tokens)
+        libraryTokens = tokens
+        return tokens
+    }
+
+    private fun InputStream.readBytesBounded(limit: Int): ByteArray {
+        val bytes = ByteArray(limit + 1)
+        var size = 0
+        while (size < bytes.size) {
+            val count = read(bytes, size, bytes.size - size)
+            if (count < 0) break
+            if (count == 0) throw java.io.IOException("Could not read saved pet index")
+            size += count
+        }
+        require(size <= limit) { "Saved library index exceeds limit" }
+        return bytes.copyOf(size)
+    }
+
+    private fun writeLibrary(context: Context, tokens: Set<String>) {
+        require(tokens.size <= PetPackLibrary.MAX_SCAN_DIRECTORIES && tokens.all(PetPackLibrary::validToken))
+        val bytes = JSONObject().put("version", 1).put("tokens", JSONArray(tokens.toList()))
+            .toString().toByteArray(Charsets.UTF_8)
+        require(bytes.size <= PetPackLibrary.MAX_INDEX_BYTES)
+        val atomic = AtomicFile(File(root(context), "library.json"))
+        val output = atomic.startWrite()
+        try { output.write(bytes); atomic.finishWrite(output) }
+        catch (error: Exception) { atomic.failWrite(output); throw error }
+    }
+
+    private fun writePointer(context: Context, token: String) {
         val atomic = pointer(context)
         val output = atomic.startWrite()
         try {
-            output.write(ByteArray(0))
+            output.write(token.toByteArray(Charsets.UTF_8))
             atomic.finishWrite(output)
         } catch (error: Exception) {
             atomic.failWrite(output)
             throw error
         }
-        current = null
-        loaded = true
-        cleanupUnused(context)
     }
 
     private fun requireKeys(json: JSONObject, allowed: Set<String>) {
@@ -350,6 +529,14 @@ object PetPackStore {
                         Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
                     target.outputStream().use { require(aligned.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Could not encode aligned frame" } }
                 } finally { aligned.recycle() }
+            } else if (mirror) {
+                val reflected = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+                try {
+                    val canvas = Canvas(reflected)
+                    canvas.scale(-1f, 1f, bitmap.width / 2f, bitmap.height / 2f)
+                    canvas.drawBitmap(bitmap, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG))
+                    target.outputStream().use { require(reflected.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Could not encode reflected frame" } }
+                } finally { reflected.recycle() }
             } else {
                 target.outputStream().use { require(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Could not encode frame" } }
             }
@@ -374,20 +561,23 @@ object PetPackStore {
     }
 
     private fun readPack(directory: File, token: String): Pack {
+        require(PetPackLibrary.validToken(token))
+        PetPackLibrary.bytes(directory)
         val manifest = File(directory, "validated.json")
-        require(manifest.length() <= PetPackRules.MAX_VALIDATED_BYTES)
+        require(manifest.isFile && manifest.length() in 1..PetPackRules.MAX_VALIDATED_BYTES.toLong())
         val json = JSONObject(manifest.readText())
         val format = json.optString("format", "dragonbone")
-        require(format in setOf("dragonbone", "shimeji"))
+        require(format in setOf("dragonbone", "shimeji", "image"))
         val animations = linkedMapOf<String, List<Frame>>()
         val checked = mutableMapOf<String, File>()
         fun readFrameFile(filename: String): File = checked.getOrPut(filename) {
             require(Regex("frame_[0-9]{1,3}\\.png").matches(filename))
             val file = File(directory, filename)
-            require(file.isFile && file.length() <= PetPackRules.MAX_FILE_BYTES)
+            require(file.canonicalFile == file.absoluteFile && file.canonicalFile.parentFile == directory.canonicalFile)
+            require(file.isFile && file.length() in 1..PetPackRules.MAX_FILE_BYTES.toLong())
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
-            require(bounds.outWidth in 1..512 && bounds.outHeight in 1..512)
+            require(bounds.outWidth in 1..512 && bounds.outHeight in 1..512 && bounds.outMimeType == "image/png")
             file
         }
         val actions = json.getJSONObject("animations")
@@ -399,7 +589,7 @@ object PetPackStore {
                 val frame = frames.getJSONObject(index)
                 val file = readFrameFile(frame.getString("file"))
                 val leftFile = if (frame.has("leftFile")) {
-                    require(format == "shimeji") { "Directional images require Shimeji format" }
+                    require(format != "image") { "Static images cannot have directional frames" }
                     readFrameFile(frame.getString("leftFile"))
                 } else null
                 val duration = frame.get("durationMs") as Number
@@ -414,29 +604,42 @@ object PetPackStore {
     private fun root(context: Context): File = File(context.filesDir, "pet_packs").apply {
         check(isDirectory || mkdir()) { "Could not create private pack directory" }
         check(canonicalFile.parentFile == context.filesDir.canonicalFile) { "Invalid pack root" }
-    }
+    }.canonicalFile
     private fun pointer(context: Context) = AtomicFile(File(root(context), "active"))
-    private fun packDirectory(context: Context, token: String): File {
-        require(tokenPattern.matches(token)) { "Invalid pack token" }
-        val root = root(context).canonicalFile
-        return File(root, token).also { require(it.canonicalFile.parentFile == root) { "Invalid pack target" } }
+    private fun packDirectory(context: Context, token: String): File = PetPackLibrary.directory(root(context), token)
+    private fun stages(context: Context): File = File(root(context), "stages").apply {
+        check(isDirectory || mkdir()) { "Could not create pack stages" }
+        check(canonicalFile == absoluteFile && canonicalFile.parentFile == root(context).canonicalFile)
     }
-    private fun deletePack(context: Context, token: String) {
-        val directory = packDirectory(context, token)
+    private fun stageDirectory(context: Context, token: String): File = PetPackLibrary.directory(stages(context), token)
+    private fun deleteStage(context: Context, token: String) = deleteDirectory(stageDirectory(context, token))
+    private fun deleteDirectory(directory: File) {
         if (!directory.exists()) return
+        check(directory.canonicalFile == directory.absoluteFile && directory.isDirectory) { "Unsafe pack cleanup directory" }
         // Generated directories contain only generated flat files; never follow nested links or supplied paths.
-        directory.listFiles()?.forEach { child ->
-            check(child.canonicalFile.parentFile == directory.canonicalFile && child.isFile) { "Unsafe pack cleanup target" }
+        val children = directory.listFiles() ?: throw java.io.IOException("Could not inspect pack cleanup directory")
+        check(children.size <= PetPackLibrary.MAX_PACK_FILES + 1) { "Too many pack cleanup files" }
+        children.forEach { child ->
+            check(child.canonicalFile == child.absoluteFile && child.canonicalFile.parentFile == directory.canonicalFile && child.isFile) { "Unsafe pack cleanup target" }
+        }
+        children.forEach { child ->
             check(child.delete()) { "Could not delete pack file" }
         }
         check(directory.delete()) { "Could not delete pack directory" }
     }
-    private fun cleanupUnused(context: Context) {
-        val keep = setOfNotNull(current?.token, staged?.token, importingToken)
-        // Cleanup failure must not turn a committed activation into a reported failure.
+    private fun cleanupStages(context: Context) {
+        // Resolve interrupted deletions against the committed index before touching tombstones.
+        // A cold-start import can arrive before the library screen has ever been opened.
+        val saved = try { loadLibrary(context) } catch (_: Exception) { return }
+        val keep = setOfNotNull(staged?.token, importingToken)
         try {
-            root(context).listFiles()?.filter { tokenPattern.matches(it.name) && it.name !in keep }?.forEach {
-                try { deletePack(context, it.name) } catch (_: Exception) { }
+            PetPackLibrary.candidates(stages(context)).filter { it !in keep }.forEach {
+                try { deleteStage(context, it) } catch (_: Exception) { }
+            }
+            root(context).listFiles()?.filter { it.name.startsWith("deleted_") &&
+                PetPackLibrary.validToken(it.name.removePrefix("deleted_")) &&
+                it.name.removePrefix("deleted_") !in saved }?.forEach {
+                try { deleteDirectory(it) } catch (_: Exception) { }
             }
         } catch (_: Exception) { }
     }

@@ -152,6 +152,19 @@ class PetAnimationClockTest {
         assertEquals(2, clock.index)
     }
 
+    @Test fun slowDecodeRemainsUsableAfterSeveralFrameDeadlines() {
+        val clock = PetAnimationClock()
+        clock.load(animations, 0)
+        val decode = clock.beginDecode()!!
+        assertTrue(clock.tick(100))
+        assertTrue(clock.tick(350))
+        assertTrue(clock.tick(430))
+        assertNull(clock.beginDecode())
+        // A useful late frame must be presentable; waiting for an exact frame index can starve.
+        assertTrue(clock.finishDecode(decode))
+        assertNotNull(clock.beginDecode())
+    }
+
     @Test fun directionWhilePausedIsRetainedWithoutDecodingAndClosedIgnoresTurns() {
         val clock = PetAnimationClock()
         clock.setPaused(true, 0)

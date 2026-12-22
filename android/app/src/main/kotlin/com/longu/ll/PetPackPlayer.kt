@@ -37,13 +37,14 @@ internal class PetPackPlayer(private val view: ImageView) {
         pack = value
         playback.load(value?.animations?.mapValues { (_, frames) -> frames.map { it.durationMs } }.orEmpty(),
             SystemClock.uptimeMillis())
-        clearImage()
+        // Keep a visible frame while the new pack's first frame is being decoded.
+        clearImage(clearDrawable = value == null)
         startClock()
     }
 
-    private fun clearImage() {
+    private fun clearImage(clearDrawable: Boolean = true) {
         shownKey = null
-        view.setImageDrawable(null)
+        if (clearDrawable) view.setImageDrawable(null)
         synchronized(cache) {
             // The render thread can still reference the previous drawable for this frame.
             // Drop ownership and let GC reclaim it after ImageView releases it.
@@ -62,12 +63,8 @@ internal class PetPackPlayer(private val view: ImageView) {
 
     fun setFacing(facing: Float) {
         if (!playback.setFacing(facing < 0f)) return
-        if (playback.active && currentFile?.absolutePath != shownKey) {
-            // The view flips immediately. Never leave the opposite directional artwork visible
-            // during its replacement decode; cached frames are applied in this same call.
-            view.setImageDrawable(null)
-            shownKey = null
-        }
+        // Keep the previous drawable until the replacement is ready. Clearing it here caused
+        // invisible pets on slow storage or with frequent turns. Cached frames still swap now.
         displayFrame()
     }
 
@@ -122,10 +119,14 @@ internal class PetPackPlayer(private val view: ImageView) {
                         }
                     }
                     val wanted = currentFile?.absolutePath
-                    if (bitmap != null && wanted == key) {
+                    if (bitmap != null) {
+                        // This generation still matches the pack/action/facing. Show useful pixels
+                        // even if the clock advanced during IO; chasing only the newest frame can
+                        // otherwise starve forever when decoding takes longer than a frame.
                         view.setImageBitmap(bitmap)
                         shownKey = key
-                    } else if (wanted != key) displayFrame()
+                    }
+                    if (wanted != key) displayFrame()
                 }
             }
         } catch (_: RejectedExecutionException) { playback.finishDecode(requestedGeneration) }

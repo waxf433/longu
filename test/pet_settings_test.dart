@@ -65,6 +65,11 @@ class _FakeController extends PetController {
       freeMovement: freeMovement,
       frameRate: frameRate,
     );
+    if (imageBytes != null) {
+      state = state.copyWith(
+        petPack: {'token': 'image-new', 'name': '自定义图片', 'format': 'image'},
+      );
+    }
     return state;
   }
 
@@ -104,6 +109,50 @@ class _FakePackController extends PetPackController {
   final cancelled = <String>[];
   Future<PetPackAnimation>? animationFuture;
   final animationRequests = <String>[];
+  List<PetPackLibraryEntry> library = [];
+  final activated = <String>[];
+  final deleted = <String>[];
+  final libraryEvents = <String>[];
+  Completer<void>? activateGate;
+  Object? libraryError;
+
+  @override
+  Future<List<PetPackLibraryEntry>> getPetPackLibrary() async {
+    if (libraryError != null) throw libraryError!;
+    return library
+        .map(
+          (entry) => PetPackLibraryEntry(
+            token: entry.token,
+            name: entry.name,
+            author: entry.author,
+            format: entry.format,
+            bytes: entry.bytes,
+            active: pet.state.petPack?['token'] == entry.token,
+          ),
+        )
+        .toList();
+  }
+
+  @override
+  Future<PetState> activatePetPack(String token) async {
+    activated.add(token);
+    libraryEvents.add('activate:$token');
+    if (activateGate != null) await activateGate!.future;
+    if (error != null) throw error!;
+    final entry = library.singleWhere((entry) => entry.token == token);
+    pet.state = pet.state.copyWith(
+      petPack: {'token': token, 'name': entry.name, 'format': entry.format},
+    );
+    return pet.state;
+  }
+
+  @override
+  Future<void> deletePetPack(String token) async {
+    libraryEvents.add('delete:$token');
+    if (pet.state.petPack?['token'] == token) throw StateError('active pet');
+    deleted.add(token);
+    library.removeWhere((entry) => entry.token == token);
+  }
 
   @override
   Future<PetPackAnimation> getPetPackPreview(
@@ -151,6 +200,7 @@ class _FakePackController extends PetPackController {
   @override
   Future<PetState> removePetPack() async {
     removals++;
+    libraryEvents.add('deactivate');
     if (error != null) throw error!;
     pet.state = pet.state.copyWith(clearPetPack: true);
     return pet.state;
@@ -275,6 +325,218 @@ Future<void> _openPack(WidgetTester tester) async {
 }
 
 void main() {
+  test(
+    'library channel preserves opaque identities and image source',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('test/pet-library');
+      final calls = <MethodCall>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        if (call.method == 'getPetPackLibrary') {
+          return [
+            {
+              'token': 'opaque-a',
+              'name': '小云',
+              'format': 'image',
+              'author': '本地导入',
+              'active': true,
+              'bytes': 123,
+            },
+            {
+              'token': 'opaque-b',
+              'name': '小芽',
+              'format': 'shimeji',
+              'active': false,
+            },
+          ];
+        }
+        if (call.method == 'activatePetPack') {
+          return {
+            'petPack': {'token': 'opaque-b', 'name': '小芽'},
+          };
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      const controller = MethodChannelPetPackController(channel: channel);
+      final library = await controller.getPetPackLibrary();
+      expect(library.map((entry) => entry.token), ['opaque-a', 'opaque-b']);
+      expect(library.first.format, 'image');
+      expect(library.first.bytes, 123);
+      expect(library.first.active, true);
+      expect(
+        (await controller.activatePetPack('opaque-b')).petPack!['token'],
+        'opaque-b',
+      );
+      await controller.deletePetPack('opaque-a');
+      expect(calls.map((call) => call.method), [
+        'getPetPackLibrary',
+        'activatePetPack',
+        'deletePetPack',
+      ]);
+      expect(calls[1].arguments, {'token': 'opaque-b'});
+      expect(calls[2].arguments, {'token': 'opaque-a'});
+    },
+  );
+
+  testWidgets(
+    'saved image and animation switch back without importing or changing counters',
+    (tester) async {
+      final pet = _FakeController(
+        state: const PetState(
+          frameRate: 90,
+          petCount: 4,
+          petPack: {'token': 'a', 'name': '旧图片', 'format': 'image'},
+        ),
+      );
+      final pack = _FakePackController(pet)
+        ..library = [
+          const PetPackLibraryEntry(
+            token: 'a',
+            name: '旧图片',
+            format: 'image',
+            author: '本地导入',
+          ),
+          const PetPackLibraryEntry(token: 'b', name: '动画龙', format: 'shimeji'),
+        ];
+      await tester.pumpWidget(_screen(controller: pet, packController: pack));
+      await tester.pumpAndSettle();
+      final useB = find.byKey(const ValueKey('library-use-b'));
+      await _scrollTo(tester, useB, 180);
+      expect(find.text('来源：单张图片 · 本地导入'), findsOneWidget);
+      expect(find.text('当前使用'), findsOneWidget);
+      await tester.tap(useB);
+      await tester.pumpAndSettle();
+      final useA = find.byKey(const ValueKey('library-use-a'));
+      await _scrollTo(tester, useA, -140);
+      await tester.tap(useA);
+      await tester.pumpAndSettle();
+      expect(pack.activated, ['b', 'a']);
+      expect(pack.picks, 0);
+      expect(pack.deleted, isEmpty);
+      expect(pet.state.petPack!['token'], 'a');
+      expect(pet.state.petCount, 4);
+      expect(pet.state.frameRate, 90);
+    },
+  );
+
+  testWidgets(
+    'library switch prevents duplicate taps and restores controls after failure',
+    (tester) async {
+      final pet = _FakeController(
+        state: const PetState(petPack: {'token': 'a', 'name': '旧角色'}),
+      );
+      final gate = Completer<void>();
+      final pack = _FakePackController(pet, error: StateError('read failed'))
+        ..activateGate = gate
+        ..library = [const PetPackLibraryEntry(token: 'b', name: '新角色')];
+      await tester.pumpWidget(_screen(controller: pet, packController: pack));
+      await tester.pumpAndSettle();
+      final use = find.byKey(const ValueKey('library-use-b'));
+      await _scrollTo(tester, use, 180);
+      final callback = tester.widget<OutlinedButton>(use).onPressed!;
+      callback();
+      callback();
+      await tester.pump();
+      expect(pack.activated, ['b']);
+      expect(tester.widget<OutlinedButton>(use).onPressed, isNull);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(pet.state.petPack!['token'], 'a');
+      expect(find.textContaining('切换失败'), findsOneWidget);
+      expect(tester.widget<OutlinedButton>(use).onPressed, isNotNull);
+    },
+  );
+
+  testWidgets(
+    'library deletion cancels safely then deactivates active pet before explicit deletion',
+    (tester) async {
+      final pet = _FakeController(
+        state: const PetState(
+          petPack: {'token': 'a', 'name': '旧图片', 'format': 'image'},
+          feedCount: 5,
+        ),
+      );
+      final pack = _FakePackController(pet)
+        ..library = [
+          const PetPackLibraryEntry(token: 'a', name: '旧图片', format: 'image'),
+        ];
+      await tester.pumpWidget(_screen(controller: pet, packController: pack));
+      await tester.pumpAndSettle();
+      final delete = find.byKey(const ValueKey('library-delete-a'));
+      await _scrollTo(tester, delete, 180);
+      await tester.tap(delete);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('当前角色会先停用'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(pack.libraryEvents, isEmpty);
+      await tester.tap(delete);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除素材'));
+      await tester.pumpAndSettle();
+      expect(pack.libraryEvents, ['deactivate', 'delete:a']);
+      expect(pack.deleted, ['a']);
+      expect(pet.state.petPack, isNull);
+      expect(pet.state.feedCount, 5);
+      expect(find.byKey(const ValueKey('library-name-a')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'capacity rejection retains stage until explicit cancel and preserves original pet',
+    (tester) async {
+      final pet = _FakeController(
+        state: const PetState(petPack: {'name': '旧角色'}),
+      );
+      final pack = _FakePackController(
+        pet,
+        preview: _packPreview(),
+        error: PlatformException(
+          code: 'library_full',
+          message: '角色库最多保存 12 个角色包',
+        ),
+      );
+      await tester.pumpWidget(_screen(controller: pet, packController: pack));
+      await tester.pumpAndSettle();
+      await _openPack(tester);
+      await tester.tap(find.text('确认使用角色包'));
+      await tester.pumpAndSettle();
+      expect(find.text('角色库已满'), findsOneWidget);
+      expect(pack.cancelled, isEmpty);
+      expect(pet.state.petPack!['name'], '旧角色');
+      await tester.tap(find.text('取消本次导入'));
+      await tester.pumpAndSettle();
+      expect(pack.cancelled, ['stage-1']);
+    },
+  );
+
+  testWidgets('library read failure leaves current pet visible and can retry', (
+    tester,
+  ) async {
+    final pet = _FakeController(
+      state: const PetState(petPack: {'token': 'a', 'name': '旧角色'}),
+    );
+    final pack = _FakePackController(pet)
+      ..libraryError = StateError('read failed');
+    await tester.pumpWidget(_screen(controller: pet, packController: pack));
+    await tester.pumpAndSettle();
+    await _scrollTo(tester, find.text('重新读取角色库'), 180);
+    expect(find.textContaining('暂时无法读取角色库'), findsOneWidget);
+    expect(pet.state.petPack!['token'], 'a');
+    pack.libraryError = null;
+    pack.library = [const PetPackLibraryEntry(token: 'a', name: '旧角色')];
+    await tester.tap(find.text('重新读取角色库'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('library-name-a')), findsOneWidget);
+    expect(find.text('当前使用'), findsOneWidget);
+    expect(pack.activated, isEmpty);
+    expect(pack.deleted, isEmpty);
+  });
+
   testWidgets('narrow pet settings keep all groups and actions reachable', (
     tester,
   ) async {
@@ -894,9 +1156,9 @@ void main() {
     expect(pet.lastSave!['imageBytes'], isNull);
     expect(pet.state.petPack, oldPack);
     expect(pet.lastSave!['frameRate'], 120);
-    await _scrollTo(tester, find.text('移除角色包，恢复静态外观'), -160);
-    await tester.ensureVisible(find.text('移除角色包，恢复静态外观'));
-    await tester.tap(find.text('移除角色包，恢复静态外观'));
+    await _scrollTo(tester, find.text('停用当前角色，保留素材'), -160);
+    await tester.ensureVisible(find.text('停用当前角色，保留素材'));
+    await tester.tap(find.text('停用当前角色，保留素材'));
     await tester.pumpAndSettle();
     expect(pack.removals, 1);
     expect(pet.state.petPack, isNull);
@@ -909,7 +1171,9 @@ void main() {
 
   for (final reset in [false, true]) {
     testWidgets(
-      '${reset ? 'reset' : 'single image import'} accepts native pack deactivation',
+      reset
+          ? 'reset exits active pet'
+          : 'single image import becomes saved image pet',
       (tester) async {
         final pet = _FakeController(
           state: const PetState(
@@ -938,12 +1202,17 @@ void main() {
           await tester.tap(find.text('确认导入'));
           await tester.pumpAndSettle();
         }
-        expect(pet.state.petPack, isNull);
+        if (reset) {
+          expect(pet.state.petPack, isNull);
+        } else {
+          expect(pet.state.petPack!['format'], 'image');
+        }
         expect(pet.state.petCount, 7);
         expect(pet.lastSave!['frameRate'], 120);
         expect(pet.state.frameRate, 120);
-        await _scrollTo(tester, find.text('当前使用静态外观'), 120);
-        expect(find.text('当前使用静态外观'), findsOneWidget);
+        final current = find.text(reset ? '当前使用静态外观' : '当前角色包：自定义图片');
+        await _scrollTo(tester, current, 120);
+        expect(current, findsOneWidget);
       },
     );
   }

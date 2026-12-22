@@ -1819,12 +1819,6 @@ class _ChatScreenState extends State<ChatScreen>
       surfaceTintColor: Colors.transparent,
       title: Row(
         children: [
-          action(
-            '状态详情',
-            Icons.account_tree_outlined,
-            () => widget.homePanel!(true),
-          ),
-          const SizedBox(width: 4),
           Expanded(
             child: Material(
               color: colors.surfaceContainerLow,
@@ -1895,7 +1889,6 @@ class _ChatScreenState extends State<ChatScreen>
             ),
           ),
           const SizedBox(width: 4),
-          action('快捷功能', Icons.menu_rounded, () => widget.homePanel!(false)),
           action(
             '语音对话',
             Icons.phone_outlined,
@@ -2433,17 +2426,13 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   static const _petChannel = MethodChannel('com.longu.ll/pet');
   bool _petEnabled = false;
-  bool _busy = false;
   String? _status;
   Uint8List? _petImage;
-  String _petMessage = '今天也想和你一起玩。';
-  int _petCount = 0;
-  int _feedCount = 0;
+  String _petName = '龙骨';
   bool _refreshingPet = false;
   final _chat = GlobalKey<_ChatScreenState>();
   ModelProfile? _homeModel;
   final ValueNotifier<int> _petRevision = ValueNotifier(0);
-  int _petIntentEpoch = 0;
 
   void _updatePet(VoidCallback update) {
     if (!mounted) return;
@@ -2536,26 +2525,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _applyPetState(Map<dynamic, dynamic> state) {
     if (!mounted) return;
+    final pet = PetState.fromMap(state);
+    final name = pet.petPack?['name'] as String?;
     _updatePet(() {
-      _petEnabled = state['enabled'] == true;
-      if (_petEnabled) _status = null;
-      _petImage = state['imageBytes'] as Uint8List?;
-      _petMessage = state['message'] as String? ?? '今天也想和你一起玩。';
-      _petCount = state['petCount'] as int? ?? 0;
-      _feedCount = state['feedCount'] as int? ?? 0;
+      _petEnabled = pet.enabled;
+      _status = null;
+      _petImage = pet.imageBytes;
+      _petName = name == null || name.trim().isEmpty ? '龙骨' : name.trim();
     });
   }
 
   Future<void> _refreshPet() async {
-    if (_refreshingPet || _busy) return;
+    if (_refreshingPet) return;
     _refreshingPet = true;
-    final intentEpoch = _petIntentEpoch;
     try {
       final preferences = await SharedPreferences.getInstance();
       var state = await _petChannel.invokeMapMethod<dynamic, dynamic>(
         'getPetState',
       );
-      if (!mounted || intentEpoch != _petIntentEpoch || _busy) return;
+      if (!mounted) return;
       if (state?['manuallyClosed'] == true) {
         await preferences.setBool('pet.autoShow', false);
       }
@@ -2563,7 +2551,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           state?['manuallyClosed'] != true &&
           state?['enabled'] != true) {
         final allowed = await _petChannel.invokeMethod<bool>('canDrawOverlays');
-        if (!mounted || intentEpoch != _petIntentEpoch || _busy) return;
+        if (!mounted) return;
         if (allowed == true) {
           await _petChannel.invokeMethod<bool>('startFloatingPet');
           state = await _petChannel.invokeMapMethod<dynamic, dynamic>(
@@ -2571,33 +2559,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           );
         }
       }
-      if (state != null && intentEpoch == _petIntentEpoch) {
-        _applyPetState(state);
-      }
+      if (state != null) _applyPetState(state);
     } on MissingPluginException {
       // Keep the default avatar in non-Android previews.
     } on PlatformException catch (error) {
       _updatePet(() => _status = error.message ?? '暂时无法读取桌宠状态');
     } finally {
       _refreshingPet = false;
-    }
-  }
-
-  Future<void> _interactWithPet(String action) async {
-    if (_busy) return;
-    _updatePet(() => _busy = true);
-    try {
-      final state = await _petChannel.invokeMapMethod<dynamic, dynamic>(
-        'interactWithPet',
-        {'action': action},
-      );
-      if (state != null) _applyPetState(state);
-    } on MissingPluginException {
-      _updatePet(() => _status = '互动需要在 Android 应用中运行。');
-    } on PlatformException catch (error) {
-      _updatePet(() => _status = error.message ?? '互动未完成，请重试');
-    } finally {
-      _updatePet(() => _busy = false);
     }
   }
 
@@ -2609,68 +2577,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  Future<void> _togglePet() async {
-    if (_busy) return;
-    _petIntentEpoch++;
-    _updatePet(() {
-      _busy = true;
-      _status = null;
-    });
-    try {
-      if (_petEnabled) {
-        await _petChannel.invokeMethod<void>('stopFloatingPet');
-        final preferences = await SharedPreferences.getInstance();
-        await preferences.setBool('pet.autoShow', false);
-        _updatePet(() => _petEnabled = false);
-      } else {
-        final preferences = await SharedPreferences.getInstance();
-        await preferences.setBool('pet.autoShow', true);
-        final allowed = await _petChannel.invokeMethod<bool>('canDrawOverlays');
-        if (!mounted) return;
-        if (allowed != true) {
-          await showDialog<void>(
-            context: context,
-            builder: (dialogContext) => AlertDialog(
-              title: const Text('需要悬浮窗权限'),
-              content: const Text('请在权限管理中允许龙骨显示悬浮桌宠。'),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext),
-                  child: const Text('取消'),
-                ),
-                FilledButton(
-                  onPressed: () async {
-                    Navigator.pop(dialogContext);
-                    await Navigator.of(context).push<void>(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const PermissionSettingsScreen(),
-                      ),
-                    );
-                    if (mounted) await _refreshPet();
-                  },
-                  child: const Text('去设置'),
-                ),
-              ],
-            ),
-          );
-          return;
-        }
-        final started = await _petChannel.invokeMethod<bool>(
-          'startFloatingPet',
-        );
-        if (mounted && started == true) {
-          _updatePet(() => _petEnabled = true);
-        } else if (mounted) {
-          _updatePet(() => _status = '悬浮桌宠未启动，请在设置的权限管理中检查悬浮窗权限。');
-        }
-      }
-    } on MissingPluginException {
-      _updatePet(() => _status = '当前是预览环境；悬浮桌宠需要在 Android 应用中运行。');
-    } on PlatformException catch (error) {
-      _updatePet(() => _status = error.message ?? '悬浮桌宠启动失败，请检查系统授权。');
-    } finally {
-      _updatePet(() => _busy = false);
-    }
+  Future<void> _openPetSettings() async {
+    _closePanel();
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => const PetSettingsScreen()),
+    );
+    if (mounted) await _refreshPet();
   }
 
   @override
@@ -2706,108 +2618,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget _petCard(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-      decoration: BoxDecoration(
-        color: colors.surfaceContainerLow,
-        border: Border.all(color: colors.outlineVariant),
-        borderRadius: BorderRadius.circular(20),
+    return Material(
+      key: const ValueKey('home-pet-settings'),
+      color: colors.surfaceContainerHigh,
+      elevation: 4,
+      shadowColor: Colors.black26,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(color: colors.outlineVariant),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '悬浮桌宠',
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      _petEnabled ? '已经来到桌面啦' : '安静待命，等你唤醒',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              Semantics(
-                label: '宠物预览，单击摸摸，双击玩耍',
-                button: true,
-                child: GestureDetector(
-                  onTap: () => _interactWithPet('pet'),
-                  onDoubleTap: () => _interactWithPet('play'),
-                  child: _DragonboneAvatar(size: 72, imageBytes: _petImage),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.tonalIcon(
-              onPressed: _busy ? null : _togglePet,
-              icon: Icon(
-                _petEnabled
-                    ? Icons.visibility_off_rounded
-                    : Icons.open_in_new_rounded,
-              ),
-              label: Text(
-                _busy
-                    ? '正在处理…'
-                    : _petEnabled
-                    ? '关闭悬浮桌宠'
-                    : '启用悬浮桌宠',
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          Text(_petMessage, style: theme.textTheme.bodyMedium),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            children: [
-              TextButton.icon(
-                onPressed: _busy ? null : () => _interactWithPet('pet'),
-                icon: const Icon(Icons.favorite_outline_rounded),
-                label: Text('摸摸 $_petCount'),
-              ),
-              TextButton.icon(
-                onPressed: _busy ? null : () => _interactWithPet('feed'),
-                icon: const Icon(Icons.restaurant_rounded),
-                label: Text('喂食 $_feedCount'),
-              ),
-              TextButton.icon(
-                onPressed: () async {
-                  await Navigator.of(context).push<void>(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const PetSettingsScreen(),
-                    ),
-                  );
-                  if (mounted) await _refreshPet();
-                },
-                icon: const Icon(Icons.palette_outlined),
-                label: const Text('外观与互动'),
-              ),
-            ],
-          ),
-          if (_status != null) ...[
-            const SizedBox(height: 12),
-            Text(
-              _status!,
-              style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
-            ),
-          ],
-        ],
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+        leading: ExcludeSemantics(
+          child: _DragonboneAvatar(size: 36, imageBytes: _petImage),
+        ),
+        title: const Text('悬浮桌宠', maxLines: 1),
+        subtitle: Text(
+          '$_petName · ${_status ?? (_petEnabled ? '桌面陪伴中' : '未显示')}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        trailing: const Icon(Icons.chevron_right_rounded),
+        onTap: _openPetSettings,
       ),
     );
   }

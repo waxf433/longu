@@ -6,6 +6,16 @@ import kotlin.math.abs
 import kotlin.random.Random
 
 class PetMotionEngineTest {
+    private fun only(behavior: String, speed: Float = 1f, dwell: Double = 1.0) = PetMotionEngine.Config(
+        idleWeight = if (behavior == "idle") 1 else 0,
+        walkWeight = if (behavior == "walk") 1 else 0,
+        jumpWeight = if (behavior == "jump") 1 else 0,
+        climbWeight = if (behavior == "climb") 1 else 0,
+        flyWeight = if (behavior == "fly") 1 else 0,
+        speedScale = speed,
+        dwellScale = dwell,
+    )
+
     private fun falling(seed: Int = 7) = PetMotionEngine(Random(seed)).apply {
         setBounds(2000f, 2000f)
         place(500f, 200f)
@@ -125,32 +135,30 @@ class PetMotionEngineTest {
     }
 
     @Test fun walkingAcceleratesAndFlightSteersWithoutVelocitySnaps() {
-        var testedWalk = false
-        var testedFly = false
-        for (seed in 0..100) {
-            val pet = PetMotionEngine(Random(seed)).apply {
-                setBounds(1000f, 800f); place(500f, 800f)
-                repeat(3) { wakeResting(0.5) }
+        val walkSpeeds = mutableSetOf<Int>()
+        for (seed in 0..30) {
+            val walk = PetMotionEngine(Random(seed), only("walk")).apply {
+                setBounds(1000f, 800f); place(500f, 800f); repeat(3) { wakeResting(0.5) }
             }
-            if (pet.mode == "walk") {
-                assertEquals(0f, pet.vx, 0f)
-                pet.advance(1.0 / 120)
-                assertTrue(abs(pet.vx) in 0.1f..2f)
-                repeat(60) { pet.advance(1.0 / 120) }
-                assertEquals(38f, abs(pet.vx), 0.01f)
-                testedWalk = true
+            assertEquals("walk", walk.mode)
+            assertEquals(0f, walk.vx, 0f)
+            walk.advance(1.0 / 120)
+            assertTrue(abs(walk.vx) in 0.1f..2f)
+            repeat(60) { walk.advance(1.0 / 120) }
+            assertTrue(abs(walk.vx) in 24f..64f)
+            walkSpeeds += abs(walk.vx).toInt()
+
+            val fly = PetMotionEngine(Random(seed), only("fly")).apply {
+                setBounds(1000f, 800f); place(500f, 800f); repeat(3) { wakeResting(0.5) }
             }
-            if (pet.mode == "fly") {
-                assertEquals(0f, pet.vy, 0f)
-                pet.advance(1.0 / 120)
-                assertTrue(pet.vy in -4f..-0.1f)
-                assertTrue(abs(pet.vx) < 3f)
-                assertFalse(pet.grounded)
-                testedFly = true
-            }
+            assertEquals("fly", fly.mode)
+            assertEquals(0f, fly.vy, 0f)
+            fly.advance(1.0 / 120)
+            assertTrue(fly.vy in -4f..-0.1f)
+            assertTrue(abs(fly.vx) < 3f)
+            assertFalse(fly.grounded)
         }
-        assertTrue(testedWalk)
-        assertTrue(testedFly)
+        assertTrue("Walking speed should vary between decisions", walkSpeeds.size > 8)
     }
 
     @Test fun expandingBoundsWakesGravityForPreviouslyRestingPet() {
@@ -166,48 +174,188 @@ class PetMotionEngineTest {
         assertTrue(pet.vy > 0f)
     }
 
-    @Test fun shimejiClimbAttachesToEdgeAndStopsAtScreenEnd() {
-        var climber: PetMotionEngine? = null
-        for (seed in 0..200) {
-            val candidate = PetMotionEngine(Random(seed)).apply {
-                setBounds(500f, 800f)
-                place(200f, 800f)
-                repeat(8) { wakeResting(0.5) }
-            }
-            if (candidate.mode == "climb") {
-                climber = candidate
-                break
-            }
+    @Test fun fallingAfterExpansionEventuallyResumesAutonomousDecisions() {
+        val pet = PetMotionEngine(Random(5), only("walk")).apply {
+            setBounds(500f, 500f); place(200f, 500f)
+            setBounds(600f, 800f)
         }
-        assertNotNull(climber)
-        val pet = climber!!
-        assertTrue(pet.x == 0f || pet.x == 500f)
-        val initialY = pet.y
-        pet.advance(0.1)
-        assertEquals("climb", pet.mode)
-        assertTrue(pet.y < initialY)
-        // One integration of dy/dt, with exponential acceleration from 0 toward -34 dp/s.
-        val expectedY = initialY - 34f * (0.1f - (1f - kotlin.math.exp(-0.4f)) / 4f)
-        assertEquals(expectedY, pet.y, 0.03f)
-        val edge = pet.x
-        repeat(600) { pet.advance(1.0 / 120) }
-        assertEquals(edge, pet.x, 0f)
-        assertTrue(pet.y in 0f..800f)
+        repeat(120 * 5) { pet.advance(1.0 / 120) }
+        assertTrue(pet.grounded)
+        assertEquals("walk", pet.mode)
+        assertTrue(abs(pet.vx) > 1f)
+        assertTrue(pet.secondsUntilDecision < 10.0)
+    }
+
+    @Test fun climbingWalksToWallContinuouslyThenTravelsAlongCeiling() {
+        var sawCeilingTravel = false
+        for (seed in 0..20) {
+            val pet = PetMotionEngine(Random(seed), only("climb", speed = 2f, dwell = 10.0)).apply {
+                setBounds(96f, 80f); place(48f, 80f)
+                repeat(15) { wakeResting(1.0) }
+            }
+            assertEquals("walk", pet.mode)
+            assertEquals("Choosing a wall must not move the pet", 48f, pet.x, 0f)
+            var sawClimb = false
+            var sawCeiling = false
+            repeat(120 * 12) {
+                val beforeX = pet.x; val beforeY = pet.y
+                pet.advance(1.0 / 120)
+                assertTrue("No horizontal teleport seed=$seed", abs(pet.x - beforeX) < 2f)
+                // A later release from the ceiling can fall faster than the climbing speed.
+                assertTrue("No vertical teleport seed=$seed", abs(pet.y - beforeY) < 4f)
+                if (pet.mode == "climb") {
+                    sawClimb = true
+                    assertTrue(pet.x == 0f || pet.x == 96f)
+                }
+                if (pet.mode == "ceiling") {
+                    sawCeiling = true
+                    assertEquals(0f, pet.y, 0f)
+                    assertFalse(pet.grounded)
+                    if (abs(pet.x - beforeX) > 0.05f) sawCeilingTravel = true
+                }
+            }
+            assertTrue("climb seed=$seed", sawClimb)
+            assertTrue("ceiling seed=$seed", sawCeiling)
+        }
+        assertTrue("Some pets travel while others deliberately hang from the ceiling", sawCeilingTravel)
     }
 
     @Test fun flightTargetIsNearLaunchHeightRatherThanUninitializedScreenTop() {
         var tested = false
         for (seed in 0..100) {
-            val pet = PetMotionEngine(Random(seed)).apply {
+            val pet = PetMotionEngine(Random(seed), only("fly")).apply {
                 setBounds(1000f, 800f); place(500f, 800f)
                 repeat(3) { wakeResting(0.5) }
             }
             if (pet.mode != "fly") continue
             repeat(120) { pet.advance(1.0 / 120) }
-            assertTrue("Flight should steer toward launch height minus 120 dp", pet.y in 650f..780f)
+            assertTrue("Flight should steer near its launch height", pet.y in 620f..795f)
             assertEquals("fly", pet.mode)
             tested = true
         }
         assertTrue(tested)
+    }
+
+    @Test fun longSeededSimulationExploresEveryModeAndAttachedTransitionsWithoutTeleporting() {
+        val modes = mutableSetOf<String>()
+        var sawCeilingPause = false
+        var sawDescent = false
+        var sawDrop = false
+        val jumps = mutableSetOf<Int>()
+        val dwellTimes = mutableSetOf<Int>()
+        for (seed in 0..15) {
+            val pet = PetMotionEngine(Random(seed)).apply { setBounds(180f, 160f); place(90f, 160f) }
+            var hangingFrames = 0
+            repeat(120 * 180) {
+                val beforeX = pet.x; val beforeY = pet.y; val beforeMode = pet.mode
+                pet.advance(1.0 / 120)
+                modes += pet.mode
+                assertTrue("finite position seed=$seed", pet.x.isFinite() && pet.y.isFinite())
+                assertTrue("finite velocity seed=$seed", pet.vx.isFinite() && pet.vy.isFinite())
+                assertTrue(pet.x in 0f..180f && pet.y in 0f..160f)
+                assertTrue("horizontal continuity seed=$seed", abs(pet.x - beforeX) < 4f)
+                assertTrue("vertical continuity seed=$seed", abs(pet.y - beforeY) < 6f)
+                hangingFrames = if (pet.mode == "ceiling" && abs(pet.vx) < 0.1f) hangingFrames + 1 else 0
+                if (hangingFrames > 60) sawCeilingPause = true
+                if (pet.mode == "climb" && pet.vy > 1f) sawDescent = true
+                if (beforeMode in listOf("climb", "ceiling") && pet.mode == "jump") sawDrop = true
+                if (beforeMode != "jump" && pet.mode == "jump" && pet.vy < -100f) jumps += pet.vy.toInt()
+                if (beforeMode != pet.mode && pet.secondsUntilDecision < 100.0) {
+                    dwellTimes += (pet.secondsUntilDecision * 10).toInt()
+                }
+            }
+        }
+        assertEquals(setOf("idle", "walk", "jump", "fly", "climb", "ceiling"), modes)
+        assertTrue(sawCeilingPause)
+        assertTrue(sawDescent)
+        assertTrue(sawDrop)
+        assertTrue(jumps.size > 8)
+        assertTrue(dwellTimes.size > 12)
+    }
+
+    @Test fun attachedLongSimulationMatchesAtAllDisplayRates() {
+        for (seed in listOf(0, 31, 999)) {
+            fun simulate(rate: Int) = PetMotionEngine(Random(seed)).apply {
+                setBounds(180f, 160f); place(90f, 160f)
+                repeat(rate * 180) { advance(1.0 / rate) }
+            }
+            val expected = simulate(120)
+            for (rate in listOf(15, 30, 60, 90)) {
+                val actual = simulate(rate)
+                assertEquals("mode seed=$seed rate=$rate", expected.mode, actual.mode)
+                assertEquals(expected.x, actual.x, 0.001f)
+                assertEquals(expected.y, actual.y, 0.001f)
+                assertEquals(expected.vx, actual.vx, 0.001f)
+                assertEquals(expected.vy, actual.vy, 0.001f)
+                assertEquals(expected.secondsUntilDecision, actual.secondsUntilDecision, 0.00001)
+            }
+        }
+    }
+
+    @Test fun releasingOrPlayingWhileAttachedDetachesAndBoundsChangesRemainFinite() {
+        for (attachedMode in listOf("climb", "ceiling")) {
+            val pet = PetMotionEngine(Random(4), only("climb", speed = 2f, dwell = 10.0)).apply {
+                setBounds(96f, 80f); place(48f, 80f)
+            }
+            var steps = 0
+            while (pet.mode != attachedMode && steps++ < 120 * 30) pet.advance(1.0 / 120)
+            assertEquals(attachedMode, pet.mode)
+            val beforeX = pet.x; val beforeY = pet.y; val beforeDecision = pet.secondsUntilDecision
+            repeat(500) { pet.pause() }
+            assertEquals(beforeX, pet.x, 0f); assertEquals(beforeY, pet.y, 0f)
+            assertEquals(beforeDecision, pet.secondsUntilDecision, 0.0)
+            pet.release(0f, 0f, cancelled = true)
+            assertEquals("jump", pet.mode)
+            pet.advance(1.0 / 60)
+            assertTrue(pet.y > beforeY)
+            pet.play()
+            assertEquals("jump", pet.mode)
+            assertTrue(pet.vy < 0f)
+            for ((width, height) in listOf(20f to 30f, 0f to 0f, 800f to 900f, 1f to 1f)) {
+                pet.setBounds(width, height)
+                repeat(240) { pet.advance(1.0 / 120) }
+                assertTrue(pet.x in 0f..width && pet.y in 0f..height)
+                assertTrue(pet.vx.isFinite() && pet.vy.isFinite())
+            }
+        }
+    }
+
+    @Test fun nonFiniteExternalInputCannotPoisonSimulation() {
+        val pet = PetMotionEngine(Random(3))
+        pet.setBounds(Float.NaN, Float.POSITIVE_INFINITY)
+        pet.place(Float.NaN, Float.NEGATIVE_INFINITY)
+        pet.release(Float.POSITIVE_INFINITY, Float.NaN)
+        for (time in listOf(Double.NaN, Double.POSITIVE_INFINITY, -1.0, 0.0, 0.1)) pet.advance(time)
+        assertEquals(0f, pet.x, 0f); assertEquals(0f, pet.y, 0f)
+        assertEquals(0f, pet.vx, 0f); assertEquals(0f, pet.vy, 0f)
+    }
+
+    @Test fun resizeKeepsWallAttachmentAndDegenerateBoundsCancelTheApproach() {
+        for (seed in 0..12) {
+            val pet = PetMotionEngine(Random(seed), only("climb", speed = 2f, dwell = 10.0)).apply {
+                setBounds(96f, 80f); place(48f, 80f)
+            }
+            var steps = 0
+            while (pet.mode != "climb" && steps++ < 120 * 30) pet.advance(1.0 / 120)
+            assertEquals("climb", pet.mode)
+            val left = pet.x == 0f
+            pet.setBounds(192f, 120f)
+            assertEquals(if (left) 0f else 192f, pet.x, 0f)
+            assertEquals("climb", pet.mode)
+            repeat(30) { pet.advance(1.0 / 120) }
+            assertEquals(if (left) 0f else 192f, pet.x, 0f)
+            pet.setBounds(0f, 0f)
+            assertEquals("idle", pet.mode)
+            assertTrue(pet.resting)
+            assertTrue(pet.secondsUntilDecision.isFinite())
+        }
+        val approaching = PetMotionEngine(Random(5), only("climb")).apply {
+            setBounds(500f, 800f); place(250f, 800f)
+            repeat(3) { wakeResting(0.5) }
+        }
+        assertEquals("walk", approaching.mode)
+        approaching.setBounds(0f, 800f)
+        assertEquals("idle", approaching.mode)
+        assertTrue(approaching.resting)
     }
 }

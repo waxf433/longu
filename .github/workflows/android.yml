@@ -47,6 +47,10 @@ jobs:
           permissions = {node.get(attr) for node in root.findall('uses-permission')}
           assert 'android.permission.INTERNET' in permissions, 'All build modes need online model access'
           assert 'android.permission.MODIFY_AUDIO_SETTINGS' in permissions, 'Voice-call output routing needs audio settings access'
+          assert 'android.permission.FOREGROUND_SERVICE' in permissions, 'Persistent pet requires a foreground service'
+          assert 'android.permission.FOREGROUND_SERVICE_SPECIAL_USE' in permissions, 'Pet foreground type requires special-use permission'
+          service = root.find('application/service')
+          assert service.get('{http://schemas.android.com/apk/res/android}foregroundServiceType') == 'specialUse'
           assert 'android.permission.RECORD_AUDIO' not in permissions, 'Manual system recognition must not record in the app'
           PY
       - name: Analyze Dart sources
@@ -121,6 +125,8 @@ jobs:
           "$tools/aapt" dump permissions "$apk" > "$RUNNER_TEMP/dragonbone-permissions.txt"
           grep -F "name='android.permission.INTERNET'" "$RUNNER_TEMP/dragonbone-permissions.txt"
           grep -F "name='android.permission.MODIFY_AUDIO_SETTINGS'" "$RUNNER_TEMP/dragonbone-permissions.txt"
+          grep -F "name='android.permission.FOREGROUND_SERVICE'" "$RUNNER_TEMP/dragonbone-permissions.txt"
+          grep -F "name='android.permission.FOREGROUND_SERVICE_SPECIAL_USE'" "$RUNNER_TEMP/dragonbone-permissions.txt"
           if grep -Fq "name='android.permission.RECORD_AUDIO'" "$RUNNER_TEMP/dragonbone-permissions.txt"; then
             echo 'Unexpected app microphone permission in manual voice build'; exit 1
           fi

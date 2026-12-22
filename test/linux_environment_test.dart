@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dragonbone/access_state.dart';
 import 'package:dragonbone/linux_environment.dart';
+import 'package:dragonbone/root_settings.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -111,6 +113,84 @@ class _FakeDownloadClient extends http.BaseClient {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(AccessState.resetForTesting);
+
+  test(
+    'native bridges share real grants, refresh and invalidate evidence',
+    () async {
+      const root = RootBridge();
+      const linux = LinuxBridge();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var rootCalls = 0;
+      var supportCalls = 0;
+      var environmentCalls = 0;
+      var denied = false;
+      messenger.setMockMethodCallHandler(root.channel, (call) async {
+        rootCalls++;
+        expect(call.method, 'probeRootIdentity');
+        return {'status': 'granted', 'uid': 0, 'message': 'Root granted'};
+      });
+      messenger.setMockMethodCallHandler(linux.channel, (call) async {
+        if (call.method == 'getEnvironment') {
+          environmentCalls++;
+          return {'rootfsInstalled': false};
+        }
+        if (call.method == 'runChrootCommand') {
+          throw PlatformException(code: 'su_denied', message: 'Root 已撤销');
+        }
+        supportCalls++;
+        expect(call.method, 'checkChrootSupport');
+        return {
+          'status': denied ? 'denied' : 'granted',
+          'uid': denied ? null : 0,
+          'message': 'support result',
+        };
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(root.channel, null);
+        messenger.setMockMethodCallHandler(linux.channel, null);
+      });
+
+      // A cold read never runs su or relies on an old persisted flag.
+      expect(root.lastProbe, isNull);
+      await Future.wait([
+        linux.getEnvironment(),
+        const LinuxBridge().getEnvironment(),
+      ]);
+      expect(environmentCalls, 1);
+      expect(rootCalls, 0);
+      expect(supportCalls, 0);
+      await root.checkIdentity();
+      expect(linux.lastRoot?.status, RootProbeStatus.granted);
+      expect(linux.lastSupport, isNull);
+      expect(rootCalls, 1);
+      await linux.checkSupport();
+      expect(const RootBridge().lastProbe?.status, RootProbeStatus.granted);
+      expect(const LinuxBridge().lastSupport?.granted, isTrue);
+      await linux.loadEnvironment(refresh: true);
+      expect(environmentCalls, 2);
+      denied = true;
+      await linux.checkSupport();
+      expect(root.lastProbe?.status, RootProbeStatus.denied);
+      expect(linux.lastSupport?.granted, isFalse);
+      linux.invalidateRoot();
+      expect(root.lastProbe, isNull);
+      expect(linux.lastSupport, isNull);
+      expect(rootCalls, 1);
+      expect(supportCalls, 2);
+
+      await root.checkIdentity();
+      await expectLater(
+        linux.runChrootCommand(command: 'ls', workingDirectory: '.'),
+        throwsA(isA<PlatformException>()),
+      );
+      expect(root.lastProbe, isNull);
+      expect(linux.lastSupport, isNull);
+      expect(rootCalls, 2);
+      expect(supportCalls, 2);
+    },
+  );
 
   test('environment and support results parse native maps safely', () {
     final env = LinuxEnvironment.fromMap({

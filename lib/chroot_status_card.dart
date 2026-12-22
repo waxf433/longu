@@ -43,7 +43,10 @@ class _ChrootStatusCardState extends State<ChrootStatusCard> {
     super.dispose();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool refresh = false}) async {
+    if (refresh) {
+      const LinuxBridge().access.record('linuxEnvironment', null);
+    }
     final loader = widget.loader;
     final generation = ++_generation;
     if (loader == null) {
@@ -121,7 +124,7 @@ class _ChrootStatusCardState extends State<ChrootStatusCard> {
         collapsedShape: const Border(),
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
         onExpansionChanged: (expanded) {
-          if (expanded) _load();
+          if (expanded && _environment == null && !_loading) _load();
         },
         children: [
           if (_loading) const Text('正在读取 Linux 环境…'),
@@ -153,7 +156,7 @@ class _ChrootStatusCardState extends State<ChrootStatusCard> {
             children: [
               if (widget.loader != null)
                 TextButton.icon(
-                  onPressed: _loading ? null : _load,
+                  onPressed: _loading ? null : () => _load(refresh: true),
                   icon: const Icon(Icons.refresh_rounded, size: 18),
                   label: const Text('刷新'),
                 ),

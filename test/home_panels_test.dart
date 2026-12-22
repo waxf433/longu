@@ -48,8 +48,7 @@ void main() {
     'home creates isolated conversations and opens the selected history',
     (tester) async {
       await open(tester);
-      await tester.tap(find.byTooltip('快捷功能'));
-      await tester.pumpAndSettle();
+      await swipe(tester, -145);
       final drawer = find.byKey(const ValueKey('home-drawer'));
       expect(
         find.descendant(of: drawer, matching: find.text('新对话')),
@@ -70,8 +69,7 @@ void main() {
       expect(sessions.currentId, isNot(sessions.sessions.first.id));
       expect(sessions.current!.messages, isEmpty);
 
-      await tester.tap(find.byTooltip('快捷功能'));
-      await tester.pumpAndSettle();
+      await swipe(tester, -145);
       await tester.tap(find.text('对话详情'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('新对话 1'));
@@ -143,8 +141,7 @@ void main() {
       );
       await open(tester);
       expect(find.text('乙会话内容'), findsWidgets);
-      await tester.tap(find.byTooltip('快捷功能'));
-      await tester.pumpAndSettle();
+      await swipe(tester, -145);
       await tester.tap(find.text('对话详情'));
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('展开会话详情').first);
@@ -185,8 +182,7 @@ void main() {
     store.failWrites = true;
 
     await open(tester, sessionStore: store);
-    await tester.tap(find.byTooltip('快捷功能'));
-    await tester.pumpAndSettle();
+    await swipe(tester, -145);
     await tester.tap(find.text('对话详情'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('展开会话详情').first);
@@ -239,7 +235,8 @@ void main() {
       await prefs.setString('chat.history.v1', '{"version":1,"messages":[]}');
       await swipe(tester, 145);
       expect(find.text('状态详情'), findsOneWidget);
-      expect(find.text('桌宠与互动'), findsOneWidget);
+      expect(find.byKey(const ValueKey('home-pet-settings')), findsOneWidget);
+      expect(find.text('桌宠与互动'), findsNothing);
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('home-drawer')),
@@ -294,18 +291,20 @@ void main() {
       expect(find.text('快捷功能'), findsOneWidget);
       expect(find.text('我的模型'), findsOneWidget);
       await swipe(tester, 150);
-      await tap(tester, find.byTooltip('状态详情'));
-      expect(find.text('桌宠与互动'), findsOneWidget);
+      await swipe(tester, 145);
+      expect(find.byKey(const ValueKey('home-pet-settings')), findsOneWidget);
       expect(find.text('模型连接'), findsOneWidget);
-      await tap(tester, find.byTooltip('移出桌宠与互动'));
-      expect(find.text('桌宠与互动'), findsNothing);
-      await swipe(tester, -150);
-      await tap(tester, find.byTooltip('状态详情'));
-      expect(find.text('桌宠与互动'), findsNothing);
       await tap(tester, find.text('添加或管理卡片'));
       await tap(tester, find.text('桌宠与互动'));
       await tap(tester, find.text('保存布局'));
-      expect(find.text('桌宠与互动'), findsOneWidget);
+      expect(find.byKey(const ValueKey('home-pet-settings')), findsNothing);
+      await swipe(tester, -150);
+      await swipe(tester, 145);
+      expect(find.byKey(const ValueKey('home-pet-settings')), findsNothing);
+      await tap(tester, find.text('添加或管理卡片'));
+      await tap(tester, find.text('桌宠与互动'));
+      await tap(tester, find.text('保存布局'));
+      expect(find.byKey(const ValueKey('home-pet-settings')), findsOneWidget);
       await tap(tester, find.byTooltip('移出模型连接'));
       expect(find.text('模型连接'), findsNothing);
       await tap(tester, find.text('添加或管理卡片'));
@@ -339,7 +338,8 @@ void main() {
         home: PanelSwipe(
           key: key,
           onAction: (_) {},
-          petCard: const SizedBox(height: 500, child: Text('桌宠内容')),
+          petCard: const SizedBox(height: 72, child: Text('桌宠内容')),
+          terminalCard: const SizedBox(height: 500, child: Text('终端内容')),
           child: Scaffold(
             body: ListView(
               children: [
@@ -356,14 +356,19 @@ void main() {
   }
 
   final drawer = find.byKey(const ValueKey('home-drawer'));
-  testWidgets('top buttons open the drawer on their own side', (tester) async {
+  testWidgets('home removes panel buttons and both drawers open by swipe', (
+    tester,
+  ) async {
     await open(tester);
-    final leftButton = find.byTooltip('状态详情');
-    final rightButton = find.byTooltip('快捷功能');
-    expect(tester.getCenter(leftButton).dx, lessThan(60));
-    expect(tester.getCenter(rightButton).dx, greaterThan(180));
-    await tester.tap(leftButton);
-    await tester.pumpAndSettle();
+    expect(find.byTooltip('状态详情'), findsNothing);
+    expect(find.byTooltip('快捷功能'), findsNothing);
+    expect(find.byIcon(Icons.menu_rounded), findsNothing);
+    final title = tester.getRect(find.byTooltip('切换模型'));
+    expect(title.left, 8);
+    expect(title.width, greaterThan(240));
+    expect(find.byTooltip('语音对话'), findsOneWidget);
+    expect(find.byTooltip('新对话'), findsOneWidget);
+    await swipe(tester, 145);
     expect(tester.getRect(drawer).left, 8);
     expect(
       find.descendant(of: drawer, matching: find.text('状态详情')),
@@ -371,8 +376,7 @@ void main() {
     );
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    await tester.tap(rightButton);
-    await tester.pumpAndSettle();
+    await swipe(tester, -145);
     expect(tester.getRect(drawer).right, 352);
     expect(
       find.descendant(of: drawer, matching: find.text('快捷功能')),

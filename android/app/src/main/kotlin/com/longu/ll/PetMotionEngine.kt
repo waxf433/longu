@@ -6,7 +6,28 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /** All distances are dp and all velocities dp/s. No Android or wall-clock dependencies. */
-internal class PetMotionEngine(private val random: Random = Random.Default) {
+internal class PetMotionEngine(
+    private val random: Random = Random.Default,
+    private val config: Config = Config(),
+) {
+    /** Weights also let simulations isolate a behavior without replacing the random source. */
+    data class Config(
+        val idleWeight: Int = 4,
+        val walkWeight: Int = 4,
+        val jumpWeight: Int = 2,
+        val climbWeight: Int = 3,
+        val flyWeight: Int = 2,
+        val speedScale: Float = 1f,
+        val dwellScale: Double = 1.0,
+    ) {
+        init {
+            val weights = listOf(idleWeight, walkWeight, jumpWeight, climbWeight, flyWeight)
+            require(weights.all { it >= 0 } && weights.sumOf { it.toLong() } in 1..Int.MAX_VALUE.toLong())
+            require(speedScale.isFinite() && speedScale in 0.25f..2f)
+            require(dwellScale.isFinite() && dwellScale in 0.1..10.0)
+        }
+    }
+
     var x = 0f; private set
     var y = 0f; private set
     var vx = 0f; private set
@@ -21,46 +42,75 @@ internal class PetMotionEngine(private val random: Random = Random.Default) {
     private var remainder = 0.0
     private var decisionAt = 1.4
     private var direction = 1f
+    private var walkSpeed = 38f
+    private var flightSpeed = 70f
     private var flightHeight = 0f
+    private var flightTurnAt = 0.0
     private var allowBounce = true
     private var facingCandidate = 1f
     private var facingTime = 0f
     private var climbDirection = -1f
+    private var climbSpeed = 34f
+    private var ceilingSpeed = 28f
+    private var attachedLeft = true
+    private var attachmentPaused = false
+    // A climbing intention is represented by ordinary walking until the wall is reached.
+    private var approachingWall = false
 
     val resting: Boolean get() = grounded && mode == "idle" && abs(vx) < 0.5f && squash < 0.001f
     val secondsUntilDecision: Double get() = (decisionAt - elapsed).coerceAtLeast(0.0)
 
     fun setBounds(maxX: Float, maxY: Float) {
-        right = maxX.coerceAtLeast(0f)
-        floor = maxY.coerceAtLeast(0f)
+        val oldRight = right
+        right = finite(maxX).coerceAtLeast(0f)
+        floor = finite(maxY).coerceAtLeast(0f)
+        if (mode == "climb" && oldRight != right) x = if (attachedLeft) 0f else right
         x = x.coerceIn(0f, right)
         y = y.coerceIn(0f, floor)
-        grounded = y >= floor && vy >= 0f && mode != "fly"
+        flightHeight = flightHeight.coerceIn(0f, floor)
+        if ((mode == "climb" || mode == "ceiling" || approachingWall) && (right == 0f || floor == 0f)) {
+            mode = "idle"; vx = 0f; vy = 0f
+            approachingWall = false
+            schedule(0.7, 1.4)
+        }
+        grounded = y >= floor && vy >= 0f && mode !in ATTACHED_OR_FLYING
         if (right == 0f) vx = 0f
         if (floor == 0f) { vy = 0f; grounded = true }
+        if (!grounded && mode !in ATTACHED_OR_FLYING && mode != "jump") {
+            mode = "jump"
+            approachingWall = false
+            decisionAt = NO_DECISION
+        } else if (grounded && mode == "jump") {
+            mode = "idle"
+            schedule(0.65, 2.0)
+        }
     }
 
     fun place(newX: Float, newY: Float) {
-        x = newX.coerceIn(0f, right)
-        y = newY.coerceIn(0f, floor)
+        x = finite(newX).coerceIn(0f, right)
+        y = finite(newY).coerceIn(0f, floor)
         vx = 0f; vy = 0f
         grounded = y >= floor
         mode = "idle"
         squash = 0f
         remainder = 0.0
+        approachingWall = false
+        attachmentPaused = false
+        decisionAt = elapsed + 1.4 * config.dwellScale
     }
 
     /** Pause freezes both decisions and integration; resuming never consumes paused time. */
     fun pause() { remainder = 0.0 }
 
     fun release(rawVx: Float, rawVy: Float, cancelled: Boolean = false) {
-        vx = if (cancelled) 0f else (rawVx * 0.28f).coerceIn(-260f, 260f)
-        vy = if (cancelled) 0f else (rawVy * 0.28f).coerceIn(-360f, 360f)
+        vx = if (cancelled) 0f else (finite(rawVx) * 0.28f).coerceIn(-260f, 260f)
+        vy = if (cancelled) 0f else (finite(rawVy) * 0.28f).coerceIn(-360f, 360f)
         grounded = y >= floor && vy >= 0f
         if (grounded) vy = 0f
         mode = if (grounded) "idle" else "jump"
+        approachingWall = false
         allowBounce = true
-        decisionAt = elapsed + 1.8
+        decisionAt = if (grounded) elapsed + 1.8 else NO_DECISION
         pause()
     }
 
@@ -68,10 +118,11 @@ internal class PetMotionEngine(private val random: Random = Random.Default) {
     fun play() {
         mode = "jump"
         vy = -340f
-        vx += facing * 65f
+        vx = (vx + facing * 65f).coerceIn(-260f, 260f)
         grounded = false
+        approachingWall = false
         allowBounce = true
-        decisionAt = elapsed + 1.8
+        decisionAt = NO_DECISION
     }
 
     fun advance(seconds: Double) {
@@ -91,78 +142,177 @@ internal class PetMotionEngine(private val random: Random = Random.Default) {
         if (elapsed >= decisionAt) decide()
     }
 
+    private fun schedule(min: Double, max: Double) {
+        decisionAt = elapsed + random.nextDouble(min, max) * config.dwellScale
+    }
+
+    private fun speed(min: Double, max: Double) = random.nextDouble(min, max).toFloat() * config.speedScale
+
     private fun decide() {
-        if (!grounded) {
-            if (mode == "fly") mode = "jump"
-            decisionAt = elapsed + 0.8
+        if (mode == "climb") {
+            if (attachmentPaused) attachmentPaused = false
+            else when (random.nextInt(12)) {
+                0 -> { drop(); return }
+                1, 2, 3 -> attachmentPaused = true
+            }
+            climbSpeed = speed(25.0, 58.0)
+            schedule(if (attachmentPaused) 0.5 else 2.0, if (attachmentPaused) 1.8 else 5.0)
             return
         }
+        if (mode == "ceiling") {
+            when (random.nextInt(8)) {
+                0 -> { drop(); return }
+                1, 2 -> attachmentPaused = true
+                else -> {
+                    attachmentPaused = false
+                    if (random.nextBoolean()) direction = -direction
+                }
+            }
+            ceilingSpeed = speed(18.0, 44.0)
+            schedule(if (attachmentPaused) 0.7 else 1.8, if (attachmentPaused) 2.5 else 4.5)
+            return
+        }
+        if (!grounded) {
+            // Ballistic motion runs through landing; flight has one explicit end time.
+            if (mode == "fly") drop() else decisionAt = NO_DECISION
+            return
+        }
+        approachingWall = false
         direction = if (random.nextBoolean()) 1f else -1f
-        mode = when (random.nextInt(12)) {
-            in 0..3 -> "idle"
-            in 4..7 -> "walk"
-            8 -> "jump"
-            9 -> "climb"
+        val pick = random.nextInt(config.idleWeight + config.walkWeight + config.jumpWeight + config.climbWeight + config.flyWeight)
+        val walkEnd = config.idleWeight + config.walkWeight
+        val jumpEnd = walkEnd + config.jumpWeight
+        val climbEnd = jumpEnd + config.climbWeight
+        mode = when {
+            pick < config.idleWeight -> "idle"
+            pick < walkEnd -> "walk"
+            pick < jumpEnd -> "jump"
+            pick < climbEnd -> "climb"
             else -> "fly"
         }
-        decisionAt = elapsed + random.nextDouble(1.6, 3.6)
-        if (mode == "jump") { vy = -310f; grounded = false; allowBounce = true }
-        if (mode == "fly" && floor > 0f) {
-            flightHeight = (y - minOf(120f, floor * 0.3f)).coerceIn(0f, floor)
-            grounded = false
+        walkSpeed = speed(24.0, 64.0)
+        schedule(1.2, 4.8)
+        when (mode) {
+            "idle" -> schedule(0.9, 5.5)
+            "jump" -> {
+                vy = -speed(240.0, 370.0)
+                vx = direction * speed(30.0, 115.0)
+                grounded = false; allowBounce = true
+                decisionAt = NO_DECISION
+            }
+            "fly" -> if (floor > 0f) {
+                flightHeight = (y - minOf(speed(65.0, 170.0), floor * 0.45f)).coerceIn(0f, floor)
+                flightSpeed = speed(40.0, 95.0)
+                flightTurnAt = elapsed + random.nextDouble(0.8, 2.0) * config.dwellScale
+                grounded = false
+                allowBounce = true
+                schedule(2.4, 6.5)
+            } else mode = "idle"
+            "climb" -> {
+                mode = "walk"
+                if (right > 0f && floor > 0f) {
+                    attachedLeft = if (random.nextInt(4) == 0) random.nextBoolean() else x <= right / 2f
+                    direction = if (attachedLeft) -1f else 1f
+                    approachingWall = true
+                    // The trip to a wall is continuous even when it outlasts an ordinary walk.
+                    decisionAt = NO_DECISION
+                    if (x == (if (attachedLeft) 0f else right)) beginClimb(-1f)
+                }
+            }
         }
-        if (mode == "climb" && right > 0f && floor > 0f) {
-            // Shimeji-style edge climbing: attach to the nearest screen edge.
-            x = if (x <= right / 2f) 0f else right
-            facing = if (x == 0f) 1f else -1f
-            vx = 0f
-            climbDirection = if (y >= floor) -1f else if (y <= 0f) 1f else if (random.nextBoolean()) -1f else 1f
-            grounded = false
-        }
+    }
+
+    private fun beginClimb(verticalDirection: Float) {
+        mode = "climb"
+        approachingWall = false
+        climbDirection = verticalDirection
+        climbSpeed = speed(25.0, 58.0)
+        attachmentPaused = false
+        vx = 0f; vy = 0f
+        facing = if (attachedLeft) 1f else -1f
+        grounded = false
+        schedule(2.0, 5.0)
+    }
+
+    private fun beginCeiling() {
+        mode = "ceiling"
+        direction = if (attachedLeft) 1f else -1f
+        vx = 0f; vy = 0f
+        attachmentPaused = random.nextInt(3) == 0
+        ceilingSpeed = speed(18.0, 44.0)
+        grounded = false
+        schedule(0.8, 3.0)
+    }
+
+    private fun drop() {
+        mode = "jump"
+        approachingWall = false
+        attachmentPaused = false
+        allowBounce = true
+        vy = maxOf(vy, 0f)
+        grounded = false
+        decisionAt = NO_DECISION
     }
 
     private fun integrate(dt: Float) {
         elapsed += STEP
         if (elapsed >= decisionAt) decide()
-        if (mode == "climb" && right > 0f && floor > 0f) {
-            x = if (x <= right / 2f) 0f else right
-            vx = 0f
-            vy += (climbDirection * 34f - vy) * (1f - exp(-4f * dt))
-            val nextY = y + vy * dt
-            if (nextY <= 0f || nextY >= floor) {
-                y = nextY.coerceIn(0f, floor)
-                mode = "idle"
-                grounded = y >= floor
-                vy = 0f
-                decisionAt = elapsed + 0.7
-            } else {
-                grounded = false
+        val attached = mode == "climb" || mode == "ceiling"
+        when {
+            mode == "climb" -> {
+                vx = 0f
+                val target = if (attachmentPaused) 0f else climbDirection * climbSpeed
+                vy += (target - vy) * (1f - exp(-4f * dt))
+                y += vy * dt
+                if (y <= 0f) { y = 0f; beginCeiling() }
+                else if (y >= floor) {
+                    y = floor; vy = 0f; grounded = true; mode = "idle"
+                    schedule(0.7, 2.2)
+                }
             }
-        } else if (mode == "fly" && floor > 0f) {
-            val targetY = flightHeight + sin(elapsed * 2.6).toFloat() * minOf(9f, floor * 0.08f)
-            val desiredVy = ((targetY - y) * 2.2f).coerceIn(-95f, 95f)
-            vy += (desiredVy - vy) * (1f - exp(-3.5f * dt))
-            val desiredVx = direction * (70f + 7f * sin(elapsed * 1.7).toFloat())
-            vx += (desiredVx - vx) * (1f - exp(-2.8f * dt))
-        } else {
-            val target = if (grounded && mode == "walk") direction * 38f else 0f
-            if (grounded) vx = approach(vx, target, (if (mode == "walk") 130f else 170f) * dt)
-            else { vx *= exp(-0.65f * dt); vy += 720f * dt }
+            mode == "ceiling" -> {
+                vy = 0f
+                val target = if (attachmentPaused) 0f else direction * ceilingSpeed
+                vx = approach(vx, target, 100f * dt)
+                x += vx * dt
+                if (x < 0f || x > right) {
+                    attachedLeft = x < 0f
+                    x = x.coerceIn(0f, right)
+                    if (random.nextInt(4) == 0) drop() else beginClimb(1f)
+                }
+            }
+            mode == "fly" && floor > 0f -> {
+                if (elapsed >= flightTurnAt) {
+                    if (random.nextBoolean()) direction = -direction
+                    flightHeight = (flightHeight + speed(-55.0, 55.0)).coerceIn(0f, floor)
+                    flightTurnAt = elapsed + random.nextDouble(0.8, 2.0) * config.dwellScale
+                }
+                val targetY = flightHeight + sin(elapsed * 2.6).toFloat() * minOf(9f, floor * 0.08f)
+                val desiredVy = ((targetY - y) * 2.2f).coerceIn(-95f, 95f)
+                vy += (desiredVy - vy) * (1f - exp(-3.5f * dt))
+                val desiredVx = direction * (flightSpeed + 7f * sin(elapsed * 1.7).toFloat())
+                vx += (desiredVx - vx) * (1f - exp(-2.8f * dt))
+            }
+            else -> {
+                val target = if (grounded && mode == "walk") direction * walkSpeed else 0f
+                if (grounded) vx = approach(vx, target, (if (mode == "walk") 130f else 170f) * dt)
+                else { vx *= exp(-0.65f * dt); vy += 720f * dt }
+            }
         }
-        x += vx * dt
-        y += vy * dt
+        if (!attached) { x += vx * dt; y += vy * dt }
         if (right <= 0f) { x = 0f; vx = 0f }
-        else if (x < 0f) {
-            x = 0f
-            if (vx < 0f) vx = -vx * 0.38f
-            direction = 1f
-        } else if (x > right) {
-            x = right
-            if (vx > 0f) vx = -vx * 0.38f
-            direction = -1f
+        else if (x < 0f || x > right) {
+            val hitLeft = x < 0f
+            x = if (hitLeft) 0f else right
+            if (approachingWall && hitLeft == attachedLeft) beginClimb(-1f)
+            else {
+                if ((hitLeft && vx < 0f) || (!hitLeft && vx > 0f)) vx = -vx * 0.38f
+                direction = if (hitLeft) 1f else -1f
+            }
         }
         if (y < 0f) { y = 0f; if (vy < 0f) vy = -vy * 0.25f }
-        if (y >= floor) {
+        if (mode == "climb" || mode == "ceiling") grounded = false
+        else if (y >= floor) {
             y = floor
             if (!grounded && vy > 0f) {
                 val impact = vy
@@ -174,7 +324,7 @@ internal class PetMotionEngine(private val random: Random = Random.Default) {
                     grounded = false
                 } else {
                     vy = 0f; grounded = true
-                    if (mode == "jump") { mode = "idle"; decisionAt = maxOf(decisionAt, elapsed + 0.65) }
+                    if (mode == "jump" || decisionAt == NO_DECISION) { mode = "idle"; schedule(0.65, 2.0) }
                 }
             } else if (floor == 0f || mode != "fly") { vy = 0f; grounded = true }
         } else grounded = false
@@ -192,5 +342,11 @@ internal class PetMotionEngine(private val random: Random = Random.Default) {
     private fun approach(value: Float, target: Float, delta: Float): Float =
         if (value < target) minOf(value + delta, target) else maxOf(value - delta, target)
 
-    companion object { private const val STEP = 1.0 / 240.0 }
+    private fun finite(value: Float) = if (value.isFinite()) value else 0f
+
+    companion object {
+        private const val STEP = 1.0 / 240.0
+        private const val NO_DECISION = Double.MAX_VALUE
+        private val ATTACHED_OR_FLYING = setOf("climb", "ceiling", "fly")
+    }
 }

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'access_state.dart';
 import 'settings_ui.dart';
 
 /// Fixed command shown to the user before any Root probe. The native side
@@ -146,6 +147,29 @@ class RootBridge {
 
   final MethodChannel channel;
 
+  AccessState get access =>
+      AccessState.forKey(runtimeType == RootBridge ? 'native-access' : this);
+
+  RootProbeResult? get lastProbe => access.value<RootProbeResult>('root');
+
+  Future<RootEnvironment> loadEnvironment({bool refresh = false}) =>
+      access.read('rootEnvironment', getEnvironment, refresh: refresh);
+
+  Future<RootProbeResult> checkIdentity() async {
+    try {
+      final result = await probeRootIdentity();
+      access.record('root', result);
+      if (result.status != RootProbeStatus.granted) {
+        access.record('support', null);
+      }
+      return result;
+    } catch (_) {
+      access.record('root', null);
+      access.record('support', null);
+      rethrow;
+    }
+  }
+
   Future<RootEnvironment> getEnvironment() async {
     final map = await channel.invokeMapMethod<dynamic, dynamic>(
       'getEnvironment',
@@ -215,6 +239,51 @@ class SuiBridge {
 
   final MethodChannel channel;
 
+  AccessState get access =>
+      AccessState.forKey(runtimeType == SuiBridge ? 'native-access' : this);
+
+  SuiStatus? get lastStatus => access.value<SuiStatus>('sui');
+
+  Future<SuiStatus> loadStatus({bool refresh = false}) async {
+    try {
+      return await access.read('sui', getStatus, refresh: refresh);
+    } catch (_) {
+      access.record('sui', null);
+      rethrow;
+    }
+  }
+
+  Future<SuiStatus> authorize() async {
+    final current = lastStatus;
+    if (current?.granted == true || current?.requested == true) return current!;
+    return access.read('suiRequest', () async {
+      final status = await requestPermission();
+      if (identical(lastStatus, current)) access.record('sui', status);
+      return lastStatus ?? status;
+    }, refresh: true);
+  }
+
+  static final Map<Object, Set<void Function(SuiStatus)>> _listeners = {};
+
+  void subscribe(void Function(SuiStatus) listener) {
+    final listeners = _listeners.putIfAbsent(access, () => {});
+    listeners.add(listener);
+    if (listeners.length == 1) {
+      listen((status) {
+        access.record('sui', status);
+        for (final callback in List.of(listeners)) {
+          callback(status);
+        }
+      });
+    }
+  }
+
+  void unsubscribe(void Function(SuiStatus) listener) {
+    _listeners[access]?.remove(listener);
+    // Keep the native event receiver alive between pages so binder death and
+    // permission replies still invalidate/update the session evidence.
+  }
+
   Future<SuiStatus> getStatus() async {
     final map = await channel.invokeMapMethod<dynamic, dynamic>('getStatus');
     if (map == null) throw const FormatException('empty Sui status');
@@ -274,16 +343,31 @@ class _RootSettingsScreenState extends State<RootSettingsScreen> {
   @override
   void initState() {
     super.initState();
+    _probe = widget.bridge.lastProbe;
+    widget.bridge.access.addListener(_onAccessChanged);
     _loadEnvironment();
-    widget.suiBridge.listen(_onSuiStatus);
-    unawaited(_refreshSui());
+    widget.suiBridge.access.addListener(_onSuiAccessChanged);
+    widget.suiBridge.subscribe(_onSuiStatus);
+    _suiStatus = widget.suiBridge.lastStatus;
+    _suiLoading = _suiStatus == null;
+    if (_suiLoading) unawaited(_refreshSui(refresh: false));
   }
 
   @override
   void dispose() {
     ++_generation;
-    widget.suiBridge.dispose();
+    widget.bridge.access.removeListener(_onAccessChanged);
+    widget.suiBridge.access.removeListener(_onSuiAccessChanged);
+    widget.suiBridge.unsubscribe(_onSuiStatus);
     super.dispose();
+  }
+
+  void _onAccessChanged() {
+    if (mounted) setState(() => _probe = widget.bridge.lastProbe);
+  }
+
+  void _onSuiAccessChanged() {
+    if (mounted) setState(() => _suiStatus = widget.suiBridge.lastStatus);
   }
 
   void _onSuiStatus(SuiStatus status) {
@@ -296,10 +380,10 @@ class _RootSettingsScreenState extends State<RootSettingsScreen> {
     });
   }
 
-  Future<void> _refreshSui() async {
+  Future<void> _refreshSui({bool refresh = true}) async {
     setState(() => _suiLoading = true);
     try {
-      final status = await widget.suiBridge.getStatus();
+      final status = await widget.suiBridge.loadStatus(refresh: refresh);
       if (!mounted) return;
       setState(() {
         _suiStatus = status;
@@ -310,6 +394,7 @@ class _RootSettingsScreenState extends State<RootSettingsScreen> {
       if (mounted) {
         setState(() {
           _suiLoading = false;
+          _suiStatus = null;
           _suiNotice = 'Sui/Shizuku 授权需要在 Android 应用中使用。';
         });
       }
@@ -317,6 +402,7 @@ class _RootSettingsScreenState extends State<RootSettingsScreen> {
       if (mounted) {
         setState(() {
           _suiLoading = false;
+          _suiStatus = null;
           _suiNotice = error.message ?? '暂时无法读取 Sui/Shizuku 状态。';
         });
       }
@@ -324,6 +410,7 @@ class _RootSettingsScreenState extends State<RootSettingsScreen> {
       if (mounted) {
         setState(() {
           _suiLoading = false;
+          _suiStatus = null;
           _suiNotice = '暂时无法读取 Sui/Shizuku 状态。';
         });
       }
@@ -331,13 +418,17 @@ class _RootSettingsScreenState extends State<RootSettingsScreen> {
   }
 
   Future<void> _requestSui() async {
-    if (_suiRequesting) return;
+    if (_suiRequesting ||
+        _suiStatus?.granted == true ||
+        _suiStatus?.requested == true) {
+      return;
+    }
     setState(() {
       _suiRequesting = true;
       _suiNotice = null;
     });
     try {
-      final status = await widget.suiBridge.requestPermission();
+      final status = await widget.suiBridge.authorize();
       if (!mounted) return;
       setState(() {
         _suiStatus = status;
@@ -375,14 +466,14 @@ class _RootSettingsScreenState extends State<RootSettingsScreen> {
     return Icons.info_outline_rounded;
   }
 
-  Future<void> _loadEnvironment() async {
+  Future<void> _loadEnvironment({bool refresh = false}) async {
     final generation = ++_generation;
     setState(() {
       _loading = true;
       _environmentNotice = null;
     });
     try {
-      final environment = await widget.bridge.getEnvironment();
+      final environment = await widget.bridge.loadEnvironment(refresh: refresh);
       if (!mounted || generation != _generation) return;
       setState(() {
         _environment = environment;
@@ -464,7 +555,7 @@ class _RootSettingsScreenState extends State<RootSettingsScreen> {
       _probeNotice = null;
     });
     try {
-      final result = await widget.bridge.probeRootIdentity();
+      final result = await widget.bridge.checkIdentity();
       if (!mounted) return;
       setState(() {
         _probe = result;
@@ -522,7 +613,7 @@ class _RootSettingsScreenState extends State<RootSettingsScreen> {
           title: '设备与 Root 管理器',
           icon: Icons.phone_android_rounded,
           trailing: TextButton.icon(
-            onPressed: _loading ? null : _loadEnvironment,
+            onPressed: _loading ? null : () => _loadEnvironment(refresh: true),
             icon: const Icon(Icons.refresh_rounded, size: 18),
             label: Text(_loading ? '读取中' : '刷新'),
           ),
@@ -614,7 +705,7 @@ class _RootSettingsScreenState extends State<RootSettingsScreen> {
             const SizedBox(height: 12),
             Text(
               '只读检查：运行固定命令并确认 su 返回的 UID。'
-              'Root 授权由 Root 管理器决定；每次点击都会重新请求，不会自动重试。',
+              '成功后在本次应用会话内复用授权结果；手动重新检查可能弹出授权请求，不会自动重试。',
               style: theme.textTheme.bodyMedium,
             ),
             if (probe != null) ...[
@@ -661,7 +752,13 @@ class _RootSettingsScreenState extends State<RootSettingsScreen> {
               child: FilledButton.icon(
                 onPressed: _probing || !_available ? null : _confirmAndProbe,
                 icon: const Icon(Icons.lock_open_rounded),
-                label: Text(_probing ? '等待 Root 授权…' : '检查 Root 授权'),
+                label: Text(
+                  _probing
+                      ? '等待 Root 授权…'
+                      : probe?.status == RootProbeStatus.granted
+                      ? '重新检查 Root 授权'
+                      : '检查 Root 授权',
+                ),
               ),
             ),
           ],
@@ -694,9 +791,21 @@ class _RootSettingsScreenState extends State<RootSettingsScreen> {
                   label: const Text('刷新'),
                 ),
                 FilledButton.icon(
-                  onPressed: _suiRequesting ? null : _requestSui,
+                  onPressed:
+                      _suiLoading ||
+                          _suiRequesting ||
+                          _suiStatus?.granted == true ||
+                          _suiStatus?.requested == true
+                      ? null
+                      : _requestSui,
                   icon: const Icon(Icons.send_rounded, size: 18),
-                  label: Text(_suiRequesting ? '正在申请…' : '申请 Sui 授权'),
+                  label: Text(
+                    _suiRequesting
+                        ? '正在申请…'
+                        : _suiStatus?.granted == true
+                        ? 'Sui 已授权'
+                        : '申请 Sui 授权',
+                  ),
                 ),
               ],
             ),

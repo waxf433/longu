@@ -621,10 +621,19 @@ class _DetailsPanelState extends State<_DetailsPanel> {
     return _PanelContent(
       footer: Padding(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-        child: OutlinedButton.icon(
-          onPressed: _saving ? null : _manage,
-          icon: const Icon(Icons.dashboard_customize_outlined),
-          label: const Text('添加或管理卡片'),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (cards.contains(DashboardCard.pet) && widget.petCard != null) ...[
+              widget.petCard!,
+              const SizedBox(height: 8),
+            ],
+            OutlinedButton.icon(
+              onPressed: _saving ? null : _manage,
+              icon: const Icon(Icons.dashboard_customize_outlined),
+              label: const Text('添加或管理卡片'),
+            ),
+          ],
         ),
       ),
       children: [
@@ -635,8 +644,7 @@ class _DetailsPanelState extends State<_DetailsPanel> {
           )
         else
           RuntimeDashboard(
-            cards: cards,
-            petCard: widget.petCard,
+            cards: cards.where((card) => card != DashboardCard.pet).toList(),
             chrootLoader: widget.chrootLoader,
             onManageChroot: widget.onManageChroot,
             terminalCard: widget.terminalCard,

@@ -126,7 +126,10 @@ class MainActivity : FlutterActivity() {
                                     PetAppearanceStore.setManuallyClosed(this, false)
                                     result.success(true)
                                 } else {
-                                    startService(Intent(this, FloatingPetService::class.java))
+                                    PetAppearanceStore.setManuallyClosed(this, false)
+                                    val service = Intent(this, FloatingPetService::class.java)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service)
+                                    else startService(service)
                                     Handler(Looper.getMainLooper()).postDelayed({
                                         if (FloatingPetService.isRunning) {
                                             PetAppearanceStore.setManuallyClosed(this, false)
@@ -143,6 +146,7 @@ class MainActivity : FlutterActivity() {
                     }
                     "stopFloatingPet" -> {
                         try {
+                            PetAppearanceStore.setManuallyClosed(this, true)
                             stopService(Intent(this, FloatingPetService::class.java))
                             result.success(null)
                         } catch (error: RuntimeException) {
@@ -190,7 +194,14 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
-                    "confirmPetPack", "cancelPetPack", "removePetPack" -> {
+                    "getPetPackLibrary" -> {
+                        if (pendingPackResult != null) result.error("pack_busy", "Another pet pack operation is running", null)
+                        else {
+                            pendingPackResult = result
+                            runPackOperation(refresh = false) { PetPackStore.library(applicationContext) }
+                        }
+                    }
+                    "confirmPetPack", "cancelPetPack", "removePetPack", "activatePetPack", "deletePetPack" -> {
                         val token = (call.arguments as? Map<*, *>)?.get("token") as? String
                         if (pendingPackResult != null) {
                             result.error("pack_busy", "Another pet pack operation is running", null)
@@ -210,6 +221,15 @@ class MainActivity : FlutterActivity() {
                                         PetPackStore.deactivate(applicationContext)
                                         committedPackState(previousState)
                                     }
+                                    "activatePetPack" -> {
+                                        val previousState = PetAppearanceStore.state(applicationContext, FloatingPetService.isRunning)
+                                        PetPackStore.activate(applicationContext, token!!)
+                                        committedPackState(previousState)
+                                    }
+                                    "deletePetPack" -> {
+                                        PetPackStore.delete(applicationContext, token!!)
+                                        null
+                                    }
                                     else -> { PetPackStore.cancel(applicationContext, token!!); null }
                                 }
                             }
@@ -218,6 +238,24 @@ class MainActivity : FlutterActivity() {
                     "savePetAppearance" -> {
                         if (pendingPackResult != null) {
                             result.error("pack_busy", "Finish the pet pack operation first", null)
+                            return@setMethodCallHandler
+                        }
+                        val appearanceArgs = call.arguments as? Map<*, *>
+                        if (appearanceArgs?.get("imageBytes") != null || appearanceArgs?.get("resetImage") == true) {
+                            pendingPackResult = result
+                            runPackOperation(refresh = true) {
+                                val args = appearanceArgs!!
+                                require(args["imageBytes"] == null || args["imageBytes"] is ByteArray) { "imageBytes must be bytes" }
+                                val previous = PetAppearanceStore.state(applicationContext, FloatingPetService.isRunning)
+                                val rawRate = args["frameRate"]
+                                require(rawRate == null || (rawRate is Number && rawRate.toDouble().isFinite() && rawRate.toDouble() % 1.0 == 0.0))
+                                PetAppearanceStore.saveAppearance(applicationContext, args["imageBytes"] as? ByteArray,
+                                    args["resetImage"] as? Boolean ?: false, (args["size"] as? Number)?.toInt() ?: 80,
+                                    args["fit"] as? String ?: "contain", args["longPressMenu"] as? Boolean ?: (previous["longPressMenu"] as? Boolean ?: false),
+                                    args["freeMovement"] as? Boolean ?: (previous["freeMovement"] as? Boolean ?: true),
+                                    if (rawRate is Number) rawRate.toDouble().coerceIn(15.0, 120.0).toInt() else previous["frameRate"] as? Int ?: 60)
+                                committedPackState(previous)
+                            }
                             return@setMethodCallHandler
                         }
                         try {
@@ -327,7 +365,8 @@ class MainActivity : FlutterActivity() {
             } catch (error: Exception) {
                 packHandler.post {
                     if (!activityDestroyed) {
-                        pendingPackResult?.error("invalid_pack", error.message ?: "Pet pack operation failed", null)
+                        pendingPackResult?.error(if (error is PetPackLibrary.CapacityException) "library_full" else "invalid_pack",
+                            error.message ?: "Pet pack operation failed", null)
                         pendingPackResult = null
                     }
                 }

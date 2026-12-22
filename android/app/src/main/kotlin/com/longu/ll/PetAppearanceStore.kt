@@ -40,6 +40,10 @@ object PetAppearanceStore {
             .putBoolean("manuallyClosed", value).apply()
     }
 
+    fun isManuallyClosed(context: Context): Boolean = synchronized(lock) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("manuallyClosed", false)
+    }
+
     fun saveAppearance(
         context: Context,
         imageBytes: ByteArray?,
@@ -56,12 +60,15 @@ object PetAppearanceStore {
             if (imageBytes.size > MAX_IMAGE_BYTES) {
                 throw IllegalArgumentException("Pet image must be at most 10 MB")
             }
-            writeNormalizedImage(context, imageBytes)
+            val normalized = writeNormalizedImage(context, imageBytes)
+            try { PetPackStore.importImage(context, normalized) }
+            finally { normalized.delete() }
         } else if (resetImage) {
-            val image = customImageFile(context)
-            if (image.exists() && !image.delete()) throw IllegalStateException("Could not reset pet image")
+            // Preserve the old fallback even if migration was postponed by library capacity.
+            PetPackStore.deactivate(context)
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean("useDefaultImage", true).apply()
         }
-        if (imageBytes != null || resetImage) PetPackStore.deactivate(context)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt("size", normalizedSize)
             .putString("fit", normalizedFit)
@@ -109,7 +116,8 @@ object PetAppearanceStore {
     private fun loadImageBytes(context: Context): ByteArray? {
         PetPackStore.previewBytes(context)?.let { return it }
         val custom = customImageFile(context)
-        if (custom.isFile) {
+        val useDefault = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("useDefaultImage", false)
+        if (!useDefault && custom.isFile) {
             try {
                 val bytes = if (custom.length() <= MAX_IMAGE_BYTES) custom.readBytes() else ByteArray(0)
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -128,7 +136,7 @@ object PetAppearanceStore {
         }
     }
 
-    private fun writeNormalizedImage(context: Context, source: ByteArray) {
+    private fun writeNormalizedImage(context: Context, source: ByteArray): File {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(source, 0, source.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
@@ -156,8 +164,8 @@ object PetAppearanceStore {
         } else {
             decoded
         }
-        val target = customImageFile(context)
         val temp = File.createTempFile("pet_custom", ".tmp", context.filesDir)
+        var completed = false
         try {
             FileOutputStream(temp).use { output ->
                 if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
@@ -166,10 +174,11 @@ object PetAppearanceStore {
                 output.flush()
                 output.fd.sync()
             }
-            if (!temp.renameTo(target)) throw IllegalStateException("Could not save pet image")
+            completed = true
+            return temp
         } finally {
             bitmap.recycle()
-            if (temp.exists()) temp.delete()
+            if (!completed && temp.exists()) temp.delete()
         }
     }
 }

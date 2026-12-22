@@ -1,5 +1,4 @@
 import 'package:dragonbone/main.dart';
-import 'package:dragonbone/permission_settings.dart';
 import 'package:dragonbone/settings_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -133,7 +132,7 @@ void main() {
   });
 
   testWidgets(
-    'home sends missing overlay permission to settings without start',
+    'home respects overlay permission and native manual-off on resume',
     (tester) async {
       const channel = MethodChannel('com.longu.ll/pet');
       final calls = <String>[];
@@ -170,29 +169,18 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(calls, isNot(contains('startFloatingPet')));
-      await tester.tap(find.byTooltip('状态详情'));
+      await tester.dragFrom(const Offset(400, 300), const Offset(300, 0));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('启用悬浮桌宠'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('启用悬浮桌宠'));
-      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('home-pet-settings')), findsOneWidget);
+      expect(find.text('启用悬浮桌宠'), findsNothing);
       expect(calls, contains('canDrawOverlays'));
       expect(calls, isNot(contains('startFloatingPet')));
       expect(calls, isNot(contains('openOverlayPermission')));
-      await tester.tap(find.text('去设置'));
-      await tester.pumpAndSettle();
-      expect(find.byType(PermissionSettingsScreen), findsOneWidget);
-      expect(calls, isNot(contains('openOverlayPermission')));
-      await tester.pageBack();
-      await tester.pumpAndSettle();
       allowed = true;
-      await tester.ensureVisible(find.text('启用悬浮桌宠'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('启用悬浮桌宠'));
+      resumeAfterPause(tester);
       await tester.pumpAndSettle();
       expect(calls, contains('startFloatingPet'));
-      await tester.ensureVisible(find.text('关闭悬浮桌宠'));
-      expect(find.text('关闭悬浮桌宠'), findsOneWidget);
+      expect(find.text('龙骨 · 桌面陪伴中'), findsOneWidget);
 
       // A native long-press close is authoritative on the next foreground read.
       final preferences = await SharedPreferences.getInstance();
@@ -203,15 +191,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls, isNot(contains('startFloatingPet')));
       expect(preferences.getBool('pet.autoShow'), isFalse);
-      await tester.ensureVisible(find.text('启用悬浮桌宠'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('启用悬浮桌宠'));
-      await tester.pumpAndSettle();
-      expect(manuallyClosed, isFalse);
-      expect(preferences.getBool('pet.autoShow'), isTrue);
-      await tester.tap(find.text('关闭悬浮桌宠'));
-      await tester.pumpAndSettle();
-      expect(preferences.getBool('pet.autoShow'), isFalse);
+      expect(find.text('龙骨 · 未显示'), findsOneWidget);
       calls.clear();
       resumeAfterPause(tester);
       await tester.pumpAndSettle();
@@ -231,6 +211,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls, isNot(contains('startFloatingPet')));
       await preferences.remove('pet.autoShow');
+      manuallyClosed = false;
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpWidget(
         MaterialApp(
@@ -243,10 +224,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(calls, contains('startFloatingPet'));
-      await tester.tap(find.byTooltip('状态详情'));
+      await tester.dragFrom(const Offset(400, 300), const Offset(300, 0));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('关闭悬浮桌宠'));
-      expect(find.text('关闭悬浮桌宠'), findsOneWidget);
+      expect(find.text('龙骨 · 桌面陪伴中'), findsOneWidget);
     },
   );
 }

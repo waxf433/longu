@@ -1,3 +1,4 @@
+import 'package:dragonbone/access_state.dart';
 import 'package:dragonbone/linux_environment.dart';
 import 'package:dragonbone/linux_settings.dart';
 import 'package:dragonbone/linux_tasks.dart';
@@ -266,6 +267,43 @@ Finder _field(String label) => find.byWidgetPredicate(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUp(AccessState.resetForTesting);
+
+  testWidgets('chroot grant survives page recreation without another probe', (
+    tester,
+  ) async {
+    final bridge = _FakeBridge(_environment(installed: true, version: '1.0.0'));
+    Widget page() => MaterialApp(
+      home: LinuxSettingsScreen(
+        bridge: bridge,
+        executor: _FakeExecutor(),
+        release: _release,
+      ),
+    );
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+    expect(bridge.supportCalls, 0);
+    await _tapVisible(tester, find.text('检查 chroot 支持'));
+    expect(bridge.supportCalls, 0);
+    await _tapVisible(tester, find.widgetWithText(FilledButton, '继续检查'));
+    expect(bridge.supportCalls, 1);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+    await _scrollTo(tester, find.text('Root 可用'));
+    expect(find.text('Root 可用'), findsOneWidget);
+    expect(find.text('重新检查 chroot 支持'), findsOneWidget);
+    expect(bridge.supportCalls, 1);
+
+    // An existing grant never bypasses the command confirmation dialog.
+    final command = _field('命令');
+    await _scrollTo(tester, command);
+    await tester.enterText(command, 'ls');
+    await _tapVisible(tester, find.widgetWithText(FilledButton, '运行'));
+    expect(find.text('运行 Linux 命令'), findsOneWidget);
+    await _tapVisible(tester, find.widgetWithText(TextButton, '取消'));
+    expect(bridge.supportCalls, 1);
+  });
   testWidgets('download requires confirmation then installs rootfs', (
     tester,
   ) async {

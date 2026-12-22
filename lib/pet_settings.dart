@@ -150,8 +150,11 @@ const _petActionLabels = <String, String>{
   'play': '玩耍',
 };
 
-String _packFormatLabel(Object? format) =>
-    format == 'shimeji' ? 'Shimeji 角色包' : 'Dragonbone 角色包';
+String _packFormatLabel(Object? format) => switch (format) {
+  'shimeji' => 'Shimeji 角色包',
+  'image' => '单张图片',
+  _ => 'Dragonbone 角色包',
+};
 
 Map<String, int> _packAnimations(Object? value) => <String, int>{
   if (value is Map)
@@ -161,12 +164,53 @@ Map<String, int> _packAnimations(Object? value) => <String, int>{
 };
 
 Map<String, Object?> _packMetadata(Map value) => <String, Object?>{
+  if (value['token'] is String) 'token': value['token'] as String,
   'name': value['name'] is String ? value['name'] as String : '未命名角色包',
   'author': value['author'] is String ? value['author'] as String : '',
   'license': value['license'] is String ? value['license'] as String : '',
-  'format': value['format'] == 'shimeji' ? 'shimeji' : 'dragonbone',
+  'format': switch (value['format']) {
+    'shimeji' => 'shimeji',
+    'image' => 'image',
+    _ => 'dragonbone',
+  },
   'animations': _packAnimations(value['animations']),
 };
+
+class PetPackLibraryEntry {
+  const PetPackLibraryEntry({
+    required this.token,
+    required this.name,
+    this.author = '',
+    this.format = 'dragonbone',
+    this.active = false,
+    this.bytes = 0,
+  });
+
+  final String token;
+  final String name;
+  final String author;
+  final String format;
+  final bool active;
+  final int bytes;
+
+  factory PetPackLibraryEntry.fromMap(Map value) {
+    final token = value['token'];
+    if (token is! String || token.isEmpty) {
+      throw const FormatException('角色库标识无效');
+    }
+    final metadata = _packMetadata(value);
+    return PetPackLibraryEntry(
+      token: token,
+      name: metadata['name']! as String,
+      author: metadata['author']! as String,
+      format: metadata['format']! as String,
+      active: value['active'] == true,
+      bytes: value['bytes'] is int && (value['bytes'] as int) >= 0
+          ? value['bytes'] as int
+          : 0,
+    );
+  }
+}
 
 /// A native-validated ZIP stage. Picking and previewing never activate the pack.
 class PetPackPreview {
@@ -221,6 +265,12 @@ abstract class PetPackController {
   Future<void> cancelPetPack(String token);
   Future<PetState> removePetPack();
 
+  Future<List<PetPackLibraryEntry>> getPetPackLibrary() async => const [];
+  Future<PetState> activatePetPack(String token) =>
+      Future.error(UnsupportedError('当前接口不支持角色库'));
+  Future<void> deletePetPack(String token) =>
+      Future.error(UnsupportedError('当前接口不支持角色库'));
+
   Future<PetPackAnimation> getPetPackPreview(
     String token,
     String action,
@@ -234,6 +284,32 @@ class MethodChannelPetPackController extends PetPackController {
   });
 
   final MethodChannel channel;
+
+  @override
+  Future<List<PetPackLibraryEntry>> getPetPackLibrary() async {
+    final value = await channel.invokeMethod<Object?>('getPetPackLibrary');
+    if (value is! List ||
+        value.length > 64 ||
+        value.any((entry) => entry is! Map)) {
+      throw const FormatException('角色库数据无效');
+    }
+    final entries = value
+        .map((entry) => PetPackLibraryEntry.fromMap(entry as Map))
+        .toList();
+    if (entries.map((entry) => entry.token).toSet().length != entries.length) {
+      throw const FormatException('角色库标识重复');
+    }
+    return entries;
+  }
+
+  @override
+  Future<PetState> activatePetPack(String token) async => PetState.fromMap(
+    await channel.invokeMethod<Object?>('activatePetPack', {'token': token}),
+  );
+
+  @override
+  Future<void> deletePetPack(String token) =>
+      channel.invokeMethod<void>('deletePetPack', {'token': token});
 
   @override
   Future<PetPackAnimation> getPetPackPreview(
@@ -418,6 +494,8 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
   bool _loading = true;
   bool _busy = false;
   String? _notice;
+  List<PetPackLibraryEntry> _library = const [];
+  String? _libraryError;
 
   @override
   void initState() {
@@ -513,6 +591,30 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
       PetState state;
       try {
         state = await _packController.confirmPetPack(preview.token);
+      } on PlatformException catch (error) {
+        if (error.code == 'library_full' && mounted) {
+          // The native stage is retained while the user reviews the capacity rejection.
+          _stagedPackToken = preview.token;
+          await showDialog<void>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: const Text('角色库已满'),
+              content: Text(
+                '${error.message ?? '请先删除不需要的素材再导入。'}\n原角色和已保存素材均已保留。',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('取消本次导入'),
+                ),
+              ],
+            ),
+          );
+          await _cancelStagedPack();
+          return;
+        }
+        await _cancelPackToken(preview.token);
+        rethrow;
       } catch (_) {
         await _cancelPackToken(preview.token);
         rethrow;
@@ -538,9 +640,89 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
     });
     try {
       final state = await _packController.removePetPack();
-      if (mounted) await _acceptPackState(state, '已移除角色包，恢复静态外观');
+      if (mounted) await _acceptPackState(state, '已停用角色包，素材仍保存在角色库');
     } catch (error) {
       if (mounted) setState(() => _notice = '移除失败，已保留原角色：$error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _refreshLibrary() async {
+    try {
+      final entries = await _packController.getPetPackLibrary();
+      if (mounted) {
+        setState(() {
+          _library = entries;
+          _libraryError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _libraryError = '暂时无法读取角色库：$error');
+    }
+  }
+
+  Future<void> _activateLibraryEntry(PetPackLibraryEntry entry) async {
+    if (_busy || entry.active) return;
+    setState(() {
+      _busy = true;
+      _notice = null;
+    });
+    try {
+      final state = await _packController.activatePetPack(entry.token);
+      if (!mounted) return;
+      _pendingImage = null;
+      await _acceptPackState(state, '已切换为${entry.name}');
+    } catch (error) {
+      if (mounted) setState(() => _notice = '切换失败，已保留原角色：$error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _deleteLibraryEntry(PetPackLibraryEntry entry) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      var dialogClosed = false;
+      void closeDeleteDialog(BuildContext context, bool value) {
+        if (dialogClosed) return;
+        dialogClosed = true;
+        Navigator.pop(context, value);
+      }
+
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('从角色库删除？'),
+          content: Text(
+            '将永久删除「${entry.name}」的本地素材。${entry.active ? '当前角色会先停用，恢复静态外观。' : ''}需要再次使用时须重新导入。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => closeDeleteDialog(context, false),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => closeDeleteDialog(context, true),
+              child: const Text('删除素材'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      if (entry.active) {
+        final state = await _packController.removePetPack();
+        if (!mounted) return;
+        await _acceptPackState(state, '已停用当前角色');
+      }
+      await _packController.deletePetPack(entry.token);
+      if (!mounted) return;
+      await _refreshLibrary();
+      if (mounted) setState(() => _notice = '已从角色库删除${entry.name}');
+    } catch (error) {
+      await _refreshLibrary();
+      if (mounted) setState(() => _notice = '删除未完成，素材仍可在角色库查看：$error');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -563,6 +745,7 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
     } catch (_) {
       if (mounted) setState(() => _notice = '$notice；暂时无法刷新状态');
     }
+    await _refreshLibrary();
   }
 
   Widget _buildPackDialog(
@@ -662,6 +845,7 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
         _savedState = state;
         _loading = false;
       });
+      await _refreshLibrary();
     } on MissingPluginException {
       _finishLoading('预览环境暂未接入宠物原生插件');
     } catch (error) {
@@ -798,9 +982,10 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
       setState(() {
         _state = state;
         _savedState = state;
-        _busy = false;
         _notice = '外观设置已保存';
       });
+      if (imageBytes != null || resetImage == true) await _refreshLibrary();
+      if (mounted) setState(() => _busy = false);
       return true;
     } on MissingPluginException {
       await _restoreAfterSaveFailure('预览环境暂未接入宠物原生插件');
@@ -1003,7 +1188,7 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                           ),
                           const SizedBox(height: 8),
                           const Text(
-                            '支持 Shimeji ZIP（conf/actions.xml + img 图片）和 Dragonbone ZIP（pet.json）。选取素材 → 检查动作 → 确认使用。',
+                            '支持 Shimeji、Dragonbone、大肥鱼三视图和 Codex v2 精灵图 ZIP。选取素材 → 检查动作 → 确认使用，素材保留到角色库。',
                           ),
                           if (_state.petPack != null) ...[
                             const SizedBox(height: 10),
@@ -1019,13 +1204,82 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                             if (_state.petPack != null)
                               TextButton(
                                 onPressed: _busy ? null : _removePack,
-                                child: const Text('移除角色包，恢复静态外观'),
+                                child: const Text('停用当前角色，保留素材'),
                               ),
                           ]),
                           const SizedBox(height: 8),
                           const Text(
                             'Shimeji 导入静态动作与帧时长；动态表达式和桌面窗口行为暂不兼容。切换素材保留人格、记忆和互动计数。',
                           ),
+                          const SizedBox(height: 16),
+                          Text(
+                            '已保存的角色（${_library.length}/12）',
+                            style: Theme.of(pageContext).textTheme.titleSmall,
+                          ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            '导入的图片和角色包会保存在此，随时切换。最多 12 个素材，累计 128 MiB，每包 24 MiB；满后请单独删除。',
+                          ),
+                          if (_libraryError != null) ...[
+                            Text(_libraryError!),
+                            TextButton(
+                              onPressed: _busy
+                                  ? null
+                                  : () async {
+                                      setState(() => _busy = true);
+                                      try {
+                                        await _refreshLibrary();
+                                      } finally {
+                                        if (mounted) {
+                                          setState(() => _busy = false);
+                                        }
+                                      }
+                                    },
+                              child: const Text('重新读取角色库'),
+                            ),
+                          ],
+                          if (_library.isEmpty && _libraryError == null)
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 12),
+                              child: Text('尚未保存素材，导入确认后会出现在这里'),
+                            ),
+                          for (final entry in _library) ...[
+                            const Divider(),
+                            Text(
+                              entry.name,
+                              key: ValueKey('library-name-${entry.token}'),
+                              style: Theme.of(pageContext).textTheme.titleSmall,
+                            ),
+                            Text(
+                              '来源：${_packFormatLabel(entry.format)}${entry.author.trim().isEmpty ? '' : ' · ${entry.author}'}',
+                            ),
+                            if (entry.active)
+                              const Text(
+                                '当前使用',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                            Wrap(
+                              spacing: 8,
+                              children: [
+                                OutlinedButton(
+                                  key: ValueKey('library-use-${entry.token}'),
+                                  onPressed: _busy || entry.active
+                                      ? null
+                                      : () => _activateLibraryEntry(entry),
+                                  child: const Text('切换到此角色'),
+                                ),
+                                TextButton(
+                                  key: ValueKey(
+                                    'library-delete-${entry.token}',
+                                  ),
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _deleteLibraryEntry(entry),
+                                  child: const Text('删除'),
+                                ),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: 16),
