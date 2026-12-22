@@ -24,6 +24,7 @@ import 'permission_settings.dart';
 import 'home_panels.dart';
 import 'settings_ui.dart';
 import 'voice_controller.dart';
+import 'voice_call.dart';
 
 final _voiceRouteObserver = RouteObserver<PageRoute<void>>();
 
@@ -138,23 +139,6 @@ class OnboardingScreen extends StatefulWidget {
   State<OnboardingScreen> createState() => _OnboardingScreenState();
 }
 
-Route<void> _floatingChatRoute() => PageRouteBuilder<void>(
-  opaque: false,
-  barrierColor: const Color(0x66060912),
-  pageBuilder: (_, _, _) => const ChatScreen(floating: true),
-  transitionDuration: const Duration(milliseconds: 210),
-  transitionsBuilder: (_, animation, _, child) => FadeTransition(
-    opacity: animation,
-    child: SlideTransition(
-      position: Tween(
-        begin: const Offset(0, .045),
-        end: Offset.zero,
-      ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic)),
-      child: child,
-    ),
-  ),
-);
-
 class ChatScreen extends StatefulWidget {
   const ChatScreen({
     super.key,
@@ -163,6 +147,10 @@ class ChatScreen extends StatefulWidget {
     this.historyStore = const ChatHistoryStore(),
     this.voiceController,
     this.floating = false,
+    this.homePanel,
+    this.welcome,
+    this.onModelChanged,
+    this.callAvatar,
   });
 
   final ChatClient client;
@@ -170,6 +158,10 @@ class ChatScreen extends StatefulWidget {
   final ChatHistoryStore historyStore;
   final VoiceController? voiceController;
   final bool floating;
+  final ValueChanged<bool>? homePanel;
+  final Widget? welcome;
+  final Widget? callAvatar;
+  final ValueChanged<ModelProfile?>? onModelChanged;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -178,6 +170,8 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen>
     with WidgetsBindingObserver, RouteAware {
   final _input = TextEditingController();
+  final _focus = FocusNode();
+  bool _inCall = false;
   final _scroll = ScrollController();
   final _messages = <_ChatMessage>[];
   final _picker = ImagePicker();
@@ -214,6 +208,7 @@ class _ChatScreenState extends State<ChatScreen>
       );
     }
     _currentModel = profile;
+    widget.onModelChanged?.call(profile);
   }
 
   Future<void> _callOptions() async {
@@ -333,6 +328,7 @@ class _ChatScreenState extends State<ChatScreen>
 
   void _speechChanged() {
     if (!mounted || _disposed) return;
+    if (_inCall) return;
     setState(() {});
     if (_speech.error != null && _speech.error != _lastSpeechError) {
       _lastSpeechError = _speech.error;
@@ -484,6 +480,7 @@ class _ChatScreenState extends State<ChatScreen>
     _settleInterruptedTurn(restoreDraft: false);
     if (hadActiveTurn) _saveHistory();
     _input.dispose();
+    _focus.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -496,8 +493,57 @@ class _ChatScreenState extends State<ChatScreen>
     });
   }
 
-  Future<void> _send() async {
-    final text = _input.text.trim();
+  Future<void> _openVoiceCall() async {
+    if (_inCall || _sending || _recognizing || _switching || !_historyReady) {
+      return;
+    }
+    _focus.unfocus();
+    final profile = _currentModel;
+    if (profile == null || profile.model.isEmpty) {
+      _modelError('请先选择对话模型');
+      return;
+    }
+    _inCall = true;
+    try {
+      await _speech.stop();
+      if (!mounted) return;
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute<void>(
+          fullscreenDialog: true,
+          builder: (_) => VoiceCall(
+            voice: _voice,
+            speech: _speech,
+            avatar:
+                widget.callAvatar ??
+                const Icon(Icons.pets_rounded, size: 90, color: Colors.white),
+            destination:
+                '${profile.label} · ${profile.model} · ${Uri.tryParse(profile.endpoint)?.host ?? ''}',
+            cancel: _stop,
+            send: (words) async {
+              String? reply;
+              await _send(
+                voiceText: words,
+                expected: profile,
+                onReply: (text) => reply = text,
+              );
+              return reply;
+            },
+          ),
+        ),
+      );
+    } finally {
+      _inCall = false;
+      if (mounted) _scrollToLatest();
+    }
+  }
+
+  Future<void> _send({
+    String? voiceText,
+    ModelProfile? expected,
+    ValueChanged<String>? onReply,
+  }) async {
+    final text = voiceText ?? _input.text.trim();
     if (!_historyReady ||
         _switching ||
         _sending ||
@@ -517,6 +563,7 @@ class _ChatScreenState extends State<ChatScreen>
       final profileStore = await ModelProfileStore.open();
       final profile = await profileStore.loadActiveProfile();
       if (!_isCurrent(epoch)) return;
+      if (expected != null && profile != expected) return;
       if (profile != _currentModel) setState(() => _setChatModel(profile));
       final options = _options;
       final activeId = profile?.id ?? 'default';
@@ -563,8 +610,10 @@ class _ChatScreenState extends State<ChatScreen>
       final outgoing = _ChatMessage(
         text,
         true,
-        images: List<ChatImage>.of(_pendingImages),
-        imageCount: _pendingImages.length,
+        images: voiceText == null
+            ? List<ChatImage>.of(_pendingImages)
+            : const [],
+        imageCount: voiceText == null ? _pendingImages.length : 0,
       );
       final conversation = [
         for (final message in [if (options.history) ..._messages, outgoing])
@@ -585,8 +634,10 @@ class _ChatScreenState extends State<ChatScreen>
         _outgoing = outgoing;
         _partial = null;
         _messages.add(outgoing);
-        _input.clear();
-        _pendingImages.clear();
+        if (voiceText == null) {
+          _input.clear();
+          _pendingImages.clear();
+        }
         _followLatest = true;
       });
       _saveHistory();
@@ -646,6 +697,7 @@ class _ChatScreenState extends State<ChatScreen>
         throw const ChatRequestException('模型服务没有返回文字内容');
       }
       trace.clock.stop();
+      onReply?.call(_partial!.text);
       _trace = null;
       _outgoing = null;
       _partial = null;
@@ -653,7 +705,7 @@ class _ChatScreenState extends State<ChatScreen>
       _scrollToLatest();
     } catch (error) {
       if (!_isCurrent(epoch)) return;
-      setState(() => _settleInterruptedTurn(restoreDraft: true));
+      setState(() => _settleInterruptedTurn(restoreDraft: voiceText == null));
       _saveHistory();
       if (error is! ChatRequestCancelled) {
         _modelError(
@@ -700,17 +752,21 @@ class _ChatScreenState extends State<ChatScreen>
     _cancellation?.cancel();
     _cancellation = null;
     setState(() {
-      _settleInterruptedTurn(restoreDraft: true);
+      _settleInterruptedTurn(restoreDraft: !_inCall);
       _sending = false;
     });
     _saveHistory();
   }
 
-  Future<void> _confirmClear() async {
+  Future<void> _confirmClear({bool newChat = false}) async {
+    if (newChat && _messages.isEmpty && !_sending) {
+      _focus.requestFocus();
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('清空当前会话？'),
+        title: Text(newChat ? '开始新对话？' : '清空当前会话？'),
         content: const Text('将停止生成并删除本机保存的当前会话。人格、模型设置和输入草稿会保留，其他数据不受影响。'),
         actions: [
           TextButton(
@@ -719,7 +775,7 @@ class _ChatScreenState extends State<ChatScreen>
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('清空会话'),
+            child: Text(newChat ? '清空并新建' : '清空会话'),
           ),
         ],
       ),
@@ -961,58 +1017,182 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
-  Widget _chatScaffold(BuildContext context) => Scaffold(
-    appBar: AppBar(
+  AppBar _homeBar(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    Widget action(String tooltip, IconData icon, VoidCallback? callback) =>
+        IconButton(
+          tooltip: tooltip,
+          icon: Icon(icon, size: 21),
+          onPressed: callback,
+          style: IconButton.styleFrom(
+            backgroundColor: colors.surfaceContainerLow,
+            side: BorderSide(color: colors.outlineVariant),
+            minimumSize: const Size.square(40),
+          ),
+        );
+    final title =
+        _messages
+            .where((m) => m.isUser && m.text.trim().isNotEmpty)
+            .firstOrNull
+            ?.text
+            .replaceAll('\n', ' ') ??
+        '新对话';
+    return AppBar(
+      automaticallyImplyLeading: false,
+      titleSpacing: 8,
+      toolbarHeight: 66,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      titleSpacing: 4,
-      title: Tooltip(
-        message: '切换模型',
-        child: InkWell(
-          borderRadius: BorderRadius.circular(18),
-          onTap: _sending || _recognizing || _switching ? null : _chooseModel,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: Text(
-                    _currentModel?.model.isNotEmpty == true
-                        ? _currentModel!.model
-                        : '选择模型',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w600),
+      surfaceTintColor: Colors.transparent,
+      title: Row(
+        children: [
+          action('快捷功能', Icons.menu_rounded, () => widget.homePanel!(false)),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Material(
+              color: colors.surfaceContainerLow,
+              clipBehavior: Clip.antiAlias,
+              shape: StadiumBorder(
+                side: BorderSide(color: colors.outlineVariant),
+              ),
+              child: InkWell(
+                onTap: _sending || _recognizing || _switching
+                    ? null
+                    : _chooseModel,
+                child: Tooltip(
+                  message: '切换模型',
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    child: MediaQuery.withClampedTextScaling(
+                      maxScaleFactor: 1.25,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: colors.onSurface,
+                            ),
+                          ),
+                          Row(
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: _sending
+                                      ? colors.primary
+                                      : colors.outline,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  _sending
+                                      ? '正在回复…'
+                                      : _currentModel?.model ?? '选择模型',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
-                const Icon(Icons.keyboard_arrow_down_rounded, size: 20),
-              ],
+              ),
             ),
           ),
-        ),
+          const SizedBox(width: 4),
+          action(
+            '状态详情',
+            Icons.account_tree_outlined,
+            () => widget.homePanel!(true),
+          ),
+          action(
+            '语音对话',
+            Icons.phone_outlined,
+            _sending || _recognizing || _switching ? null : _openVoiceCall,
+          ),
+          action('新对话', Icons.edit_square, () => _confirmClear(newChat: true)),
+        ],
       ),
-      actions: [
-        if (widget.floating)
-          IconButton(
-            tooltip: _expanded ? '恢复悬浮' : '展开聊天',
-            onPressed: () => setState(() => _expanded = !_expanded),
-            icon: Icon(
-              _expanded
-                  ? Icons.fullscreen_exit_rounded
-                  : Icons.fullscreen_rounded,
+    );
+  }
+
+  Widget _chatScaffold(BuildContext context) => Scaffold(
+    appBar: widget.homePanel != null
+        ? _homeBar(context)
+        : AppBar(
+            backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+            titleSpacing: 4,
+            title: Tooltip(
+              message: '切换模型',
+              child: InkWell(
+                borderRadius: BorderRadius.circular(18),
+                onTap: _sending || _recognizing || _switching
+                    ? null
+                    : _chooseModel,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          _currentModel?.model.isNotEmpty == true
+                              ? _currentModel!.model
+                              : '选择模型',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      const Icon(Icons.keyboard_arrow_down_rounded, size: 20),
+                    ],
+                  ),
+                ),
+              ),
             ),
+            actions: [
+              if (widget.floating)
+                IconButton(
+                  tooltip: _expanded ? '恢复悬浮' : '展开聊天',
+                  onPressed: () => setState(() => _expanded = !_expanded),
+                  icon: Icon(
+                    _expanded
+                        ? Icons.fullscreen_exit_rounded
+                        : Icons.fullscreen_rounded,
+                  ),
+                ),
+              IconButton(
+                onPressed: _confirmClear,
+                tooltip: '清空当前会话',
+                icon: const Icon(Icons.delete_outline_rounded),
+              ),
+            ],
           ),
-        IconButton(
-          onPressed: _confirmClear,
-          tooltip: '清空当前会话',
-          icon: const Icon(Icons.delete_outline_rounded),
-        ),
-      ],
-    ),
     body: Column(
       children: [
-        if (MediaQuery.viewInsetsOf(context).bottom == 0 &&
+        if (widget.homePanel == null &&
+            MediaQuery.viewInsetsOf(context).bottom == 0 &&
             MediaQuery.sizeOf(context).height > 480)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -1038,15 +1218,16 @@ class _ChatScreenState extends State<ChatScreen>
           child: !_historyReady
               ? const Center(child: CircularProgressIndicator())
               : _messages.isEmpty
-              ? const Center(
-                  child: SingleChildScrollView(
-                    padding: EdgeInsets.all(28),
-                    child: Text(
-                      '和龙骨聊聊\n\n仅保存本机文字记录，图片不落盘。',
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                )
+              ? widget.welcome ??
+                    const Center(
+                      child: SingleChildScrollView(
+                        padding: EdgeInsets.all(28),
+                        child: Text(
+                          '和龙骨聊聊\n\n仅保存本机文字记录，图片不落盘。',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    )
               : NotificationListener<ScrollNotification>(
                   onNotification: (notification) {
                     if (notification is ScrollUpdateNotification &&
@@ -1124,6 +1305,7 @@ class _ChatScreenState extends State<ChatScreen>
                   ),
                   child: TextField(
                     controller: _input,
+                    focusNode: _focus,
                     readOnly: _sending,
                     minLines: 1,
                     maxLines: MediaQuery.viewInsetsOf(context).bottom > 0
@@ -1243,6 +1425,20 @@ class VoiceInfoScreen extends StatelessWidget {
           SizedBox(height: 12),
           Text(
             '长回复按句末优先分段，每段完成后才继续。单条回复最多 60000 个 UTF-16 字符单位，超过会提示，内容不会被静默截断。发送、识别、清空会话、离开聊天页或应用进入后台时停止朗读。',
+          ),
+        ],
+      ),
+      SizedBox(height: 16),
+      SettingsGroup(
+        title: 'AI 语音对话',
+        icon: Icons.phone_outlined,
+        children: [
+          Text(
+            '主页顶栏电话按钮打开语音对话。点说话后使用系统识别（可能联网），确认识别结果再发送给当前模型并朗读完整回复；不包含输入框草稿或待发图片。这不是拨号或持续实时监听。',
+          ),
+          SizedBox(height: 12),
+          Text(
+            '免提/听筒会请求切换 Android 通信音频输出，不支持或被占用时提示失败。挂断、离开或后台会停止朗读并释放输出设置，不自动恢复。实际输出受设备和系统语音引擎限制，需要真机验证。',
           ),
         ],
       ),
@@ -1428,50 +1624,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String _petMessage = '今天也想和你一起玩。';
   int _petCount = 0;
   int _feedCount = 0;
-  bool _openingChat = false;
   bool _refreshingPet = false;
-  bool _pickingModel = false;
+  final _chat = GlobalKey<_ChatScreenState>();
   ModelProfile? _homeModel;
   int _petIntentEpoch = 0;
-
-  Future<void> _readHomeModel() async {
-    try {
-      final model = await ModelProfileStore().loadActiveProfile();
-      if (mounted) setState(() => _homeModel = model);
-    } catch (_) {
-      if (mounted) setState(() => _homeModel = null);
-    }
-  }
-
-  Future<void> _openModels() async {
-    if (_pickingModel) return;
-    setState(() => _pickingModel = true);
-    try {
-      final store = await ModelProfileStore.open();
-      final profiles = await store.loadProfiles();
-      final active = await store.loadActiveId();
-      if (!mounted) return;
-      final choice = profiles.isEmpty
-          ? ('', '')
-          : await pickModel(context, profiles, active);
-      if (!mounted || choice == null) return;
-      if (choice.$1.isEmpty) {
-        await Navigator.of(context).push<void>(
-          MaterialPageRoute(builder: (_) => const ModelSettingsScreen()),
-        );
-      } else {
-        await store.activateModel(choice.$1, choice.$2);
-      }
-      if (mounted) await _readHomeModel();
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('切换模型失败，请检查模型配置')));
-      }
-    } finally {
-      if (mounted) setState(() => _pickingModel = false);
-    }
-  }
 
   Future<void> _openSettings() async {
     await Navigator.of(context).push<void>(
@@ -1482,44 +1638,56 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
       ),
     );
-    if (mounted) await Future.wait([_refreshPet(), _readHomeModel()]);
-  }
-
-  bool _panelOpen = false;
-  Future<void> _panel(bool details) async {
-    if (_panelOpen || _pickingModel || _openingChat) return;
-    _panelOpen = true;
-    try {
-      final action = await openHomePanel(
-        context,
-        details: details,
-        model: _homeModel,
-      );
-      if (!mounted) return;
-      switch (action) {
-        case HomeAction.models:
-          await _openModels();
-        case HomeAction.chat:
-          await _openConversation();
-        case HomeAction.settings:
-          await _openSettings();
-        case null:
-          break;
-      }
-    } finally {
-      _panelOpen = false;
+    if (mounted) {
+      await _chat.currentState?._refreshModel();
+      await _refreshPet();
     }
   }
 
-  Future<void> _openConversation() async {
-    if (_openingChat || _pickingModel) return;
-    _openingChat = true;
-    try {
-      await Navigator.of(context).push<void>(_floatingChatRoute());
-    } finally {
-      _openingChat = false;
-      if (mounted) await _readHomeModel();
+  final _drawers = GlobalKey<PanelSwipeState>();
+  void _panel(bool details) {
+    FocusScope.of(context).unfocus();
+    _drawers.currentState?.open(details);
+  }
+
+  Future<void> _onPanelAction(HomeAction action) async {
+    switch (action) {
+      case HomeAction.models:
+        await _chat.currentState?._chooseModel();
+      case HomeAction.chat:
+        _chat.currentState?._focus.requestFocus();
+      case HomeAction.settings:
+        await _openSettings();
+      case HomeAction.newChat:
+        await _chat.currentState?._confirmClear(newChat: true);
+      case HomeAction.pet:
+        await _showPet();
     }
+  }
+
+  Future<void> _showPet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheet) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: ValueListenableBuilder<int>(
+            valueListenable: _petRevision,
+            builder: (_, _, _) => _petCard(context),
+          ),
+        ),
+      ),
+    );
+  }
+
+  final _petRevision = ValueNotifier<int>(0);
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _petRevision.value++;
   }
 
   @override
@@ -1530,7 +1698,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (call.method == 'openChat') await _consumePetAction();
     });
     _refreshPet();
-    _readHomeModel();
     WidgetsBinding.instance.addPostFrameCallback((_) => _consumePetAction());
   }
 
@@ -1548,8 +1715,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final action = await _petChannel.invokeMethod<String>(
         'consumePendingPetAction',
       );
-      if (action == 'chat' && mounted && !_openingChat) {
-        await _openConversation();
+      if (action == 'chat' &&
+          mounted &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        _chat.currentState?._focus.requestFocus();
       }
     } on MissingPluginException {
       // The Web preview has no Android overlay service.
@@ -1628,6 +1797,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _petRevision.dispose();
     _petChannel.setMethodCallHandler(null);
     super.dispose();
   }
@@ -1692,302 +1862,151 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PanelSwipe(
+    key: _drawers,
+    model: _homeModel,
+    onAction: _onPanelAction,
+    child: ChatScreen(
+      key: _chat,
+      homePanel: _panel,
+      onModelChanged: (profile) {
+        if (mounted && _homeModel != profile) {
+          setState(() => _homeModel = profile);
+        }
+      },
+      callAvatar: _DragonboneAvatar(size: 104, imageBytes: _petImage),
+      welcome: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
+        children: [
+          Text(
+            '龙骨',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.headlineMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '向右拖出快捷功能 · 向左拖出状态详情',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 18),
+          Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: _petCard(context),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _petCard(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return PanelSwipe(
-      onSwipe: _panel,
-      child: Scaffold(
-        appBar: AppBar(
-          backgroundColor: theme.scaffoldBackgroundColor,
-          surfaceTintColor: Colors.transparent,
-          leading: IconButton(
-            tooltip: '快捷功能',
-            onPressed: () => _panel(false),
-            icon: const Icon(Icons.menu_rounded),
-          ),
-          titleSpacing: 0,
-          title: Row(
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        border: Border.all(color: colors.outlineVariant),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              Flexible(
-                child: TextButton(
-                  onPressed: _pickingModel ? null : _openModels,
-                  style: TextButton.styleFrom(
-                    backgroundColor: colors.surfaceContainerLow,
-                    foregroundColor: colors.onSurface,
-                    side: BorderSide(color: colors.outlineVariant),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          _homeModel?.model.isNotEmpty == true
-                              ? _homeModel!.model
-                              : '选择模型',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '悬浮桌宠',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
                       ),
-                      const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      _petEnabled ? '已经来到桌面啦' : '安静待命，等你唤醒',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Semantics(
+                label: '宠物预览，单击摸摸，双击玩耍',
+                button: true,
+                child: GestureDetector(
+                  onTap: () => _interactWithPet('pet'),
+                  onDoubleTap: () => _interactWithPet('play'),
+                  child: _DragonboneAvatar(size: 72, imageBytes: _petImage),
                 ),
               ),
             ],
           ),
-          actions: [
-            IconButton(
-              tooltip: '状态详情',
-              onPressed: () => _panel(true),
-              icon: const Icon(Icons.space_dashboard_outlined),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.tonalIcon(
+              onPressed: _busy ? null : _togglePet,
+              icon: Icon(
+                _petEnabled
+                    ? Icons.visibility_off_rounded
+                    : Icons.open_in_new_rounded,
+              ),
+              label: Text(
+                _busy
+                    ? '正在处理…'
+                    : _petEnabled
+                    ? '关闭悬浮桌宠'
+                    : '启用悬浮桌宠',
+              ),
             ),
-            IconButton(
-              tooltip: '设置',
-              onPressed: _openSettings,
-              icon: const Icon(Icons.tune_rounded),
+          ),
+          const SizedBox(height: 14),
+          Text(_petMessage, style: theme.textTheme.bodyMedium),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              TextButton.icon(
+                onPressed: _busy ? null : () => _interactWithPet('pet'),
+                icon: const Icon(Icons.favorite_outline_rounded),
+                label: Text('摸摸 $_petCount'),
+              ),
+              TextButton.icon(
+                onPressed: _busy ? null : () => _interactWithPet('feed'),
+                icon: const Icon(Icons.restaurant_rounded),
+                label: Text('喂食 $_feedCount'),
+              ),
+              TextButton.icon(
+                onPressed: () async {
+                  await Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const PetSettingsScreen(),
+                    ),
+                  );
+                  if (mounted) await _refreshPet();
+                },
+                icon: const Icon(Icons.palette_outlined),
+                label: const Text('外观与互动'),
+              ),
+            ],
+          ),
+          if (_status != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              _status!,
+              style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
             ),
-            const SizedBox(width: 6),
           ],
-        ),
-        bottomNavigationBar: SafeArea(
-          top: false,
-          child: Align(
-            heightFactor: 1,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
-                child: Material(
-                  color: colors.surfaceContainer,
-                  elevation: 4,
-                  shadowColor: Colors.black26,
-                  shape: StadiumBorder(
-                    side: BorderSide(color: colors.outlineVariant),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: _openConversation,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 9, 10, 9),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.chat_bubble_outline_rounded,
-                            color: colors.primary,
-                            size: 21,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              '和龙骨聊聊',
-                              style: theme.textTheme.bodyLarge?.copyWith(
-                                color: colors.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                          CircleAvatar(
-                            radius: 18,
-                            backgroundColor: colors.primary,
-                            child: Icon(
-                              Icons.arrow_upward_rounded,
-                              size: 20,
-                              color: colors.onPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        body: SafeArea(
-          top: false,
-          bottom: false,
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
-                children: [
-                  const SizedBox(height: 22),
-                  Text(
-                    '龙骨',
-                    style: theme.textTheme.headlineMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -.5,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    _homeModel == null
-                        ? '选择一个模型，开始对话。'
-                        : '${_homeModel!.label} · ${_homeModel!.model}',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      ActionChip(
-                        avatar: const Icon(Icons.add_rounded, size: 18),
-                        label: const Text('新对话'),
-                        onPressed: () => showShellPreview(
-                          context,
-                          ShellPreview.conversation,
-                        ),
-                      ),
-                      ActionChip(
-                        avatar: const Icon(Icons.checklist_rounded, size: 18),
-                        label: const Text('计划模式'),
-                        onPressed: () =>
-                            showShellPreview(context, ShellPreview.plan),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-                  Container(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-                    decoration: BoxDecoration(
-                      color: colors.surfaceContainerLow,
-                      border: Border.all(color: colors.outlineVariant),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    '悬浮桌宠',
-                                    style: theme.textTheme.titleMedium
-                                        ?.copyWith(fontWeight: FontWeight.w700),
-                                  ),
-                                  const SizedBox(height: 5),
-                                  Text(
-                                    _petEnabled ? '已经来到桌面啦' : '安静待命，等你唤醒',
-                                    style: theme.textTheme.bodyMedium?.copyWith(
-                                      color: theme.colorScheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Semantics(
-                              label: '宠物预览，单击摸摸，双击玩耍',
-                              button: true,
-                              child: GestureDetector(
-                                onTap: () => _interactWithPet('pet'),
-                                onDoubleTap: () => _interactWithPet('play'),
-                                child: _DragonboneAvatar(
-                                  size: 72,
-                                  imageBytes: _petImage,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton.tonalIcon(
-                            onPressed: _busy ? null : _togglePet,
-                            icon: Icon(
-                              _petEnabled
-                                  ? Icons.visibility_off_rounded
-                                  : Icons.open_in_new_rounded,
-                            ),
-                            label: Text(
-                              _busy
-                                  ? '正在处理…'
-                                  : _petEnabled
-                                  ? '关闭悬浮桌宠'
-                                  : '启用悬浮桌宠',
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        Text(_petMessage, style: theme.textTheme.bodyMedium),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 4,
-                          children: [
-                            TextButton.icon(
-                              onPressed: _busy
-                                  ? null
-                                  : () => _interactWithPet('pet'),
-                              icon: const Icon(Icons.favorite_outline_rounded),
-                              label: Text('摸摸 $_petCount'),
-                            ),
-                            TextButton.icon(
-                              onPressed: _busy
-                                  ? null
-                                  : () => _interactWithPet('feed'),
-                              icon: const Icon(Icons.restaurant_rounded),
-                              label: Text('喂食 $_feedCount'),
-                            ),
-                            TextButton.icon(
-                              onPressed: () async {
-                                await Navigator.of(context).push<void>(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) => const PetSettingsScreen(),
-                                  ),
-                                );
-                                if (mounted) await _refreshPet();
-                              },
-                              icon: const Icon(Icons.palette_outlined),
-                              label: const Text('外观与互动'),
-                            ),
-                          ],
-                        ),
-                        if (_status != null) ...[
-                          const SizedBox(height: 12),
-                          Text(
-                            _status!,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: colors.error,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      TextButton.icon(
-                        onPressed: () => _panel(false),
-                        icon: const Icon(Icons.west_rounded, size: 16),
-                        label: const Text('左滑 · 快捷功能'),
-                      ),
-                      TextButton.icon(
-                        onPressed: () => _panel(true),
-                        iconAlignment: IconAlignment.end,
-                        icon: const Icon(Icons.east_rounded, size: 16),
-                        label: const Text('右滑 · 状态详情'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
+        ],
       ),
     );
   }

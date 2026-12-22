@@ -46,6 +46,7 @@ jobs:
           attr = '{http://schemas.android.com/apk/res/android}name'
           permissions = {node.get(attr) for node in root.findall('uses-permission')}
           assert 'android.permission.INTERNET' in permissions, 'All build modes need online model access'
+          assert 'android.permission.MODIFY_AUDIO_SETTINGS' in permissions, 'Voice-call output routing needs audio settings access'
           assert 'android.permission.RECORD_AUDIO' not in permissions, 'Manual system recognition must not record in the app'
           PY
       - name: Analyze Dart sources
@@ -119,6 +120,7 @@ jobs:
           grep -F "package: name='com.longu.ll' versionCode='$DRAGONBONE_BUILD_NUMBER' versionName='$DRAGONBONE_VERSION_NAME'" "$RUNNER_TEMP/dragonbone-badging.txt"
           "$tools/aapt" dump permissions "$apk" > "$RUNNER_TEMP/dragonbone-permissions.txt"
           grep -F "name='android.permission.INTERNET'" "$RUNNER_TEMP/dragonbone-permissions.txt"
+          grep -F "name='android.permission.MODIFY_AUDIO_SETTINGS'" "$RUNNER_TEMP/dragonbone-permissions.txt"
           if grep -Fq "name='android.permission.RECORD_AUDIO'" "$RUNNER_TEMP/dragonbone-permissions.txt"; then
             echo 'Unexpected app microphone permission in manual voice build'; exit 1
           fi

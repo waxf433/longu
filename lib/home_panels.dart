@@ -1,4 +1,6 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'chat_history_store.dart';
@@ -6,109 +8,240 @@ import 'model_profile_store.dart';
 import 'runtime_dashboard.dart';
 import 'settings_ui.dart';
 
-enum HomeAction { chat, models, settings }
+enum HomeAction { chat, models, settings, newChat, pet }
 
-/// Left swipe/left button opens shortcuts, right swipe/right button opens details.
+/// Keep the original pointer sequence on the same surface until release.
 class PanelSwipe extends StatefulWidget {
-  const PanelSwipe({super.key, required this.child, required this.onSwipe});
+  const PanelSwipe({
+    super.key,
+    required this.child,
+    required this.onAction,
+    this.model,
+  });
   final Widget child;
-  final ValueChanged<bool> onSwipe;
+  final ModelProfile? model;
+  final ValueChanged<HomeAction> onAction;
   @override
-  State<PanelSwipe> createState() => _PanelSwipeState();
+  PanelSwipeState createState() => PanelSwipeState();
 }
 
-class _PanelSwipeState extends State<PanelSwipe> {
-  double _dx = 0;
-  @override
-  Widget build(BuildContext context) => GestureDetector(
-    behavior: HitTestBehavior.translucent,
-    onHorizontalDragStart: (_) => _dx = 0,
-    onHorizontalDragUpdate: (event) => _dx += event.delta.dx,
-    onHorizontalDragEnd: (event) {
-      final v = event.primaryVelocity ?? 0;
-      if (_dx.abs() >= 50 || v.abs() > 420) {
-        widget.onSwipe((_dx.abs() >= 50 ? _dx : v) > 0);
-      }
-    },
-    child: widget.child,
+class PanelSwipeState extends State<PanelSwipe>
+    with SingleTickerProviderStateMixin {
+  late final _progress = AnimationController(vsync: this);
+  static const _spring = SpringDescription(
+    mass: 1,
+    stiffness: 784,
+    damping: 56,
   );
-}
+  bool? _details;
+  bool _targetOpen = false;
+  bool _dragging = false;
+  double _travel = 1;
+  double get _direction => _details == true ? -1 : 1;
 
-Future<HomeAction?> openHomePanel(
-  BuildContext context, {
-  required bool details,
-  required ModelProfile? model,
-}) {
-  final start = details ? const Offset(1, 0) : const Offset(-1, 0);
-  return showGeneralDialog<HomeAction>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: '关闭侧栏',
-    barrierColor: const Color(0x66060A10),
-    transitionDuration: const Duration(milliseconds: 230),
-    transitionBuilder: (_, animation, _, child) => SlideTransition(
-      position: Tween(
-        begin: start,
-        end: Offset.zero,
-      ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic)),
-      child: child,
-    ),
-    pageBuilder: (context, _, _) => SafeArea(
-      child: Align(
-        alignment: details ? Alignment.centerRight : Alignment.centerLeft,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
-          child: SizedBox(
-            width: (MediaQuery.sizeOf(context).width - 38)
-                .clamp(0, 420)
-                .toDouble(),
-            child: PanelSwipe(
-              onSwipe: (right) {
-                if (right != details) Navigator.pop(context);
-              },
-              child: Theme(
-                data: settingsTheme(Theme.of(context)),
-                child: Material(
-                  color: Theme.of(context).scaffoldBackgroundColor,
-                  borderRadius: BorderRadius.circular(26),
-                  clipBehavior: Clip.antiAlias,
-                  elevation: 12,
-                  child: Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 8, 6, 4),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                details ? '状态详情' : '快捷功能',
-                                style: Theme.of(context).textTheme.titleLarge
-                                    ?.copyWith(fontWeight: FontWeight.w700),
+  void open(bool details) {
+    if (_details != null) return;
+    setState(() => _details = details);
+    _settle(true);
+  }
+
+  Future<void> _settle(
+    bool open, {
+    double velocity = 0,
+    HomeAction? action,
+  }) async {
+    if (_details == null) return;
+    _dragging = false;
+    _targetOpen = open;
+    final end = open ? 1.0 : 0.0;
+    final start = _progress.value;
+    _progress.stop();
+    if ((end - start).abs() > .001 &&
+        !MediaQuery.disableAnimationsOf(context)) {
+      // Preserve velocity at lift-off without bouncing past either edge.
+      final limit = (end - start).abs() * 28;
+      final speed = open
+          ? velocity.clamp(0.0, limit)
+          : velocity.clamp(-limit, 0.0);
+      try {
+        await _progress
+            .animateWith(
+              SpringSimulation(
+                _spring,
+                start,
+                end,
+                speed,
+                tolerance: const Tolerance(distance: .001, velocity: .04),
+              ),
+            )
+            .orCancel;
+      } on TickerCanceled {
+        // A new drag owns the animation, or the home page was disposed.
+        return;
+      }
+    }
+    if (!mounted) return;
+    _progress.value = end;
+    if (!open) {
+      setState(() => _details = null);
+      if (action != null) widget.onAction(action);
+    }
+  }
+
+  void _start(DragStartDetails _) {
+    _progress.stop();
+    _dragging = true;
+  }
+
+  void _update(DragUpdateDetails event) {
+    final dx = event.delta.dx;
+    if (!_dragging || dx == 0) return;
+    if (_details == null) setState(() => _details = dx < 0);
+    _progress.value = (_progress.value + dx * _direction / _travel).clamp(
+      0.0,
+      1.0,
+    );
+  }
+
+  void _end(DragEndDetails event) {
+    if (!_dragging) return;
+    _dragging = false;
+    final speed = (event.primaryVelocity ?? 0) * _direction;
+    final threshold = _targetOpen ? .68 : .32;
+    final open = speed.abs() >= 480 ? speed > 0 : _progress.value >= threshold;
+    _settle(open, velocity: speed / _travel);
+  }
+
+  @override
+  void dispose() {
+    _progress.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final details = _details;
+    final insets = MediaQuery.paddingOf(context);
+    final width = (MediaQuery.sizeOf(context).width - insets.horizontal - 38)
+        .clamp(1.0, 420.0);
+    _travel = width + 8 + (details == true ? insets.right : insets.left);
+    return PopScope(
+      canPop: details == null,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped && _details != null) _settle(false);
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        dragStartBehavior: DragStartBehavior.down,
+        onHorizontalDragStart: _start,
+        onHorizontalDragUpdate: _update,
+        onHorizontalDragEnd: _end,
+        onHorizontalDragCancel: () {
+          if (_dragging) _settle(_targetOpen);
+        },
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            ExcludeFocus(
+              excluding: details != null,
+              child: RepaintBoundary(child: widget.child),
+            ),
+            if (details != null) ...[
+              FadeTransition(
+                opacity: _progress,
+                child: ModalBarrier(
+                  color: const Color(0x70060A10),
+                  semanticsLabel: '关闭侧栏',
+                  onDismiss: () => _settle(false),
+                ),
+              ),
+              SafeArea(
+                child: Align(
+                  alignment: details
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: AnimatedBuilder(
+                      animation: _progress,
+                      builder: (_, child) => Transform.translate(
+                        offset: Offset(
+                          -_direction * _travel * (1 - _progress.value),
+                          0,
+                        ),
+                        child: child,
+                      ),
+                      child: RepaintBoundary(
+                        child: SizedBox(
+                          key: const ValueKey('home-drawer'),
+                          width: width,
+                          child: Theme(
+                            data: settingsTheme(Theme.of(context)),
+                            child: Material(
+                              color: Theme.of(context).scaffoldBackgroundColor,
+                              borderRadius: BorderRadius.circular(26),
+                              clipBehavior: Clip.antiAlias,
+                              elevation: 12,
+                              child: Column(
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      18,
+                                      8,
+                                      6,
+                                      4,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            details ? '状态详情' : '快捷功能',
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .titleLarge
+                                                ?.copyWith(
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                          ),
+                                        ),
+                                        IconButton(
+                                          tooltip: '关闭面板',
+                                          onPressed: () => _settle(false),
+                                          icon: const Icon(Icons.close_rounded),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: details
+                                        ? _DetailsPanel(
+                                            onModels: () => _settle(
+                                              false,
+                                              action: HomeAction.models,
+                                            ),
+                                          )
+                                        : _ShortcutPanel(
+                                            model: widget.model,
+                                            onAction: (action) =>
+                                                _settle(false, action: action),
+                                          ),
+                                  ),
+                                ],
                               ),
                             ),
-                            IconButton(
-                              tooltip: '关闭面板',
-                              onPressed: () => Navigator.pop(context),
-                              icon: const Icon(Icons.close_rounded),
-                            ),
-                          ],
+                          ),
                         ),
                       ),
-                      Expanded(
-                        child: details
-                            ? const _DetailsPanel()
-                            : _ShortcutPanel(model: model),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
+            ],
+          ],
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 enum ShellPreview {
@@ -178,7 +311,8 @@ Future<void> showShellPreview(BuildContext context, ShellPreview item) =>
     );
 
 class _ShortcutPanel extends StatelessWidget {
-  const _ShortcutPanel({this.model});
+  const _ShortcutPanel({this.model, required this.onAction});
+  final ValueChanged<HomeAction> onAction;
   final ModelProfile? model;
   @override
   Widget build(BuildContext context) {
@@ -200,8 +334,7 @@ class _ShortcutPanel extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 12),
             children: [
               FilledButton.tonalIcon(
-                onPressed: () =>
-                    showShellPreview(context, ShellPreview.conversation),
+                onPressed: () => onAction(HomeAction.newChat),
                 icon: const Icon(Icons.add_rounded),
                 label: const Text('新对话'),
               ),
@@ -219,7 +352,7 @@ class _ShortcutPanel extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      onTap: () => Navigator.pop(context, HomeAction.chat),
+                      onTap: () => onAction(HomeAction.chat),
                     ),
                     const Divider(height: 1, indent: 52),
                     ListTile(
@@ -262,7 +395,12 @@ class _ShortcutPanel extends StatelessWidget {
                     ListTile(
                       leading: const Icon(Icons.hub_outlined),
                       title: const Text('我的模型'),
-                      onTap: () => Navigator.pop(context, HomeAction.models),
+                      onTap: () => onAction(HomeAction.models),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.pets_rounded),
+                      title: const Text('桌宠与互动'),
+                      onTap: () => onAction(HomeAction.pet),
                     ),
                   ],
                 ),
@@ -296,7 +434,7 @@ class _ShortcutPanel extends StatelessWidget {
               leading: Icon(Icons.settings_outlined, color: colors.primary),
               title: const Text('设置'),
               trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () => Navigator.pop(context, HomeAction.settings),
+              onTap: () => onAction(HomeAction.settings),
             ),
           ),
         ),
@@ -306,7 +444,8 @@ class _ShortcutPanel extends StatelessWidget {
 }
 
 class _DetailsPanel extends StatefulWidget {
-  const _DetailsPanel();
+  const _DetailsPanel({required this.onModels});
+  final VoidCallback onModels;
   @override
   State<_DetailsPanel> createState() => _DetailsPanelState();
 }
@@ -427,8 +566,7 @@ class _DetailsPanelState extends State<_DetailsPanel> {
               else
                 RuntimeDashboard(
                   cards: cards,
-                  onManageModels: () =>
-                      Navigator.pop(context, HomeAction.models),
+                  onManageModels: widget.onModels,
                   onRemove: (card) => _save([...cards]..remove(card)),
                 ),
             ],

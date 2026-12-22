@@ -9,6 +9,19 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  void resumeAfterPause(WidgetTester tester) {
+    for (final state in const [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+  }
+
   Future<void> narrowPage(WidgetTester tester, Widget page) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(320, 740);
@@ -137,7 +150,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(calls, isNot(contains('startFloatingPet')));
-      await tester.scrollUntilVisible(find.text('启用悬浮桌宠').hitTestable(), 150);
+      await tester.ensureVisible(find.text('启用悬浮桌宠'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('启用悬浮桌宠'));
       await tester.pumpAndSettle();
       expect(calls, contains('canDrawOverlays'));
@@ -150,11 +164,12 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
       allowed = true;
-      await tester.scrollUntilVisible(find.text('启用悬浮桌宠').hitTestable(), 150);
+      await tester.ensureVisible(find.text('启用悬浮桌宠'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('启用悬浮桌宠'));
       await tester.pumpAndSettle();
       expect(calls, contains('startFloatingPet'));
-      await tester.scrollUntilVisible(find.text('关闭悬浮桌宠').hitTestable(), 150);
+      await tester.ensureVisible(find.text('关闭悬浮桌宠'));
       expect(find.text('关闭悬浮桌宠'), findsOneWidget);
 
       // A native long-press close is authoritative on the next foreground read.
@@ -162,12 +177,12 @@ void main() {
       enabled = false;
       manuallyClosed = true;
       calls.clear();
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      resumeAfterPause(tester);
       await tester.pumpAndSettle();
       expect(calls, isNot(contains('startFloatingPet')));
       expect(preferences.getBool('pet.autoShow'), isFalse);
-      await tester.scrollUntilVisible(find.text('启用悬浮桌宠').hitTestable(), 150);
+      await tester.ensureVisible(find.text('启用悬浮桌宠'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('启用悬浮桌宠'));
       await tester.pumpAndSettle();
       expect(manuallyClosed, isFalse);
@@ -176,8 +191,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(preferences.getBool('pet.autoShow'), isFalse);
       calls.clear();
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      resumeAfterPause(tester);
       await tester.pumpAndSettle();
       expect(calls, isNot(contains('startFloatingPet')));
 
@@ -207,7 +221,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(calls, contains('startFloatingPet'));
-      await tester.scrollUntilVisible(find.text('关闭悬浮桌宠'), 250);
+      await tester.ensureVisible(find.text('关闭悬浮桌宠'));
       expect(find.text('关闭悬浮桌宠'), findsOneWidget);
     },
   );

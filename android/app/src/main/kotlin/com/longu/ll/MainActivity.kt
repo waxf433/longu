@@ -312,6 +312,7 @@ class MainActivity : FlutterActivity() {
     override fun onStop() {
         // Stop reading in the background, but retain system recognition Activity results.
         voiceBridge?.stop()
+        voiceBridge?.releaseCallOutput()
         super.onStop()
     }
 

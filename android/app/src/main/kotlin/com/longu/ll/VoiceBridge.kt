@@ -3,6 +3,11 @@ package com.longu.ll
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognizerIntent
@@ -23,6 +28,9 @@ internal class VoiceBridge(private val activity: Activity, messenger: BinaryMess
     private var destroyed = false
     private var recognition: Recognition? = null
     private var tts: TextToSpeech? = null
+    private val audio by lazy { activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    private var previousMode: Int? = null
+    private var previousSpeaker = false
     private var initState = InitState.NEW
     private var pendingSpeech: PendingSpeech? = null
     private var utterance: Utterance? = null
@@ -66,10 +74,60 @@ internal class VoiceBridge(private val activity: Activity, messenger: BinaryMess
             }
             "recognize" -> recognize(result)
             "cancelRecognition" -> { cancelRecognition(); result.success(null) }
+            "setCallOutput" -> {
+                val speaker = call.argument<Boolean>("speaker")
+                result.success(speaker != null && setCallOutput(speaker))
+            }
+            "releaseCallOutput" -> { releaseCallOutput(); result.success(null) }
             "speak" -> speak(call.arguments, result)
             "stop" -> { stop(); result.success(null) }
             else -> result.notImplemented()
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setCallOutput(speaker: Boolean): Boolean {
+        try {
+            val mode = audio.mode
+            if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE ||
+                (previousMode == null && mode != AudioManager.MODE_NORMAL)) return false
+            val type = if (speaker) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+            val outputs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                audio.availableCommunicationDevices else audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+            val target = outputs.firstOrNull { it.type == type } ?: return false
+            if (previousMode == null) {
+                previousMode = mode
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) previousSpeaker = audio.isSpeakerphoneOn
+                audio.mode = AudioManager.MODE_IN_COMMUNICATION
+            }
+            val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audio.setCommunicationDevice(target)
+            } else {
+                audio.isSpeakerphoneOn = speaker
+                audio.isSpeakerphoneOn == speaker
+            }
+            if (!ok) releaseCallOutput()
+            return ok
+        } catch (_: RuntimeException) {
+            releaseCallOutput()
+            return false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun releaseCallOutput() {
+        val mode = previousMode ?: return
+        previousMode = null
+        try {
+            // A cellular call may have taken ownership after our route was set.
+            if (audio.mode == AudioManager.MODE_IN_COMMUNICATION) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audio.clearCommunicationDevice()
+                else audio.isSpeakerphoneOn = previousSpeaker
+            }
+        } catch (_: RuntimeException) { }
+        try {
+            if (audio.mode == AudioManager.MODE_IN_COMMUNICATION) audio.mode = mode
+        } catch (_: RuntimeException) { }
     }
 
     private fun recognitionIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -221,6 +279,13 @@ internal class VoiceBridge(private val activity: Activity, messenger: BinaryMess
             return
         }
         try {
+            val usage = if (previousMode != null) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
+            val attributes = AudioAttributes.Builder().setUsage(usage)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+            if (engine.setAudioAttributes(attributes) != TextToSpeech.SUCCESS && previousMode != null) {
+                failPending("tts_failed", "无法设置语音输出")
+                return
+            }
             // Never setLanguage/default voice: that could select a network or missing voice.
             if (engine.setVoice(voice) != TextToSpeech.SUCCESS ||
                 engine.setSpeechRate(pending.speech.rate) != TextToSpeech.SUCCESS) {
@@ -305,6 +370,7 @@ internal class VoiceBridge(private val activity: Activity, messenger: BinaryMess
         }
         failPending("voice_destroyed", "语音页面已关闭")
         stop()
+        releaseCallOutput()
         destroyed = true
         main.removeCallbacksAndMessages(null)
         methods.setMethodCallHandler(null)

@@ -38,11 +38,21 @@ class ChatHistoryStore {
   static const storageKey = 'chat.history.v1';
   static const maxBytes = 512 * 1024;
   static const maxMessages = 200;
-  static Future<void> _tail = Future<void>.value();
+  static Future<void>? _tail;
 
   Future<T> _queued<T>(Future<T> Function() action) {
-    final result = _tail.then((_) => action());
-    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    final result = (_tail ?? Future<void>.value()).then((_) => action());
+    // Keep ordering across screens but do not retain an idle caller's Zone.
+    late final Future<void> pending;
+    void done() {
+      if (identical(_tail, pending)) _tail = null;
+    }
+
+    pending = result.then<void>(
+      (_) => done(),
+      onError: (Object _, StackTrace _) => done(),
+    );
+    _tail = pending;
     return result;
   }
 

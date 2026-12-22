@@ -182,7 +182,7 @@ void main() {
     expect(find.text('second'), findsNothing);
     await tester.tap(find.byTooltip('搜索模型'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), 'SEC');
+    await tester.enterText(find.byType(TextField).last, 'SEC');
     await tester.pumpAndSettle();
     await tester.tap(find.text('second'));
     await tester.pumpAndSettle();
@@ -191,7 +191,9 @@ void main() {
       find.descendant(of: find.byType(AppBar), matching: find.text('second')),
       findsOneWidget,
     );
-    await tester.tap(find.byTooltip('设置'));
+    await tester.tap(find.byTooltip('快捷功能'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('搜索设置'));
     await tester.pumpAndSettle();

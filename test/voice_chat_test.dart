@@ -4,6 +4,7 @@ import 'package:dragonbone/chat_history_store.dart';
 import 'package:dragonbone/main.dart';
 import 'package:dragonbone/voice_controller.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -59,6 +60,7 @@ class _History extends ChatHistoryStore {
 
 class _Client implements ChatClient {
   int sends = 0;
+  Map<String, Object>? lastBody;
   @override
   Future<String> complete(
     Uri uri,
@@ -66,6 +68,7 @@ class _Client implements ChatClient {
     Map<String, Object> body,
   ) async {
     sends++;
+    lastBody = body;
     return '新的回复';
   }
 }
@@ -87,7 +90,12 @@ void main() {
     }),
   );
 
-  Future<void> open(WidgetTester tester, _Voice voice, _Client client) async {
+  Future<void> open(
+    WidgetTester tester,
+    _Voice voice,
+    _Client client, {
+    bool home = false,
+  }) async {
     await tester.pumpWidget(
       MaterialApp(
         home: ChatScreen(
@@ -95,6 +103,7 @@ void main() {
           client: client,
           historyStore: const _History(),
           keyStore: _Keys(),
+          homePanel: home ? (_) {} : null,
         ),
       ),
     );
@@ -255,6 +264,73 @@ void main() {
       await tester.pumpAndSettle();
       await recognize(tester);
       expect(find.textContaining('没有可用的系统语音识别服务'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'home composer sends directly and new chat confirms before clearing',
+    (tester) async {
+      final client = _Client();
+      await open(tester, _Voice(), client, home: true);
+      expect(find.byTooltip('设置'), findsNothing);
+      expect(find.byType(ChatScreen), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '主页直接发送');
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+      expect(client.sends, 1);
+      expect(find.text('新的回复'), findsOneWidget);
+      expect(find.byType(ChatScreen), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '保留的草稿');
+      await tester.tap(find.byTooltip('新对话'));
+      await tester.pumpAndSettle();
+      expect(find.text('开始新对话？'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(find.text('新的回复'), findsOneWidget);
+      await tester.tap(find.byTooltip('新对话'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('清空并新建'));
+      await tester.pumpAndSettle();
+      expect(find.text('新的回复'), findsNothing);
+      expect(draft(tester), '保留的草稿');
+      expect(client.sends, 1);
+    },
+  );
+
+  testWidgets(
+    'voice call shares current history but never sends or replaces composer draft',
+    (tester) async {
+      const audio = MethodChannel('com.longu.ll/voice');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(audio, (call) async => call.method == 'setCallOutput' ? false : null);
+      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(audio, null));
+      final client = _Client();
+      final voice = _Voice();
+      await open(tester, voice, client, home: true);
+      await tester.enterText(find.byType(TextField), '不能发送的草稿');
+      await tester.tap(find.byTooltip('语音对话'));
+      await tester.pumpAndSettle();
+      expect(find.text('AI 语音对话'), findsOneWidget);
+      await tester.tap(find.byTooltip('说话'));
+      await tester.pumpAndSettle();
+      expect(voice.recognition, hasLength(1));
+      voice.recognition.single.complete('确认后的语音内容');
+      await tester.pumpAndSettle();
+      expect(client.sends, 0);
+      await tester.tap(find.text('发送并朗读'));
+      await tester.pumpAndSettle();
+      expect(client.sends, 1);
+      final messages = client.lastBody!['messages']! as List;
+      expect((messages.first as Map)['content'], '已完成回复');
+      expect((messages.last as Map)['content'], '确认后的语音内容');
+      expect((messages.last as Map)['images'], isEmpty);
+      expect(messages.toString(), isNot(contains('不能发送的草稿')));
+      await tester.tap(find.byTooltip('挂断'));
+      await tester.pumpAndSettle();
+      expect(draft(tester), '不能发送的草稿');
+      expect(find.text('新的回复'), findsOneWidget);
+      expect(find.byType(ChatScreen), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
