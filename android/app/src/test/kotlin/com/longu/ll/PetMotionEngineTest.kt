@@ -165,4 +165,26 @@ class PetMotionEngineTest {
         assertTrue(pet.y > 500f)
         assertTrue(pet.vy > 0f)
     }
+
+    @Test fun shimejiClimbAttachesToEdgeAndStopsAtScreenEnd() {
+        var climber: PetMotionEngine? = null
+        for (seed in 0..200) {
+            val candidate = PetMotionEngine(Random(seed)).apply {
+                setBounds(500f, 800f)
+                place(200f, 800f)
+                repeat(8) { wakeResting(0.5) }
+            }
+            if (candidate.mode == "climb") {
+                climber = candidate
+                break
+            }
+        }
+        assertNotNull(climber)
+        val pet = climber!!
+        assertTrue(pet.x == 0f || pet.x == 500f)
+        val edge = pet.x
+        repeat(600) { pet.advance(1.0 / 120) }
+        assertEquals(edge, pet.x, 0f)
+        assertTrue(pet.y == 0f || pet.y == 800f || pet.mode != "climb")
+    }
 }

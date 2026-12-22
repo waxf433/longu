@@ -25,6 +25,7 @@ internal class PetMotionEngine(private val random: Random = Random.Default) {
     private var allowBounce = true
     private var facingCandidate = 1f
     private var facingTime = 0f
+    private var climbDirection = -1f
 
     val resting: Boolean get() = grounded && mode == "idle" && abs(vx) < 0.5f && squash < 0.001f
     val secondsUntilDecision: Double get() = (decisionAt - elapsed).coerceAtLeast(0.0)
@@ -97,10 +98,38 @@ internal class PetMotionEngine(private val random: Random = Random.Default) {
             return
         }
         direction = if (random.nextBoolean()) 1f else -1f
-        mode = when (random.nextInt(10)) { in 0..3 -> "idle"; in 4..7 -> "walk"; 8 -> "jump"; else -> "fly" }
+        mode = when (random.nextInt(12)) {
+            in 0..3 -> "idle"
+            in 4..7 -> "walk"
+            8 -> "jump"
+            9 -> "climb"
+            else -> "fly"
+        }
         decisionAt = elapsed + random.nextDouble(1.6, 3.6)
         if (mode == "jump") { vy = -310f; grounded = false; allowBounce = true }
-        if (mode == "fly" && floor > 0f) {
+        if (mode == "climb" && right > 0f && floor > 0f) {
+            // Shimeji-style edge climbing: attach to the nearest screen edge.
+            x = if (x <= right / 2f) 0f else right
+            facing = if (x == 0f) 1f else -1f
+            vx = 0f
+            climbDirection = if (random.nextBoolean()) -1f else 1f
+            grounded = false
+        }
+        if (mode == "climb" && right > 0f && floor > 0f) {
+            x = if (x <= right / 2f) 0f else right
+            vx = 0f
+            vy += (climbDirection * 34f - vy) * (1f - exp(-4f * dt))
+            y += vy * dt
+            if (y <= 0f || y >= floor) {
+                y = y.coerceIn(0f, floor)
+                mode = "idle"
+                grounded = y >= floor
+                vy = 0f
+                decisionAt = elapsed + 0.7
+            } else {
+                grounded = false
+            }
+        } else if (mode == "fly" && floor > 0f) {
             grounded = false
             flightHeight = floor * random.nextDouble(0.2, 0.6).toFloat()
             allowBounce = true

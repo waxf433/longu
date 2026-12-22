@@ -886,7 +886,9 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                           SwitchListTile(
                             contentPadding: EdgeInsets.zero,
                             title: const Text('自由活动'),
-                            subtitle: const Text('在屏幕内走动、跳跃和短暂飞行；关闭后仍可拖动互动'),
+                            subtitle: const Text(
+                              'Shimeji 模式：在屏幕内走动、跳跃、贴边攀爬和短暂飞行；关闭后仍可拖动互动',
+                            ),
                             value: _state.freeMovement,
                             onChanged: _busy
                                 ? null
