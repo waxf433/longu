@@ -79,6 +79,52 @@ class _FakeBridge extends RootBridge {
   }
 }
 
+class _FakeSuiBridge extends SuiBridge {
+  _FakeSuiBridge({SuiStatus? status})
+    : status =
+          status ??
+          const SuiStatus(
+            available: false,
+            granted: false,
+            message: '未检测到 Sui/Shizuku 服务。',
+          );
+
+  SuiStatus status;
+  SuiStatus? requestResult;
+  Object? requestError;
+  int statusCalls = 0;
+  int requestCalls = 0;
+  void Function(SuiStatus status)? _listener;
+
+  @override
+  Future<SuiStatus> getStatus() async {
+    statusCalls++;
+    return status;
+  }
+
+  @override
+  Future<SuiStatus> requestPermission() async {
+    requestCalls++;
+    if (requestError != null) throw requestError!;
+    return requestResult ?? status;
+  }
+
+  @override
+  void listen(void Function(SuiStatus status) onStatus) {
+    _listener = onStatus;
+  }
+
+  @override
+  void dispose() {
+    _listener = null;
+  }
+
+  void emit(SuiStatus value) {
+    status = value;
+    _listener?.call(value);
+  }
+}
+
 Future<void> _openProbeDialog(WidgetTester tester) async {
   final button = find.widgetWithText(FilledButton, '检查 Root 授权');
   await tester.ensureVisible(button);
@@ -272,4 +318,109 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
+
+  test('Sui status parses native maps and labels', () {
+    final granted = SuiStatus.fromMap({
+      'available': true,
+      'granted': true,
+      'isSui': true,
+      'uid': 0,
+      'version': 13,
+      'message': 'ok',
+    });
+    expect(granted.label, '已授权（Sui/Shizuku）');
+    expect(granted.isSui, isTrue);
+    expect(granted.uid, 0);
+
+    final unavailable = SuiStatus.fromMap({'available': false});
+    expect(unavailable.label, '未检测到 Sui/Shizuku 服务');
+    final requested = SuiStatus.fromMap({
+      'available': true,
+      'granted': false,
+      'requested': true,
+    });
+    expect(requested.label, '等待授权弹窗');
+  });
+
+  testWidgets('Sui request updates status without triggering Root probe', (
+    tester,
+  ) async {
+    final bridge = _FakeBridge();
+    final sui = _FakeSuiBridge(
+      status: const SuiStatus(
+        available: true,
+        granted: false,
+        message: 'Sui/Shizuku 服务可用，尚未授权。',
+      ),
+    );
+    sui.requestResult = const SuiStatus(
+      available: true,
+      granted: false,
+      requested: true,
+      message: '已发起 Sui/Shizuku 授权申请，请在弹窗中允许。',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RootSettingsScreen(bridge: bridge, suiBridge: sui),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final apply = find.text('申请 Sui 授权');
+    await tester.scrollUntilVisible(
+      apply,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('未授权'), findsOneWidget);
+    await tester.tap(apply);
+    await tester.pumpAndSettle();
+    expect(sui.requestCalls, 1);
+    expect(find.text('等待授权弹窗'), findsOneWidget);
+    expect(find.textContaining('已发起授权申请'), findsWidgets);
+    expect(bridge.probeCalls, 0);
+
+    sui.emit(
+      const SuiStatus(
+        available: true,
+        granted: true,
+        isSui: true,
+        uid: 0,
+        version: 13,
+        message: 'Sui/Shizuku 已授权（服务端 UID 0；仅表示该通道身份，不等于 Root 授权）。',
+      ),
+    );
+    await tester.pump();
+    expect(find.text('已授权（Sui/Shizuku）'), findsOneWidget);
+    expect(find.textContaining('不等于 Root 授权'), findsWidgets);
+    expect(find.text('Sui（Magisk 模块）'), findsOneWidget);
+    expect(bridge.probeCalls, 0);
+  });
+
+  testWidgets(
+    'Sui apply reports missing service and stays separate from Root',
+    (tester) async {
+      final bridge = _FakeBridge();
+      final sui = _FakeSuiBridge();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RootSettingsScreen(bridge: bridge, suiBridge: sui),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final apply = find.text('申请 Sui 授权');
+      await tester.scrollUntilVisible(
+        apply,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('未检测到 Sui/Shizuku 服务'), findsOneWidget);
+      await tester.tap(apply);
+      await tester.pumpAndSettle();
+      expect(sui.requestCalls, 1);
+      expect(find.textContaining('未检测到 Sui/Shizuku 服务'), findsWidgets);
+      expect(bridge.probeCalls, 0);
+    },
+  );
 }

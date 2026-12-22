@@ -2,6 +2,14 @@
 
 > 本文件用于跨模型、跨会话交接。接手时先读本文件，再对照 `git status`、当前代码和 Timeline；完成工作后在“最新进度”追加记录，不要覆盖历史，也不要把旧计划误当成已经实现。
 
+## 最新进度 — 2026-12-23 03:35（main 合并 feat/root-chroot）
+
+- 用户明确要求合并协作分支并构建。将 `origin/feat/root-chroot` 的 `57d43f2` 合入 main（宠物/抽屉基线 `52d4e8f`），协作 worktree 保持不动。
+- 唯一内容冲突在 `home_panels.dart`：保留主线紧凑几何与短屏滚动容器，同时加入 chrootLoader、onManageChroot、terminalCard 的完整传递。左上角状态详情保持打开左抽屉。
+- 合并范围包含 Ubuntu Base 环境管理、Sui/Shizuku 申请、左抽屉 Linux 状态/终端卡、共享 LinuxTaskHub 和模型 Linux 文本工具调用；也包含本轮 Shimeji ZIP 导入与宠物设置优化。
+- 合并审查确认 MainActivity 生命周期、Shizuku 依赖/provider、LinuxTaskHub 共享控制器、两个宠物设置入口与桌宠服务均保留。`flutter analyze` 无问题、全量 Flutter 测试251项通过；额外直接 JVM 运行 RootfsTarTest/ChrootRulesTest 共20项通过。宠物侧61项原生回归已通过。APK 等待合并提交的 CI 构建、验签与下载。
+- Sui 实际授权、Root/chroot 运行与 Android 悬浮宠物导入仍未真机实测；下方各分支阶段记录保留为历史。
+
 ## 最新进度 — 2026-12-23 03:25（main：Shimeji 角色包、宠物设置、紧凑抽屉）
 
 - 接入 Shimeji ZIP 数据型导入：`conf/actions.xml` + `img/`（可单层角色目录），解析静态 Animation/Pose、Sequence/ActionReference 与 Embedded 的视觉帧，60Hz tick 转毫秒；映射待机、行走、跳跃、下落、攀爬、拖拽和玩耍。原 Dragonbone `pet.json` 包继续兼容，format 与短帧时长持久化。

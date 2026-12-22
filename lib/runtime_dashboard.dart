@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
 import 'chat_client.dart';
+import 'chroot_status_card.dart';
 import 'model_catalog.dart';
 import 'model_routes.dart';
 import 'model_profile_store.dart';
@@ -24,6 +25,7 @@ enum DashboardCard {
   runtime('运行状态', Icons.monitor_heart_outlined),
   model('模型连接', Icons.hub_outlined),
   chroot('chroot', Icons.terminal_rounded),
+  terminal('终端', Icons.code_rounded),
   pet('桌宠与互动', Icons.pets_rounded);
 
   const DashboardCard(this.label, this.icon);
@@ -45,6 +47,9 @@ class RuntimeDashboard extends StatefulWidget {
     this.cards = DashboardCard.values,
     this.onRemove,
     this.petCard,
+    this.chrootLoader,
+    this.onManageChroot,
+    this.terminalCard,
   });
 
   final RuntimeStatusLoader? runtimeLoader;
@@ -57,6 +62,9 @@ class RuntimeDashboard extends StatefulWidget {
   final List<DashboardCard> cards;
   final ValueChanged<DashboardCard>? onRemove;
   final Widget? petCard;
+  final ChrootEnvironmentLoader? chrootLoader;
+  final VoidCallback? onManageChroot;
+  final Widget? terminalCard;
 
   @override
   State<RuntimeDashboard> createState() => _RuntimeDashboardState();
@@ -614,24 +622,12 @@ class _RuntimeDashboardState extends State<RuntimeDashboard>
           ],
         ],
       ),
-      DashboardCard.chroot => Card(
-        margin: EdgeInsets.zero,
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
-        ),
-        child: ExpansionTile(
-          leading: const Icon(Icons.terminal_rounded),
-          title: const Text('chroot'),
-          subtitle: const Text('尚未接入'),
-          trailing: remove(type),
-          shape: const Border(),
-          collapsedShape: const Border(),
-          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-          children: const [Text('龙骨暂不管理 chroot，无法判断外部环境是否在运行。')],
-        ),
+      DashboardCard.chroot => ChrootStatusCard(
+        loader: widget.chrootLoader,
+        onOpen: widget.onManageChroot,
+        trailing: remove(type),
       ),
+      DashboardCard.terminal => widget.terminalCard ?? const SizedBox.shrink(),
       DashboardCard.pet =>
         widget.petCard == null
             ? const SizedBox.shrink()

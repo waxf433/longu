@@ -24,6 +24,8 @@ class MainActivity : FlutterActivity() {
     private var voiceBridge: VoiceBridge? = null
     private var runtimeChannel: MethodChannel? = null
     private var rootBridge: RootBridge? = null
+    private var linuxBridge: LinuxBridge? = null
+    private var suiBridge: SuiBridge? = null
     private val createdAtMs = SystemClock.elapsedRealtime()
     private val packExecutor = Executors.newSingleThreadExecutor()
     private val packHandler = Handler(Looper.getMainLooper())
@@ -58,6 +60,10 @@ class MainActivity : FlutterActivity() {
         voiceBridge = VoiceBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         rootBridge?.destroy()
         rootBridge = RootBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        linuxBridge?.destroy()
+        linuxBridge = LinuxBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        suiBridge?.destroy()
+        suiBridge = SuiBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         runtimeChannel?.setMethodCallHandler(null)
         // Reading process PSS can be slow; never block the overlay's UI thread.
         val messenger = flutterEngine.dartExecutor.binaryMessenger
@@ -333,6 +339,10 @@ class MainActivity : FlutterActivity() {
         voiceBridge = null
         rootBridge?.destroy()
         rootBridge = null
+        linuxBridge?.destroy()
+        linuxBridge = null
+        suiBridge?.destroy()
+        suiBridge = null
         pendingPackResult?.error("pack_cancelled", "Activity was destroyed", null)
         pendingPackResult = null
         packFuture?.cancel(true)

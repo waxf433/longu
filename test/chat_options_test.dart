@@ -135,9 +135,15 @@ void main() {
       await tester.tap(find.byTooltip('发送'));
       await tester.pumpAndSettle();
       expect(transport.sent.single['reasoning_effort'], 'high');
-      expect(transport.sent.single['messages'], [
-        {'role': 'user', 'content': '测试消息'},
-      ]);
+      final sentMessages = transport.sent.single['messages'] as List;
+      expect(sentMessages.length, 2);
+      expect((sentMessages.first as Map)['role'], 'system');
+      expect(
+        (sentMessages.first as Map)['content'],
+        contains('DRAGONBONE_TOOL'),
+      );
+      expect((sentMessages.first as Map)['content'], isNot(contains('仅限本机')));
+      expect(sentMessages.last, {'role': 'user', 'content': '测试消息'});
       transport.input.add(
         utf8.encode(
           'data: {"choices":[{"delta":{"reasoning_content":"服务返回的摘要"}}]}\n\n',
