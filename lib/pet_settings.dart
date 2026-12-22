@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'pet_pack_animation.dart';
 import 'settings_ui.dart';
 
 const _petChannelName = 'com.longu.ll/pet';
@@ -219,6 +220,12 @@ abstract class PetPackController {
   Future<PetState> confirmPetPack(String token);
   Future<void> cancelPetPack(String token);
   Future<PetState> removePetPack();
+
+  Future<PetPackAnimation> getPetPackPreview(
+    String token,
+    String action,
+    bool facingLeft,
+  ) => Future.error(UnsupportedError('当前角色包接口不支持动画预览'));
 }
 
 class MethodChannelPetPackController extends PetPackController {
@@ -227,6 +234,19 @@ class MethodChannelPetPackController extends PetPackController {
   });
 
   final MethodChannel channel;
+
+  @override
+  Future<PetPackAnimation> getPetPackPreview(
+    String token,
+    String action,
+    bool facingLeft,
+  ) async => PetPackAnimation.fromMap(
+    await channel.invokeMethod<Object?>('getPetPackPreview', {
+      'token': token,
+      'action': action,
+      'facingLeft': facingLeft,
+    }),
+  );
 
   @override
   Future<PetPackPreview?> pickPetPack() async {
@@ -390,6 +410,8 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
   late final PetImagePicker _imagePicker;
   late final PetPackController _packController;
   String? _stagedPackToken;
+  Future<PetPackAnimation>? _previewOperation;
+  bool _packDialogOpen = false;
   PetState _state = const PetState();
   PetState _savedState = const PetState();
   Uint8List? _pendingImage;
@@ -409,16 +431,43 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
 
   @override
   void dispose() {
+    _packDialogOpen = false;
     unawaited(_cancelStagedPack());
     super.dispose();
   }
 
   Future<void> _cancelPackToken(String token) async {
+    await _waitPreview();
     try {
       await _packController.cancelPetPack(token);
     } catch (_) {
       // Cancellation must never replace the active character or escape dispose.
     }
+  }
+
+  Future<void> _waitPreview() async {
+    try {
+      await _previewOperation;
+    } catch (_) {
+      // An unavailable preview must not prevent stage cleanup or confirmation.
+    }
+  }
+
+  Future<PetPackAnimation> _loadPackAnimation(
+    String token,
+    String action,
+    bool facingLeft,
+  ) {
+    if (!mounted || !_packDialogOpen || _stagedPackToken != token) {
+      return Future.error(StateError('角色包预览已关闭'));
+    }
+    final operation = _packController.getPetPackPreview(
+      token,
+      action,
+      facingLeft,
+    );
+    _previewOperation = operation;
+    return operation;
   }
 
   Future<void> _cancelStagedPack() async {
@@ -441,6 +490,7 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
         return;
       }
       _stagedPackToken = preview.token;
+      _packDialogOpen = true;
       var previewClosed = false;
       final confirmed = await showDialog<bool>(
         context: context,
@@ -448,13 +498,17 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
             _buildPackDialog(dialogContext, preview, (confirmed) {
               if (previewClosed) return;
               previewClosed = true;
+              _packDialogOpen = false;
               Navigator.of(dialogContext).pop(confirmed);
             }),
       );
+      _packDialogOpen = false;
       if (!mounted || confirmed != true) {
         await _cancelStagedPack();
         return;
       }
+      await _waitPreview();
+      if (!mounted || _stagedPackToken != preview.token) return;
       _stagedPackToken = null;
       PetState state;
       try {
@@ -529,12 +583,11 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Image.memory(
-                    preview.previewBytes,
-                    height: 120,
-                    width: double.infinity,
-                    fit: BoxFit.contain,
-                    errorBuilder: _fallbackImage,
+                  PetPackAnimationPreview(
+                    fallbackBytes: preview.previewBytes,
+                    actions: preview.animations,
+                    load: (action, facingLeft) =>
+                        _loadPackAnimation(preview.token, action, facingLeft),
                   ),
                   const SizedBox(height: 12),
                   Align(

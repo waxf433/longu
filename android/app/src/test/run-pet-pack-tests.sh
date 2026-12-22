@@ -21,12 +21,12 @@ sources=android/app/src/main/kotlin/com/longu/ll
 tests=android/app/src/test/kotlin/com/longu/ll
 java -cp "$KOTLIN_COMPILER_LIB/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
   -no-stdlib -no-reflect -jvm-target 17 -classpath "$classpath" -d "$output" \
-  "$sources/PetPackRules.kt" "$sources/PetPackArchive.kt" "$sources/PetPackShimeji.kt" \
+  "$sources/PetPackRules.kt" "$sources/PetPackArchive.kt" "$sources/PetPackShimeji.kt" "$sources/PetPackPreviewPlan.kt" \
   "$sources/PetAnimationClock.kt" "$sources/PetMotionEngine.kt" "$sources/PetFramePacer.kt" "$sources/PetFrameLayout.kt" "$sources/PetDirectionalFrames.kt" \
-  "$tests/PetPackArchiveTest.kt" "$tests/PetPackShimejiTest.kt" \
+  "$tests/PetPackArchiveTest.kt" "$tests/PetPackShimejiTest.kt" "$tests/PetPackPreviewPlanTest.kt" \
   "$tests/PetAnimationClockTest.kt" "$tests/PetMotionEngineTest.kt" "$tests/PetFramePacerTest.kt" "$tests/PetFrameLayoutTest.kt" "$tests/PetDirectionalFramesTest.kt"
 properties=()
 if [[ -n "${1:-}" ]]; then properties+=("-Dpet.shimeji.sample=$1"); fi
 java "${properties[@]}" -cp "$output:android/app/src/test/resources:$classpath" org.junit.runner.JUnitCore \
-  com.longu.ll.PetPackArchiveTest com.longu.ll.PetPackShimejiTest \
+  com.longu.ll.PetPackArchiveTest com.longu.ll.PetPackShimejiTest com.longu.ll.PetPackPreviewPlanTest \
   com.longu.ll.PetAnimationClockTest com.longu.ll.PetMotionEngineTest com.longu.ll.PetFramePacerTest com.longu.ll.PetFrameLayoutTest com.longu.ll.PetDirectionalFramesTest

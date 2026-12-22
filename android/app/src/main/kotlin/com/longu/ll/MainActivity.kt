@@ -174,6 +174,22 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    "getPetPackPreview" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val token = args?.get("token") as? String
+                        val action = args?.get("action") as? String
+                        val facingLeft = args?.get("facingLeft") as? Boolean
+                        if (pendingPackResult != null) {
+                            result.error("pack_busy", "Another pet pack operation is running", null)
+                        } else if (token == null || action == null || facingLeft == null) {
+                            result.error("invalid_pack", "token, action and facingLeft are required", null)
+                        } else {
+                            pendingPackResult = result
+                            runPackOperation(refresh = false) {
+                                PetPackStore.preview(token, action, facingLeft)
+                            }
+                        }
+                    }
                     "confirmPetPack", "cancelPetPack", "removePetPack" -> {
                         val token = (call.arguments as? Map<*, *>)?.get("token") as? String
                         if (pendingPackResult != null) {

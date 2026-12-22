@@ -9,8 +9,11 @@ import android.graphics.RectF
 import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.io.InterruptedIOException
+import java.io.OutputStream
 import java.util.UUID
 
 /** App-private, data-only character packages. The active pointer is the sole activation commit. */
@@ -179,6 +182,102 @@ object PetPackStore {
         val pack = staged?.takeIf { it.token == token } ?: return@synchronized
         deletePack(context, pack.token)
         staged = null
+    }
+
+    /** Stage-only read on the activity's single pack executor; never consults the active pointer. */
+    fun preview(token: String, action: String, facingLeft: Boolean): Map<String, Any> {
+        try {
+            checkPreviewInterrupted()
+            val pack = synchronized(lock) {
+                val value = staged?.takeIf { it.token == token }
+                    ?: throw IllegalArgumentException("Pet pack preview expired")
+                // No lock is held during file IO or Bitmap work. Own immutable frame-list snapshots.
+                value.copy(animations = value.animations.mapValues { it.value.toList() })
+            }
+            val selectedAction = PetPackPreviewPlan.action(action, pack.animations.keys)
+            val files = linkedMapOf<String, File>()
+            val plan = PetPackPreviewPlan.build(pack.animations.getValue(selectedAction).map { frame ->
+                val file = if (facingLeft) frame.leftFile ?: frame.file else frame.file
+                files[file.absolutePath] = file
+                PetPackPreviewPlan.Frame(file.absolutePath, frame.durationMs)
+            })
+            val images = plan.imageKeys.map { key ->
+                checkPreviewInterrupted()
+                previewImage(files.getValue(key), facingLeft)
+            }
+            require(images.size <= PetPackPreviewPlan.MAX_FRAMES &&
+                images.sumOf { it.size.toLong() } <= PetPackPreviewPlan.MAX_TOTAL_BYTES) { "Preview exceeds image budget" }
+            val result = mapOf(
+                "action" to selectedAction,
+                "images" to images,
+                "frames" to plan.frames.map { mapOf("image" to it.image, "durationMs" to it.durationMs) },
+                "totalFrames" to plan.totalFrames,
+                "truncated" to plan.truncated
+            )
+            checkPreviewInterrupted()
+            synchronized(lock) {
+                require(staged?.token == token) { "Pet pack preview expired" }
+            }
+            return result
+        } catch (error: OutOfMemoryError) {
+            throw IllegalArgumentException("Preview cannot be safely allocated", error)
+        }
+    }
+
+    private fun checkPreviewInterrupted() {
+        if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Preview cancelled")
+    }
+
+    private fun previewImage(file: File, facingLeft: Boolean): ByteArray {
+        checkPreviewInterrupted()
+        require(file.isFile && file.length() in 1..PetPackRules.MAX_FILE_BYTES.toLong()) { "Invalid staged frame image" }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        require(bounds.outWidth in 1..512 && bounds.outHeight in 1..512 && bounds.outMimeType == "image/png") {
+            "Invalid staged frame dimensions"
+        }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= PetPackPreviewPlan.MAX_SIDE) sample *= 2
+        checkPreviewInterrupted()
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }) ?: throw IllegalArgumentException("Could not decode staged frame")
+        try {
+            require(decoded.width in 1..512 && decoded.height in 1..512) { "Decoded staged frame exceeds limits" }
+            var side = PetPackPreviewPlan.MAX_SIDE
+            while (true) {
+                checkPreviewInterrupted()
+                val scale = minOf(1.0, side.toDouble() / maxOf(decoded.width, decoded.height))
+                val width = maxOf(1, (decoded.width * scale).toInt())
+                val height = maxOf(1, (decoded.height * scale).toInt())
+                val thumbnail = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                val bytes = try {
+                    val canvas = Canvas(thumbnail)
+                    // The overlay selects leftFile first and then flips the entire view.
+                    if (facingLeft) canvas.scale(-1f, 1f, width / 2f, height / 2f)
+                    canvas.drawBitmap(decoded, null, RectF(0f, 0f, width.toFloat(), height.toFloat()),
+                        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    val output = ByteArrayOutputStream()
+                    val bounded = object : OutputStream() {
+                        override fun write(value: Int) {
+                            require(output.size() < PetPackPreviewPlan.MAX_IMAGE_BYTES) { "Preview PNG exceeds limit" }
+                            output.write(value)
+                        }
+                        override fun write(buffer: ByteArray, offset: Int, length: Int) {
+                            require(length <= PetPackPreviewPlan.MAX_IMAGE_BYTES - output.size()) { "Preview PNG exceeds limit" }
+                            output.write(buffer, offset, length)
+                        }
+                    }
+                    require(thumbnail.compress(Bitmap.CompressFormat.PNG, 100, bounded)) { "Could not encode preview PNG" }
+                    output.toByteArray()
+                } finally { thumbnail.recycle() }
+                checkPreviewInterrupted()
+                if (bytes.size <= PetPackPreviewPlan.IMAGE_BUDGET_BYTES) return bytes
+                require(side > 1) { "Preview PNG exceeds image budget" }
+                side = maxOf(1, side / 2)
+            }
+        } finally { decoded.recycle() }
     }
 
     fun deactivate(context: Context) = synchronized(lock) {

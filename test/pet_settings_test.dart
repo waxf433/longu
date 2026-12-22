@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dragonbone/pet_settings.dart';
+import 'package:dragonbone/pet_pack_animation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -101,6 +102,26 @@ class _FakePackController extends PetPackController {
   int removals = 0;
   final confirmed = <String>[];
   final cancelled = <String>[];
+  Future<PetPackAnimation>? animationFuture;
+  final animationRequests = <String>[];
+
+  @override
+  Future<PetPackAnimation> getPetPackPreview(
+    String token,
+    String action,
+    bool facingLeft,
+  ) async {
+    animationRequests.add('$token:$action:$facingLeft');
+    return animationFuture != null
+        ? await animationFuture!
+        : PetPackAnimation(
+            images: [Uint8List.fromList(_png)],
+            frames: const [PetPackAnimationFrame(image: 0, durationMs: 100)],
+            action: action,
+            totalFrames: 1,
+            truncated: false,
+          );
+  }
 
   @override
   Future<PetPackPreview?> pickPetPack() async {
@@ -492,6 +513,17 @@ void main() {
           },
         };
       }
+      if (call.method == 'getPetPackPreview') {
+        return {
+          'action': 'idle',
+          'images': [Uint8List.fromList(_png)],
+          'frames': [
+            {'image': 0, 'durationMs': 100},
+          ],
+          'totalFrames': 1,
+          'truncated': false,
+        };
+      }
       return <String, Object?>{};
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
@@ -514,7 +546,81 @@ void main() {
     expect(calls[1].arguments, {'token': 'stage-1'});
     expect(calls[2].arguments, {'token': 'stage-1'});
     expect(calls[3].arguments, isNull);
+    final animation = await controller.getPetPackPreview(
+      'stage-1',
+      'idle',
+      true,
+    );
+    expect(animation.frames.single.durationMs, 100);
+    expect(calls.last.method, 'getPetPackPreview');
+    expect(calls.last.arguments, {
+      'token': 'stage-1',
+      'action': 'idle',
+      'facingLeft': true,
+    });
   });
+
+  testWidgets('confirmation waits for preview read before committing stage', (
+    tester,
+  ) async {
+    final pet = _FakeController();
+    final gate = Completer<PetPackAnimation>();
+    final pack = _FakePackController(pet, preview: _packPreview())
+      ..animationFuture = gate.future;
+    await tester.pumpWidget(_screen(controller: pet, packController: pack));
+    await tester.pumpAndSettle();
+    await _openPack(tester);
+    expect(pack.animationRequests, ['stage-1:idle:false']);
+    await tester.tap(find.text('确认使用角色包'));
+    await tester.pumpAndSettle();
+    expect(pack.confirmed, isEmpty);
+    gate.completeError(StateError('preview unavailable'));
+    await tester.pumpAndSettle();
+    expect(pack.confirmed, ['stage-1']);
+    expect(pack.cancelled, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('closing settings waits for preview read then cancels stage', (
+    tester,
+  ) async {
+    final pet = _FakeController();
+    final gate = Completer<PetPackAnimation>();
+    final pack = _FakePackController(pet, preview: _packPreview())
+      ..animationFuture = gate.future;
+    await tester.pumpWidget(_screen(controller: pet, packController: pack));
+    await tester.pumpAndSettle();
+    await _openPack(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(pack.cancelled, isEmpty);
+    gate.completeError(StateError('preview unavailable'));
+    await tester.pumpAndSettle();
+    expect(pack.cancelled, ['stage-1']);
+    expect(pack.confirmed, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'leaving while confirmation waits cancels instead of activating',
+    (tester) async {
+      final pet = _FakeController();
+      final gate = Completer<PetPackAnimation>();
+      final pack = _FakePackController(pet, preview: _packPreview())
+        ..animationFuture = gate.future;
+      await tester.pumpWidget(_screen(controller: pet, packController: pack));
+      await tester.pumpAndSettle();
+      await _openPack(tester);
+      await tester.tap(find.text('确认使用角色包'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+      gate.completeError(StateError('preview unavailable'));
+      await tester.pumpAndSettle();
+      expect(pack.cancelled, ['stage-1']);
+      expect(pack.confirmed, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   test('Shimeji metadata survives channel conversion with climb frames', () {
     final raw = <String, Object?>{
