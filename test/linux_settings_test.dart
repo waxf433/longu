@@ -17,6 +17,18 @@ const _release = LinuxRootfsRelease(
   source: 'test',
 );
 
+const _bundledRelease = LinuxRootfsRelease(
+  name: 'Bundled rootfs',
+  version: '1.0.0',
+  arch: 'aarch64',
+  fileName: 'bundled-rootfs.tar.gz',
+  baseUrl: 'https://example.invalid/releases',
+  sizeBytes: 4,
+  sha256: '0000000000000000000000000000000000000000000000000000000000000000',
+  source: 'bundled test',
+  bundledAsset: 'assets/test-rootfs.tar.gz',
+);
+
 LinuxEnvironment _environment({
   String downloadsDir = '/data/files/linux/downloads',
   bool installed = false,
@@ -574,4 +586,39 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'bundled Ubuntu explains automatic preparation and manual install',
+    (tester) async {
+      final bridge = _FakeBridge(_environment());
+      final manager = LinuxRootfsManager(
+        bridge: bridge,
+        release: _bundledRelease,
+        autoInstallBundled: false,
+      );
+      addTearDown(manager.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LinuxSettingsScreen(
+            bridge: bridge,
+            executor: _FakeExecutor(),
+            manager: manager,
+            release: _bundledRelease,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('内置 Ubuntu Base：随安装包提供，首次打开会自动准备，无需手动下载。'),
+        findsOneWidget,
+      );
+      await _scrollTo(tester, find.text('安装内置 Ubuntu'));
+      expect(find.text('安装内置 Ubuntu'), findsOneWidget);
+      await _tapVisible(tester, find.text('安装内置 Ubuntu'));
+      expect(find.text('安装内置 Ubuntu 环境'), findsOneWidget);
+      expect(find.textContaining('从安装包解出'), findsOneWidget);
+      expect(find.textContaining('不访问网络'), findsOneWidget);
+      await _tapVisible(tester, find.widgetWithText(TextButton, '取消'));
+    },
+  );
 }

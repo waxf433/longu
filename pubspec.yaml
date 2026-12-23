@@ -64,6 +64,7 @@ flutter:
   assets:
     - assets/images/dragonbone_icon.jpg
     - assets/pets/dafeiyu/
+    - assets/ubuntu/ubuntu-base-24.04.5-base-arm64.tar.gz
 
   # To add assets to your application, add an assets section, like this:
   # assets:

@@ -7,6 +7,7 @@ import 'package:dragonbone/root_settings.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 const _release = LinuxRootfsRelease(
   name: 'Test rootfs',
@@ -17,6 +18,18 @@ const _release = LinuxRootfsRelease(
   sizeBytes: 10,
   sha256: '0000000000000000000000000000000000000000000000000000000000000000',
   source: 'test',
+);
+
+const _bundledRelease = LinuxRootfsRelease(
+  name: 'Bundled rootfs',
+  version: '1.0.0',
+  arch: 'aarch64',
+  fileName: 'bundled-rootfs.tar.gz',
+  baseUrl: 'https://example.invalid/releases',
+  sizeBytes: 10,
+  sha256: '0000000000000000000000000000000000000000000000000000000000000000',
+  source: 'bundled test',
+  bundledAsset: 'assets/test-rootfs.tar.gz',
 );
 
 LinuxEnvironment _environment({
@@ -238,7 +251,7 @@ void main() {
     expect(unknown.message, isNotEmpty);
   });
 
-  test('pinned Ubuntu Base metadata matches the official release', () {
+  test('pinned Ubuntu Base metadata matches the official release', () async {
     expect(ubuntuRootfsRelease.name, 'Ubuntu Base');
     expect(ubuntuRootfsRelease.version, '24.04.5');
     expect(ubuntuRootfsRelease.arch, 'arm64');
@@ -248,6 +261,12 @@ void main() {
       ubuntuRootfsRelease.downloadUrl,
       'https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz',
     );
+    expect(
+      ubuntuRootfsRelease.bundledAsset,
+      'assets/ubuntu/ubuntu-base-24.04.5-base-arm64.tar.gz',
+    );
+    final bundled = await rootBundle.load(ubuntuRootfsRelease.bundledAsset!);
+    expect(bundled.lengthInBytes, ubuntuRootfsRelease.sizeBytes);
     expect(formatBytes(29936675), '28.5 MiB');
   });
 
@@ -395,6 +414,86 @@ void main() {
       expect(manager.environment!.rootfs.installed, isTrue);
       expect(manager.message, contains('已安装'));
       expect(manager.environment!.projectsBytes, 2048);
+    },
+  );
+
+  test(
+    'bundled rootfs is prepared and installed without a network download',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final directory = await Directory.systemTemp.createTemp('db-bundled-');
+      addTearDown(() => directory.delete(recursive: true));
+      final bridge = _FakeBridge(_environment(downloadsDir: directory.path));
+      var requests = 0;
+      final manager = LinuxRootfsManager(
+        bridge: bridge,
+        release: _bundledRelease,
+        assetLoader: (name) async {
+          expect(name, _bundledRelease.bundledAsset);
+          return ByteData.sublistView(
+            Uint8List.fromList([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
+          );
+        },
+        clientFactory: () => _FakeDownloadClient((request) async {
+          requests++;
+          return http.StreamedResponse(const Stream.empty(), 500);
+        }),
+      );
+      addTearDown(manager.dispose);
+      await manager.ensureLoaded();
+      expect(bridge.installCalls, 1);
+      expect(manager.environment!.rootfs.installed, isTrue);
+      expect(manager.phase, RootfsManagerPhase.idle);
+      expect(manager.message, contains('已安装内置'));
+      expect(requests, 0);
+    },
+  );
+
+  test('bundled rootfs rejects an asset with the wrong size', () async {
+    SharedPreferences.setMockInitialValues({});
+    final directory = await Directory.systemTemp.createTemp('db-bundled-bad-');
+    addTearDown(() => directory.delete(recursive: true));
+    final bridge = _FakeBridge(_environment(downloadsDir: directory.path));
+    final manager = LinuxRootfsManager(
+      bridge: bridge,
+      release: _bundledRelease,
+      assetLoader: (name) async =>
+          ByteData.sublistView(Uint8List.fromList([0, 1, 2])),
+    );
+    addTearDown(manager.dispose);
+    await manager.ensureLoaded();
+    expect(bridge.installCalls, 0);
+    expect(manager.phase, RootfsManagerPhase.failed);
+    expect(manager.error, contains('不一致'));
+  });
+
+  test(
+    'bundled rootfs does not auto-install after an explicit uninstall',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final bridge = _FakeBridge(
+        _environment(installed: true, version: '3.25.1'),
+      );
+      final manager = LinuxRootfsManager(
+        bridge: bridge,
+        release: _bundledRelease,
+        assetLoader: (name) async =>
+            ByteData.sublistView(Uint8List.fromList(List.filled(10, 1))),
+      );
+      addTearDown(manager.dispose);
+      await manager.ensureLoaded();
+      await manager.uninstall(deleteProjects: false);
+      expect(manager.environment!.rootfs.installed, isFalse);
+      expect(bridge.uninstallCalls, 1);
+      final second = LinuxRootfsManager(
+        bridge: bridge,
+        release: _bundledRelease,
+        assetLoader: (name) async =>
+            ByteData.sublistView(Uint8List.fromList(List.filled(10, 1))),
+      );
+      addTearDown(second.dispose);
+      await second.ensureLoaded();
+      expect(bridge.installCalls, 0);
     },
   );
 

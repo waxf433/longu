@@ -181,6 +181,7 @@ class FloatingPetService : Service() {
             setBackgroundColor(Color.TRANSPARENT)
             contentDescription = "龙骨宠物：单击摸摸，双击玩耍"
         }
+        applyTransform(view, size, size)
         applyImage(view, state)
         val params = WindowManager.LayoutParams(
             size, size, overlayType(),
@@ -204,7 +205,6 @@ class FloatingPetService : Service() {
         petParams = params
         updateBounds()
         motion.place((positionX - displayLeft) / density(), positionY / density())
-        view.pivotY = size.toFloat()
     }
 
     private fun applyImage(view: ImageView, state: Map<String, Any?>) {
@@ -302,6 +302,11 @@ class FloatingPetService : Service() {
                             (velocityTracker?.xVelocity ?: 0f) / density(),
                             (velocityTracker?.yVelocity ?: 0f) / density(), cancelled
                         )
+                        if (!cancelled && event.actionMasked == MotionEvent.ACTION_UP) {
+                            // A short drag placement near an edge becomes an attachment;
+                            // deliberate outward throws retain their ballistic release.
+                            motion.attachToNearbyEdge()
+                        }
                         copyMotion()
                         savePosition()
                     } else if (!held && event.actionMasked == MotionEvent.ACTION_UP) {
@@ -378,12 +383,20 @@ class FloatingPetService : Service() {
 
     private fun renderMotion() {
         packPlayer?.setFacing(facing)
-        petView?.let {
-            // Compress upward from the feet without expanding outside the safe window bounds.
-            it.scaleX = facing
-            it.scaleY = 1f - motion.squash
+        petView?.let { view ->
+            petParams?.let { applyTransform(view, it.width, it.height) }
         }
         updatePosition()
+    }
+
+    private fun applyTransform(view: ImageView, width: Int, height: Int) {
+        val transform = PetSpriteTransform.of(width, height, facing, motion.squash)
+        // Setting pivotY alone locks Android's default pivotX at zero before first layout.
+        // A left turn would then reflect every pixel outside this separately clipped window.
+        view.pivotX = transform.pivotX
+        view.pivotY = transform.pivotY
+        view.scaleX = transform.scaleX
+        view.scaleY = transform.scaleY
     }
 
     private fun updatePosition() {
@@ -478,7 +491,7 @@ class FloatingPetService : Service() {
             it.width = size
             it.height = size
             it.preferredRefreshRate = frameRate.toFloat()
-            view.pivotY = size.toFloat()
+            applyTransform(view, size, size)
             try { windowManager.updateViewLayout(view, it) } catch (_: RuntimeException) { stopSafely() }
         }
         updateBounds()

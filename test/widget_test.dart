@@ -201,7 +201,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('我的模型'), findsOneWidget);
+      expect(find.text('自定义'), findsOneWidget);
       expect(find.text('准备加入'), findsNothing);
       expect(find.byType(TextField), findsNothing);
       await tester.tap(find.text('添加渠道'));
@@ -395,12 +395,19 @@ void main() {
       MaterialApp(home: ModelSettingsScreen(keyStore: keyStore)),
     );
     await tester.pumpAndSettle();
-    expect(find.text('我的模型'), findsOneWidget);
+    expect(find.text('自定义'), findsOneWidget);
     expect(find.text('第一渠道'), findsOneWidget);
     await tester.tap(find.text('第一渠道'));
     await tester.pumpAndSettle();
     expect(find.text('第二渠道'), findsNothing);
     await tester.tap(find.byTooltip('返回渠道列表'));
+    await tester.pumpAndSettle();
+    final secondToggle = find.byKey(
+      const ValueKey(('group-toggle', false, 'second')),
+    );
+    await tester.ensureVisible(secondToggle);
+    await tester.pumpAndSettle();
+    await tester.tap(secondToggle);
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('second-model'));
     await tester.pumpAndSettle();
@@ -443,7 +450,7 @@ void main() {
       expect(find.text('常用渠道'), findsOneWidget);
       expect(find.text('Google Gemini'), findsNothing);
       expect(find.text('准备加入'), findsNothing);
-      expect(find.text('自定义渠道'), findsOneWidget);
+      expect(find.text('自定义'), findsOneWidget);
       await tester.tap(find.text('添加渠道'));
       await tester.pumpAndSettle();
       expect(find.text('常用渠道'), findsNothing);
@@ -510,7 +517,7 @@ void main() {
     await tester.tap(find.text('保存配置'));
     await tester.pumpAndSettle();
     expect(keys.values['repair'], 'replacement-key');
-    expect(find.text('我的模型'), findsOneWidget);
+    expect(find.text('自定义'), findsOneWidget);
     expect(await store.loadProfiles(), hasLength(1));
   });
 

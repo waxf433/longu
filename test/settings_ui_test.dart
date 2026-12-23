@@ -96,6 +96,36 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'settings search finds Root / Sui under permission management only',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SettingsScreen(
+            themeMode: ThemeMode.system,
+            onThemeModeChanged: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('搜索设置'));
+      await tester.pumpAndSettle();
+      for (final query in ['root', 'sui', 'shizuku', 'root / sui']) {
+        await tester.enterText(find.byType(TextField), query);
+        await tester.pumpAndSettle();
+        expect(find.text('权限管理'), findsOneWidget);
+        expect(find.text('Root / Sui'), findsNothing);
+        if (query != 'root') {
+          expect(find.text('Linux 环境'), findsNothing);
+        }
+      }
+      await tester.enterText(find.byType(TextField), 'linux');
+      await tester.pumpAndSettle();
+      expect(find.text('Linux 环境'), findsOneWidget);
+      expect(find.text('权限管理'), findsNothing);
+    },
+  );
+
   testWidgets('narrow persona keeps field order and saves from rounded form', (
     tester,
   ) async {

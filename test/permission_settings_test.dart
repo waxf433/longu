@@ -1,4 +1,5 @@
 import 'package:dragonbone/permission_settings.dart';
+import 'package:dragonbone/root_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -104,4 +105,44 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'permission page opens Root / Sui settings without background checks',
+    (tester) async {
+      final rootCalls = <String>[];
+      final suiCalls = <String>[];
+      const rootChannel = MethodChannel('com.longu.ll/root');
+      const suiChannel = MethodChannel('com.longu.ll/sui');
+      messenger.setMockMethodCallHandler(rootChannel, (call) async {
+        rootCalls.add(call.method);
+        throw PlatformException(code: 'test');
+      });
+      messenger.setMockMethodCallHandler(suiChannel, (call) async {
+        suiCalls.add(call.method);
+        throw PlatformException(code: 'test');
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(rootChannel, null);
+        messenger.setMockMethodCallHandler(suiChannel, null);
+      });
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'canDrawOverlays') return false;
+        return null;
+      });
+      await tester.pumpWidget(
+        const MaterialApp(home: PermissionSettingsScreen()),
+      );
+      await tester.pumpAndSettle();
+      expect(rootCalls, isEmpty);
+      expect(suiCalls, isEmpty);
+      await tester.ensureVisible(find.text('管理 Root / Sui'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('管理 Root / Sui'));
+      await tester.pumpAndSettle();
+      expect(find.byType(RootSettingsScreen), findsOneWidget);
+      expect(rootCalls, isNotEmpty);
+      expect(suiCalls, isNotEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

@@ -150,7 +150,11 @@ void main() {
         ),
       );
       await _show(tester, _Keys()..values['primary'] = 'secret');
-      expect(find.textContaining('1 个渠道 · 2 个可用型号'), findsOneWidget);
+      expect(find.text('1 个渠道 · 2 个可用'), findsOneWidget);
+      expect(find.text('新对话默认（上次选择）'), findsOneWidget);
+      expect(find.text('当前使用'), findsOneWidget);
+      expect(find.text('OpenAI 兼容 · 2 个模型'), findsOneWidget);
+      expect(find.text('保存在当前主机。仅影响新对话的模型与思考深度。'), findsOneWidget);
       expect(find.text('沿用上次'), findsOneWidget);
       expect(find.text('固定默认'), findsOneWidget);
       expect(find.text('官方'), findsNothing);
@@ -158,6 +162,7 @@ void main() {
 
       await tester.tap(find.text('固定默认'));
       await tester.pumpAndSettle();
+      expect(find.text('新对话默认（固定默认）'), findsOneWidget);
       final preferences = await SharedPreferences.getInstance();
       expect(preferences.getString('model.newConversationMode'), 'fixed');
       expect(
@@ -169,8 +174,143 @@ void main() {
       await tester.tap(find.text('沿用上次'));
       await tester.pumpAndSettle();
       expect(preferences.getString('model.newConversationMode'), 'last');
+      expect(find.text('新对话默认（上次选择）'), findsOneWidget);
     },
   );
+
+  testWidgets('channel models stay collapsed until the chevron expands them', (
+    tester,
+  ) async {
+    final store = await ModelProfileStore.open();
+    await store.saveProfile(
+      const ModelProfile(
+        id: 'channel',
+        label: '我的服务',
+        protocol: 'openai',
+        endpoint: 'https://example.com/v1',
+        model: 'alpha',
+        models: ['alpha', 'beta'],
+      ),
+    );
+    await _show(tester, _Keys()..values['channel'] = 'secret');
+
+    expect(find.byKey(const ValueKey(('channel', 'alpha'))), findsNothing);
+    expect(find.byKey(const ValueKey(('channel', 'beta'))), findsNothing);
+    expect(find.text('OpenAI 兼容 · 2 个模型'), findsOneWidget);
+    final toggle = find.byKey(
+      const ValueKey(('group-toggle', false, 'channel')),
+    );
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey(('channel', 'alpha'))), findsOneWidget);
+    expect(find.byKey(const ValueKey(('channel', 'beta'))), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey(('channel', 'alpha'))), findsNothing);
+  });
+
+  testWidgets('current model row opens the picker and switches active model', (
+    tester,
+  ) async {
+    final store = await ModelProfileStore.open();
+    await store.saveProfile(
+      const ModelProfile(
+        id: 'one',
+        label: '服务一',
+        protocol: 'openai',
+        endpoint: 'https://one.example/v1',
+        model: 'alpha',
+      ),
+    );
+    await store.saveProfile(
+      const ModelProfile(
+        id: 'two',
+        label: '服务二',
+        protocol: 'anthropic',
+        endpoint: 'https://two.example/v1',
+        model: 'beta',
+      ),
+    );
+    await store.selectProfile('one');
+    final keys = _Keys()
+      ..values['one'] = 'secret'
+      ..values['two'] = 'secret';
+    await _show(tester, keys);
+
+    final currentRow = find.byKey(const ValueKey('default-model-row'));
+    expect(
+      find.descendant(of: currentRow, matching: find.text('alpha')),
+      findsOneWidget,
+    );
+    expect(find.text('OpenAI 兼容 · 1 个模型'), findsOneWidget);
+    expect(find.text('Anthropic 兼容 · 1 个模型'), findsOneWidget);
+    await tester.tap(currentRow);
+    await tester.pumpAndSettle();
+    expect(find.text('选择模型'), findsOneWidget);
+    final sheet = find.byType(BottomSheet);
+    expect(sheet, findsOneWidget);
+    await tester.tap(
+      find.descendant(of: sheet, matching: find.text('beta')).last,
+    );
+    await tester.pumpAndSettle();
+
+    expect(await store.loadActiveId(), 'two');
+    expect((await store.loadActiveProfile())!.model, 'beta');
+    expect(find.text('选择模型'), findsNothing);
+    expect(
+      find.descendant(of: currentRow, matching: find.text('beta')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('redesigned channel list fits narrow large text', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 740));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final store = await ModelProfileStore.open();
+    await store.saveProfile(
+      const ModelProfile(
+        id: 'narrow',
+        label: '我的很长很长渠道名称',
+        protocol: 'anthropic',
+        endpoint: 'https://example.com/v1',
+        model: 'claude-very-long-model-name',
+        models: ['claude-very-long-model-name', 'second-model', 'third-model'],
+      ),
+    );
+    await store.selectProfile('narrow');
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(1.6)),
+          child: child!,
+        ),
+        home: ModelSettingsScreen(
+          keyStore: _Keys()..values['narrow'] = 'secret',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('1 个渠道 · 3 个可用'), findsOneWidget);
+    expect(find.text('新对话默认（上次选择）'), findsOneWidget);
+    expect(find.text('当前使用'), findsOneWidget);
+    expect(find.text('Anthropic 兼容 · 3 个模型'), findsOneWidget);
+    expect(find.text('保存在当前主机。仅影响新对话的模型与思考深度。'), findsOneWidget);
+    expect(find.text('官方'), findsNothing);
+    expect(find.text('订阅'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.scrollUntilVisible(
+      find.text('添加渠道'),
+      160,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('添加渠道'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'select all merges models once and persists a switched current model',

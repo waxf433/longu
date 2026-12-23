@@ -114,6 +114,29 @@ internal class PetMotionEngine(
         pause()
     }
 
+    /** Opt in after a drag release; ordinary releases keep their ballistic wall response. */
+    fun attachToNearbyEdge(distance: Float = 16f): Boolean {
+        if (!distance.isFinite() || distance < 0f || right <= 0f || floor <= 0f) return false
+        // Prefer the ceiling at a corner. A deliberate throw away from that edge stays airborne.
+        if (y <= distance) {
+            if (vy > DETACH_SPEED) return false
+            y = 0f
+            attachedLeft = x <= right / 2f
+            beginCeiling()
+            schedule(2.0, 5.0)
+        } else {
+            val left = x <= right - x
+            if ((if (left) x else right - x) > distance) return false
+            if ((if (left) vx else -vx) > DETACH_SPEED) return false
+            attachedLeft = left
+            x = if (left) 0f else right
+            beginClimb(-1f)
+        }
+        squash = 0f
+        pause()
+        return true
+    }
+
     /** Explicit play may launch; autonomous jumps are only ever chosen on the ground. */
     fun play() {
         mode = "jump"
@@ -236,6 +259,7 @@ internal class PetMotionEngine(
 
     private fun beginCeiling() {
         mode = "ceiling"
+        approachingWall = false
         direction = if (attachedLeft) 1f else -1f
         vx = 0f; vy = 0f
         attachmentPaused = random.nextInt(3) == 0
@@ -304,8 +328,10 @@ internal class PetMotionEngine(
         else if (x < 0f || x > right) {
             val hitLeft = x < 0f
             x = if (hitLeft) 0f else right
-            if (approachingWall && hitLeft == attachedLeft) beginClimb(-1f)
-            else {
+            if (mode == "walk" && grounded && floor > 0f) {
+                attachedLeft = hitLeft
+                beginClimb(-1f)
+            } else {
                 if ((hitLeft && vx < 0f) || (!hitLeft && vx > 0f)) vx = -vx * 0.38f
                 direction = if (hitLeft) 1f else -1f
             }
@@ -346,6 +372,7 @@ internal class PetMotionEngine(
 
     companion object {
         private const val STEP = 1.0 / 240.0
+        private const val DETACH_SPEED = 120f
         private const val NO_DECISION = Double.MAX_VALUE
         private val ATTACHED_OR_FLYING = setOf("climb", "ceiling", "fly")
     }

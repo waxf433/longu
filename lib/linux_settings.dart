@@ -159,17 +159,24 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
 
   Future<void> _startDownload() async {
     final release = _manager.release;
+    final bundled = release.bundledAsset != null;
     final confirmed = await _confirm(
-      title: '下载并安装 Linux 环境',
-      command: 'GET ${release.downloadUrl}',
+      title: bundled ? '安装内置 Ubuntu 环境' : '下载并安装 Linux 环境',
+      command: bundled
+          ? '从安装包解出 ${release.fileName}'
+          : 'GET ${release.downloadUrl}',
       impacts: [
         '来源：${release.source}',
         '文件：${release.fileName}（${formatBytes(release.sizeBytes)}）',
         'SHA-256：${release.sha256}',
-        '下载到应用私有目录，校验 SHA-256 后解压为 ${release.name} ${release.version}（${release.arch}）；不会挂载 Android 用户目录。',
-        '需要联网访问上述地址；不调用 Root；已保存的项目目录不会删除。',
+        bundled
+            ? '使用安装包内置资源，不访问网络；校验 SHA-256 后解压为 ${release.name} ${release.version}（${release.arch}），不挂载 Android 用户目录。'
+            : '下载到应用私有目录，校验 SHA-256 后解压为 ${release.name} ${release.version}（${release.arch}）；不会挂载 Android 用户目录。',
+        bundled
+            ? '不调用 Root；已保存的项目目录不会删除。'
+            : '需要联网访问上述地址；不调用 Root；已保存的项目目录不会删除。',
       ],
-      confirmLabel: '开始下载',
+      confirmLabel: bundled ? '安装' : '开始下载',
     );
     if (!confirmed || !mounted) return;
     await _manager.startDownload();
@@ -646,6 +653,9 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
             const SizedBox(height: 4),
             Text(release.source, style: theme.textTheme.bodySmall),
             const SizedBox(height: 4),
+            if (release.bundledAsset != null)
+              const Text('内置 Ubuntu Base：随安装包提供，首次打开会自动准备，无需手动下载。'),
+            if (release.bundledAsset != null) const SizedBox(height: 4),
             Text(
               '文件：${release.fileName} · ${formatBytes(release.sizeBytes)}',
               style: theme.textTheme.bodySmall,
@@ -658,7 +668,18 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
               ),
             ),
             const SizedBox(height: 12),
-            if (phase == RootfsManagerPhase.downloading) ...[
+            if (phase == RootfsManagerPhase.preparing) ...[
+              LinearProgressIndicator(
+                value: _manager.totalBytes > 0
+                    ? _manager.downloadedBytes / _manager.totalBytes
+                    : null,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '正在准备内置 Ubuntu：${formatBytes(_manager.downloadedBytes)} / '
+                '${formatBytes(_manager.totalBytes)}',
+              ),
+            ] else if (phase == RootfsManagerPhase.downloading) ...[
               LinearProgressIndicator(
                 value: _manager.totalBytes > 0
                     ? _manager.downloadedBytes / _manager.totalBytes
@@ -695,7 +716,11 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
             ] else if (phase == RootfsManagerPhase.installing) ...[
               const LinearProgressIndicator(),
               const SizedBox(height: 8),
-              const Text('正在校验 SHA-256 并安装 rootfs…'),
+              Text(
+                release.bundledAsset != null
+                    ? '正在校验 SHA-256 并安装内置 rootfs…'
+                    : '正在校验 SHA-256 并安装 rootfs…',
+              ),
             ] else if (phase == RootfsManagerPhase.failed) ...[
               if (_manager.error != null)
                 Text(
@@ -708,7 +733,7 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
                 child: FilledButton.icon(
                   onPressed: _startDownload,
                   icon: const Icon(Icons.refresh_rounded),
-                  label: const Text('重试下载'),
+                  label: Text(release.bundledAsset != null ? '重试安装' : '重试下载'),
                 ),
               ),
             ] else ...[
@@ -719,8 +744,14 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
                   alignment: Alignment.centerLeft,
                   child: FilledButton.icon(
                     onPressed: env.supported ? _startDownload : null,
-                    icon: const Icon(Icons.download_rounded),
-                    label: const Text('下载并安装'),
+                    icon: Icon(
+                      release.bundledAsset != null
+                          ? Icons.inventory_2_outlined
+                          : Icons.download_rounded,
+                    ),
+                    label: Text(
+                      release.bundledAsset != null ? '安装内置 Ubuntu' : '下载并安装',
+                    ),
                   ),
                 )
               else
@@ -731,7 +762,11 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
                     FilledButton.icon(
                       onPressed: _manager.operationBusy ? null : _startDownload,
                       icon: const Icon(Icons.system_update_alt_rounded),
-                      label: const Text('更新 / 重装'),
+                      label: Text(
+                        release.bundledAsset != null
+                            ? '更新 / 重装内置 Ubuntu'
+                            : '更新 / 重装',
+                      ),
                     ),
                     OutlinedButton.icon(
                       onPressed: _manager.operationBusy ? null : _uninstall,

@@ -2751,13 +2751,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   if (_query.isNotEmpty &&
                       ![
                         '外观主题亮色暗色自动夜间',
-                        '在线模型我的模型分组渠道服务密钥api key',
+                        '在线模型我的模型自定义分组渠道默认模型服务密钥api key',
                         '人格与记忆名字称呼',
                         '会话与历史对话记忆独立模型',
                         '语音输入与朗读',
                         '悬浮桌宠外观互动刷新帧率',
-                        '权限管理悬浮窗',
-                        'root / sui',
+                        '权限管理悬浮窗 root / sui shizuku',
                         'linux 环境chroot',
                         '关于版本许可',
                       ].any(_matches))
@@ -2768,11 +2767,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _SettingsSection(
                     title: 'AI',
                     rows: [
-                      if (_matches('在线模型我的模型分组渠道服务密钥api key'))
+                      if (_matches('在线模型我的模型自定义分组渠道默认模型服务密钥api key'))
                         _SettingsEntry(
                           icon: Icons.auto_awesome_rounded,
                           title: '在线模型',
-                          subtitle: '我的模型、分组与渠道',
+                          subtitle: '渠道、自定义分组与默认模型',
                           status: _modelStatus,
                           onTap: () => _openDetail(context, '在线模型'),
                         ),
@@ -2829,11 +2828,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _SettingsSection(
                     title: '手机',
                     rows: [
-                      if (_matches('权限管理悬浮窗'))
+                      if (_matches('权限管理悬浮窗 root / sui shizuku'))
                         _SettingsEntry(
                           icon: Icons.admin_panel_settings_outlined,
                           title: '权限管理',
-                          subtitle: '按需开启悬浮窗与查看权限说明',
+                          subtitle: '悬浮窗、Root 与 Sui 按需开启',
                           status: '按需开启',
                           onTap: () => Navigator.of(context).push<void>(
                             MaterialPageRoute<void>(
@@ -2846,14 +2845,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _SettingsSection(
                     title: '系统',
                     rows: [
-                      if (_matches('root / sui'))
-                        _SettingsEntry(
-                          icon: Icons.shield_outlined,
-                          title: 'Root / Sui',
-                          subtitle: 'Root 检查与 Sui/Shizuku 授权',
-                          status: '可检查',
-                          onTap: () => _openDetail(context, 'Root / Sui'),
-                        ),
                       if (_matches('linux 环境chroot'))
                         _SettingsEntry(
                           icon: Icons.terminal_rounded,
@@ -3304,6 +3295,14 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     await preferences.setString('model.newConversationModel', profile.model);
   }
 
+  Future<void> _pickDefaultModel() async {
+    if (_busy || _profiles.isEmpty) return;
+    final choice = await pickModel(context, _profiles, _activeProfileId);
+    if (!mounted || _busy || choice == null) return;
+    if (choice.$1.isEmpty || choice.$2.isEmpty) return;
+    await _activate(choice);
+  }
+
   Future<void> _setNewSessionMode(String mode) async {
     if (_busy || !{'last', 'fixed'}.contains(mode)) return;
     final previous = _newSessionMode;
@@ -3610,101 +3609,55 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
   Widget _buildChannelCatalog(BuildContext context) {
     final active = _profiles.where((p) => p.id == _activeProfileId).firstOrNull;
     final colors = Theme.of(context).colorScheme;
+    final modelCount = _profiles.fold<int>(
+      0,
+      (total, profile) => total + profile.availableModels.length,
+    );
+    final currentModel = active?.model.trim() ?? '';
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
       children: [
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24),
-            gradient: LinearGradient(
-              colors: [
-                colors.primaryContainer.withValues(alpha: .8),
-                colors.surfaceContainerHigh,
-              ],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            border: Border.all(color: colors.outlineVariant),
-          ),
-          child: Row(
-            children: [
-              CircleAvatar(
-                radius: 24,
-                backgroundColor: colors.primary.withValues(alpha: .13),
-                foregroundColor: colors.primary,
-                child: const Icon(Icons.hub_rounded),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      active == null ? '还没有模型渠道' : '当前使用',
-                      style: Theme.of(context).textTheme.labelMedium
-                          ?.copyWith(color: colors.onSurfaceVariant),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      active == null
-                          ? '添加一个兼容服务开始对话'
-                          : active.model.isEmpty
-                          ? active.label
-                          : active.model,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium
-                          ?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                    if (active != null)
-                      Text(
-                        '${_profiles.length} 个渠道 · ${_profiles.fold<int>(0, (total, profile) => total + profile.availableModels.length)} 个可用型号',
-                        style: Theme.of(context).textTheme.bodySmall
-                            ?.copyWith(color: colors.onSurfaceVariant),
-                      ),
-                    if (active != null)
-                      Text(
-                        '${active.label} · ${active.protocol}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall
-                            ?.copyWith(color: colors.onSurfaceVariant),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
+        Text(
+          '${_profiles.length} 个渠道 · $modelCount 个可用',
+          style: Theme.of(context).textTheme.labelLarge
+              ?.copyWith(color: colors.onSurfaceVariant),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
+        Text(
+          '新对话默认（${_newSessionMode == 'fixed' ? '固定默认' : '上次选择'}）',
+          style: Theme.of(context).textTheme.titleMedium
+              ?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 8),
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: colors.surfaceContainerHigh,
-            borderRadius: BorderRadius.circular(22),
+            borderRadius: BorderRadius.circular(24),
             border: Border.all(color: colors.outlineVariant),
           ),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                '新对话默认模型',
-                style: Theme.of(context).textTheme.titleSmall
-                    ?.copyWith(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 10),
               SegmentedButton<String>(
+                expandedInsets: EdgeInsets.zero,
+                showSelectedIcon: false,
                 segments: const [
                   ButtonSegment(
                     value: 'last',
-                    label: Text('沿用上次'),
-                    icon: Icon(Icons.history_rounded),
+                    label: Text(
+                      '沿用上次',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                   ButtonSegment(
                     value: 'fixed',
-                    label: Text('固定默认'),
-                    icon: Icon(Icons.push_pin_outlined),
+                    label: Text(
+                      '固定默认',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ],
                 selected: {_newSessionMode},
@@ -3712,11 +3665,61 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
                     ? null
                     : (selection) => _setNewSessionMode(selection.single),
               ),
-              const SizedBox(height: 7),
+              Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  key: const ValueKey('default-model-row'),
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: active == null || _busy ? null : _pickDefaultModel,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 18,
+                          backgroundColor: colors.primary.withValues(
+                            alpha: .12,
+                          ),
+                          foregroundColor: colors.primary,
+                          child: const Icon(
+                            Icons.auto_awesome_rounded,
+                            size: 18,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '当前使用',
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(color: colors.onSurfaceVariant),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                currentModel.isEmpty ? '尚未选择模型' : currentModel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.titleSmall
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
               Text(
-                _newSessionMode == 'fixed'
-                    ? '新会话使用当前默认型号；历史会话仍保留各自的型号选择。'
-                    : '新会话沿用最近使用的型号；每个会话之后都可单独切换。',
+                '保存在当前主机。仅影响新对话的模型与思考深度。',
                 style: Theme.of(context).textTheme.bodySmall
                     ?.copyWith(color: colors.onSurfaceVariant),
               ),
@@ -3724,13 +3727,9 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
           ),
         ),
         const SizedBox(height: 16),
-        Text(
-          '自定义渠道',
-          style: Theme.of(context).textTheme.titleMedium
-              ?.copyWith(fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 8),
         ModelGroups(
+          title: '自定义',
+          initiallyCollapsed: true,
           profiles: _profiles,
           activeId: _activeProfileId,
           busy: _busy,
@@ -3739,14 +3738,21 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
           onGroup: _moveModel,
         ),
         if (_profiles.isNotEmpty) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           Text(
-            '渠道配置保存在本机；每个渠道独立保存协议、服务地址与 API Key。',
+            '每个渠道独立保存协议、服务地址与 API Key；配置只保存在这台设备。',
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.bodySmall
                 ?.copyWith(color: colors.onSurfaceVariant),
           ),
         ],
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          key: const ValueKey('add-channel'),
+          onPressed: _busy ? null : _openNewProfile,
+          icon: const Icon(Icons.add_rounded),
+          label: const Text('添加渠道'),
+        ),
       ],
     );
   }
@@ -3764,7 +3770,7 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
           appBar: AppBar(
             title: Text(
               !_showEditor
-                  ? '在线模型'
+                  ? '模型'
                   : _profiles.any((p) => p.id == _editingProfileId)
                   ? '配置模型渠道'
                   : '添加渠道',
@@ -3777,19 +3783,6 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
                   )
                 : null,
             actions: [
-              if (!_showEditor && !_initializing)
-                Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: FilledButton.tonalIcon(
-                    onPressed: _busy ? null : _openNewProfile,
-                    icon: const Icon(Icons.add_rounded, size: 18),
-                    label: const Text('添加渠道'),
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      minimumSize: const Size(0, 38),
-                    ),
-                  ),
-                ),
               if (_showEditor &&
                   _profiles.any((p) => p.id == _editingProfileId))
                 IconButton(

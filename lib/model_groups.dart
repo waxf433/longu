@@ -160,6 +160,22 @@ Widget _activeModelCard(
   );
 }
 
+/// Compact protocol name shown on each channel row in the model list.
+String modelProtocolLabel(String protocol) => switch (protocol) {
+  'openai' => 'OpenAI 兼容',
+  'anthropic' => 'Anthropic 兼容',
+  'responses' => 'Responses',
+  'gemini' => 'Gemini 兼容',
+  'ollama' => 'Ollama 本地',
+  _ => protocol.trim().isEmpty ? '自定义协议' : protocol,
+};
+
+String _initialOf(String label) {
+  final trimmed = label.trim();
+  if (trimmed.isEmpty) return '?';
+  return String.fromCharCode(trimmed.runes.first).toUpperCase();
+}
+
 class ModelGroups extends StatefulWidget {
   const ModelGroups({
     super.key,
@@ -169,6 +185,8 @@ class ModelGroups extends StatefulWidget {
     required this.onSelect,
     this.onEdit,
     this.onGroup,
+    this.title = '我的模型',
+    this.initiallyCollapsed = false,
   });
 
   final List<ModelProfile> profiles;
@@ -177,6 +195,8 @@ class ModelGroups extends StatefulWidget {
   final ValueChanged<ModelChoice> onSelect;
   final ValueChanged<String>? onEdit;
   final void Function(ModelProfile, String)? onGroup;
+  final String title;
+  final bool initiallyCollapsed;
 
   @override
   State<ModelGroups> createState() => _ModelGroupsState();
@@ -185,9 +205,99 @@ class ModelGroups extends StatefulWidget {
 class _ModelGroupsState extends State<ModelGroups> {
   final _collapsed = <(bool, String)>{};
   final _expanded = <(bool, String)>{};
+  final _open = <(bool, String)>{};
   bool _searching = false;
   String _query = '';
   bool _byService = false;
+
+  Widget _channelHeader(
+    BuildContext context, {
+    required ColorScheme colors,
+    required bool isFolder,
+    required String label,
+    required bool activeChannel,
+    required List<(ModelProfile, String)> rows,
+    required (ModelProfile, String)? current,
+    required String protocol,
+    required bool folded,
+    required bool queryEmpty,
+    required VoidCallback? onTap,
+    required VoidCallback? onFold,
+    required bool editable,
+    required Key? toggleKey,
+  }) {
+    final tile = ListTile(
+      contentPadding: const EdgeInsets.only(left: 14, right: 6),
+      leading: isFolder
+          ? CircleAvatar(
+              radius: 17,
+              backgroundColor: colors.primary.withValues(alpha: .1),
+              child: Icon(
+                Icons.folder_outlined,
+                color: colors.primary,
+                size: 18,
+              ),
+            )
+          : CircleAvatar(
+              radius: 17,
+              backgroundColor: colors.primary.withValues(alpha: .12),
+              foregroundColor: colors.primary,
+              child: Text(
+                _initialOf(label),
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+      dense: true,
+      horizontalTitleGap: 10,
+      title: Text(
+        label,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w700),
+      ),
+      subtitle: Text(
+        isFolder
+            ? '${rows.length} 个模型${current == null ? '' : ' · 使用中'}'
+            : '${modelProtocolLabel(protocol)} · ${rows.length} 个模型',
+        style: TextStyle(
+          fontSize: 12,
+          color: isFolder && current != null
+              ? colors.primary
+              : colors.onSurfaceVariant,
+        ),
+      ),
+      onTap: onTap,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (!isFolder) ...[
+            Container(
+              width: 9,
+              height: 9,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: activeChannel ? colors.primary : colors.outline,
+              ),
+            ),
+            const SizedBox(width: 2),
+          ],
+          if (queryEmpty)
+            IconButton(
+              key: toggleKey,
+              tooltip: folded ? '展开分组' : '收起分组',
+              visualDensity: VisualDensity.compact,
+              icon: AnimatedRotation(
+                turns: folded ? 0 : .25,
+                duration: const Duration(milliseconds: 150),
+                child: const Icon(Icons.chevron_right_rounded),
+              ),
+              onPressed: onFold,
+            ),
+        ],
+      ),
+    );
+    return editable ? Tooltip(message: '编辑渠道', child: tile) : tile;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -223,6 +333,9 @@ class _ModelGroupsState extends State<ModelGroups> {
         count++;
       }
     }
+    final allExpanded = widget.initiallyCollapsed
+        ? groups.keys.every(_open.contains)
+        : _collapsed.isEmpty;
     return RadioGroup<ModelChoice>(
       groupValue: active,
       onChanged: (value) {
@@ -237,7 +350,7 @@ class _ModelGroupsState extends State<ModelGroups> {
             children: [
               Expanded(
                 child: Text(
-                  '我的模型',
+                  widget.title,
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
               ),
@@ -256,16 +369,22 @@ class _ModelGroupsState extends State<ModelGroups> {
                   }),
                 ),
                 IconButton(
-                  tooltip: _collapsed.isEmpty ? '全部收起' : '全部展开',
+                  tooltip: allExpanded ? '全部收起' : '全部展开',
                   icon: Icon(
-                    _collapsed.isEmpty
+                    allExpanded
                         ? Icons.unfold_less_rounded
                         : Icons.unfold_more_rounded,
                   ),
                   onPressed: query.isNotEmpty
                       ? null
                       : () => setState(() {
-                          if (_collapsed.isEmpty) {
+                          if (widget.initiallyCollapsed) {
+                            if (allExpanded) {
+                              _open.removeWhere(groups.containsKey);
+                            } else {
+                              _open.addAll(groups.keys);
+                            }
+                          } else if (_collapsed.isEmpty) {
                             _collapsed.addAll(groups.keys);
                           } else {
                             _collapsed.clear();
@@ -301,6 +420,7 @@ class _ModelGroupsState extends State<ModelGroups> {
                     onSelected: (_) => setState(() {
                       _byService = item.$1;
                       _collapsed.clear();
+                      _open.clear();
                     }),
                   ),
               ],
@@ -318,7 +438,11 @@ class _ModelGroupsState extends State<ModelGroups> {
               builder: (context) {
                 final key = entry.key;
                 final rows = entry.value;
-                final folded = query.isEmpty && _collapsed.contains(key);
+                final folded =
+                    query.isEmpty &&
+                    (widget.initiallyCollapsed
+                        ? !_open.contains(key)
+                        : _collapsed.contains(key));
                 final showAll = _expanded.contains(key);
                 final visible = rows.take(showAll ? rows.length : 5).toList();
                 final current = rows
@@ -327,8 +451,21 @@ class _ModelGroupsState extends State<ModelGroups> {
                 if (current != null && !visible.contains(current)) {
                   visible.last = current;
                 }
+                final isFolder = key.$1;
+                final profile = isFolder
+                    ? null
+                    : widget.profiles
+                          .where((item) => item.id == key.$2)
+                          .firstOrNull;
+                final activeChannel =
+                    !isFolder && profile?.id == widget.activeId;
+                final label = labels[key] ?? '';
                 void fold() => setState(() {
-                  if (!_collapsed.add(key)) _collapsed.remove(key);
+                  if (widget.initiallyCollapsed) {
+                    if (!_open.add(key)) _open.remove(key);
+                  } else if (!_collapsed.add(key)) {
+                    _collapsed.remove(key);
+                  }
                 });
                 return Card(
                   margin: const EdgeInsets.only(top: 10),
@@ -343,65 +480,25 @@ class _ModelGroupsState extends State<ModelGroups> {
                   clipBehavior: Clip.antiAlias,
                   child: Column(
                     children: [
-                      ListTile(
-                        contentPadding: const EdgeInsets.only(
-                          left: 14,
-                          right: 6,
-                        ),
-                        leading: CircleAvatar(
-                          radius: 17,
-                          backgroundColor: colors.primary.withValues(alpha: .1),
-                          child: Icon(
-                            key.$1 ? Icons.folder_outlined : Icons.hub_outlined,
-                            color: colors.primary,
-                            size: 18,
-                          ),
-                        ),
-                        dense: true,
-                        horizontalTitleGap: 10,
-                        title: Text(
-                          labels[key]!,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        subtitle: Text(
-                          '${rows.length} 个模型${current == null ? '' : ' · 使用中'}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: current == null
-                                ? colors.onSurfaceVariant
-                                : colors.primary,
-                          ),
-                        ),
+                      _channelHeader(
+                        context,
+                        colors: colors,
+                        isFolder: isFolder,
+                        label: label,
+                        activeChannel: activeChannel,
+                        rows: rows,
+                        current: current,
+                        protocol: profile?.protocol ?? '',
+                        folded: folded,
+                        queryEmpty: query.isEmpty,
                         onTap: widget.busy
                             ? null
-                            : (!key.$1 && widget.onEdit != null
+                            : (!isFolder && widget.onEdit != null
                                   ? () => widget.onEdit!(key.$2)
                                   : fold),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (!key.$1 && widget.onEdit != null)
-                              IconButton(
-                                tooltip: '编辑渠道',
-                                icon: const Icon(Icons.tune_rounded),
-                                onPressed: widget.busy
-                                    ? null
-                                    : () => widget.onEdit!(key.$2),
-                              ),
-                            if (query.isEmpty)
-                              IconButton(
-                                tooltip: folded ? '展开分组' : '收起分组',
-                                icon: Icon(
-                                  folded
-                                      ? Icons.expand_more
-                                      : Icons.expand_less,
-                                ),
-                                onPressed: fold,
-                              ),
-                          ],
-                        ),
+                        onFold: widget.busy ? null : fold,
+                        editable: !isFolder && widget.onEdit != null,
+                        toggleKey: ValueKey(('group-toggle', key.$1, key.$2)),
                       ),
                       if (!folded) ...[
                         const Divider(height: 1),

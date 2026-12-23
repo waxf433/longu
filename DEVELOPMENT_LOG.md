@@ -2,11 +2,22 @@
 
 > 本文件用于跨模型、跨会话交接。接手时先读本文件，再对照 `git status`、当前代码和 Timeline；完成工作后在“最新进度”追加记录，不要覆盖历史，也不要把旧计划误当成已经实现。
 
+## 最新进度 — 2026-12-23 08:25（消失修复、吸附与设置/Ubuntu 更新）
+
+- 用户反馈 test.52.1 行走后消失且通知仍在。定位到 FloatingPetService 只设置 `pivotY` 后 Android 首次布局前将水平 pivot 固定为 0，朝左 `scaleX=-1` 会把整个 view 翻到独立窗口外裁掉。新增 `PetSpriteTransform` 成对设置 pivotX/pivotY/scale，并在初始化、渲染、resize、互动缩放复用；新增旧行为可复现与多尺寸/左右/缩放几何回归。
+- 用户追加左右/顶部吸附攀爬：`PetMotionEngine.attachToNearbyEdge(16dp)` 在拖动松手后吸附侧边或顶部，角落优先顶部，向外甩出保留弹道；自主步行到两侧墙也进入攀爬。Service 只在 ACTION_UP 且未取消/仍允许自由活动时调用。原生 pet 测试 154 项通过；吸附攀爬与消失修复尚待新 APK。
+- 用户要求 3D 引擎/全身手脚/更真实攀爬和摆手：**本次没有完成，不宣称已有 3D 骨骼或全身动作**；当前仍是三视图 2D 素材、边缘吸附与 2D 物理引擎。真正 3D 需带骨骼的模型资源和渲染器，需单独实现。
+- 用户要求内置 Ubuntu 免手动下载：将官方 Ubuntu Base 24.04.5 ARM64 归档（29,936,675 字节，SHA-256 固定）加入 APK assets，新增内置资源说明；`LinuxRootfsManager` 首次打开 Linux 环境自动从 assets 准备并安装，卸载后记住不自动重装；保留存储/ABI/校验/项目保留语义。`linux_environment_test` 13 项通过（含实际内置资源大小与自动准备）。
+- 用户要求 Root/Sui 移入权限管理、在线模型页按截图重做（不含官方/订阅）：已由设置 UI 分工完成。设置首页系统区不再显示 Root/Sui，权限管理页新增管理入口并打开现有 RootSettingsScreen；在线模型页改为渠道统计/新对话默认卡/自定义渠道列表（初始收起，chevron 展开模型）/底部添加渠道，保留编辑、模型切换、分组、搜索、默认模式和 API Key 逻辑，没有官方/订阅分组。未改 Root/native 语义。
+- 全量验证：Flutter analyze 无问题，293 项 Flutter 测试全部通过；原生 pet JVM 154 项通过（含吸附、多刷新率和几何回归）；此前 SDK35 原生源码类型检查通过。真实设备上的 3D/Canvas、通知、系统栏、Ubuntu 首次自动解压仍需验收。
+- 下一步：提交推送并等待精确提交 CI 完整 Android 构建、固定签名校验，下载包含内置 Ubuntu 归档的新 APK；保留旧 APK，不自动安装。**3D 全身手脚/骨骼尚未实现，不包含在本 APK。**
+
 ## 最新进度 — 2026-12-23 07:30（内置 DeepSeek 大肥鱼）
 
 - 用户要求默认改用DeepSeek大肥鱼，核对1190fasheqi/dafeiyu-pet固定版本MIT后下载其_306正面/侧面/背面PNG，原字节及完整许可、来源、SHA256一同分发。社区二创，不标为DeepSeek官方素材。未采用授权不明的另一套Codex社区参考图。
 - 新增BuiltinPetStore，与用户库和active指针隔离；正面待机、侧面行走/飞行/拖拽、背面攀爬，侧面预镜像为朝右基准。仅usingDefaultImage且无活动导入角色时使用；恢复默认保留素材，已选用户角色升级不覆盖。设置页默认名称与图片同步，关于页有素材来源和开源许可入口。
-- d9872a6 / CI #51已经完整构建、单测和签名校验成功；最终交付需包含本次默认角色变更的新CI版本。新增素材真实PNG解码与默认/自定义状态回归，所有native pet/Builtin/Service源码SDK35类型检查通过（Activity替身）。
+- 最终提交42c2599已推送main，CI #52/run51198492656完整Android构建、284项Flutter测试、原生测试与固定签名校验成功；本地142项pet JVM测试及所有native pet/Builtin/Service源码SDK35类型检查通过（Activity替身）。新增素材真实PNG解码与默认/自定义状态回归。
+- 已下载 `/sdcard/Download/DSH-Go/Dragonbone-1.0.0-test.52.1.apk`（163675815字节）；ZIP CRC、三张素材与完整MIT许可逐字节核对、固定证书本地验签通过。APK SHA256 `eb287244181d930a818a34073d7039f6c10f0924f6f23c9ffc0396884830ce85`。保留旧APK，未自动安装或卸载。原创三视图示例另存 `Dragonbone-Sprout-ThreeView.zip`。Android真实后台回收/系统栏层级/Bitmap播放仍待设备验收；API<30反向横屏左侧导航栏边界有历史限制，旧单图满库迁移会保留原文件但腾位后不自动重试。
 
 ## 最新进度 — 2026-12-23 07:20（主页简化、角色库与常驻运动）
 

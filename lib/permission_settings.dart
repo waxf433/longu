@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'root_settings.dart';
 import 'settings_ui.dart';
 
 /// System permission changes are requested here only after an explicit tap.
@@ -185,6 +186,28 @@ class _PermissionSettingsScreenState extends State<PermissionSettingsScreen>
         ],
       ),
       const SizedBox(height: 16),
+      SettingsGroup(
+        title: 'Root / Sui',
+        icon: Icons.shield_outlined,
+        children: [
+          Text(
+            'Root 环境检查与 Sui/Shizuku 授权在打开的页面中按需手动发起，不会在后台请求。',
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            key: const ValueKey('permission-root-sui-entry'),
+            onPressed: () => Navigator.of(context).push<void>(
+              MaterialPageRoute<void>(
+                builder: (_) => const RootSettingsScreen(),
+              ),
+            ),
+            icon: const Icon(Icons.shield_outlined),
+            label: const Text('管理 Root / Sui'),
+          ),
+        ],
+      ),
+      const SizedBox(height: 16),
       const SettingsGroup(
         title: '按功能使用',
         icon: Icons.touch_app_outlined,
@@ -204,13 +227,9 @@ class _PermissionSettingsScreenState extends State<PermissionSettingsScreen>
       ),
       const SizedBox(height: 16),
       const SettingsGroup(
-        title: '尚未接入',
+        title: '其他说明',
         icon: Icons.extension_outlined,
-        children: [
-          Text(
-            'Sui/Shizuku 授权在设置 → Root / Sui 页按需申请；Root 检查与 chroot 启动只在对应设置页手动发起，不会在后台请求授权。后台语音唤醒尚未接入。',
-          ),
-        ],
+        children: [Text('后台语音唤醒尚未接入；其余权限在使用对应功能时再按需处理。')],
       ),
     ],
   );

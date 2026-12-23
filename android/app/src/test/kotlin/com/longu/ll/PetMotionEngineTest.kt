@@ -101,6 +101,182 @@ class PetMotionEngineTest {
         assertEquals(1f, pet.facing, 0f)
     }
 
+    @Test fun dragPlacementNearEitherWallAttachesAndClimbsAfterRelease() {
+        for (left in listOf(true, false)) {
+            val pet = PetMotionEngine(Random(7)).apply {
+                setBounds(300f, 400f)
+                place(if (left) 16f else 284f, 200f)
+                release(if (left) -100f else 100f, 100f)
+            }
+            assertTrue(pet.attachToNearbyEdge())
+            assertEquals("climb", pet.mode)
+            assertEquals(if (left) 0f else 300f, pet.x, 0f)
+            assertEquals(200f, pet.y, 0f)
+            assertEquals(0f, pet.vx, 0f)
+            assertEquals(0f, pet.vy, 0f)
+            assertFalse(pet.grounded)
+            assertTrue(pet.secondsUntilDecision in 2.0..5.0)
+            repeat(60) { pet.advance(1.0 / 120) }
+            assertEquals("climb", pet.mode)
+            assertEquals(if (left) 0f else 300f, pet.x, 0f)
+            assertTrue(pet.y < 195f)
+        }
+    }
+
+    @Test fun dragPlacementNearTopAttachesAndCrawlsOrHangs() {
+        var sawTravel = false
+        for (seed in 0..12) {
+            val pet = PetMotionEngine(Random(seed)).apply {
+                setBounds(300f, 400f); place(150f, 16f); release(100f, -100f)
+            }
+            assertTrue(pet.attachToNearbyEdge())
+            assertEquals("ceiling", pet.mode)
+            assertEquals(150f, pet.x, 0f)
+            assertEquals(0f, pet.y, 0f)
+            assertEquals(0f, pet.vx, 0f)
+            assertEquals(0f, pet.vy, 0f)
+            assertTrue(pet.secondsUntilDecision in 2.0..5.0)
+            repeat(120) { pet.advance(1.0 / 120) }
+            assertEquals("ceiling", pet.mode)
+            assertEquals(0f, pet.y, 0f)
+            assertFalse(pet.grounded)
+            if (abs(pet.x - 150f) > 1f) sawTravel = true
+        }
+        assertTrue(sawTravel)
+    }
+
+    @Test fun topHasPriorityAtBothCornersAndNearestSideWinsOnNarrowScreens() {
+        for (x in listOf(8f, 292f)) {
+            val pet = PetMotionEngine(Random(8)).apply {
+                setBounds(300f, 400f); place(x, 8f); release(0f, 0f)
+            }
+            assertTrue(pet.attachToNearbyEdge())
+            assertEquals("ceiling", pet.mode)
+            assertEquals(x, pet.x, 0f)
+            assertEquals(0f, pet.y, 0f)
+        }
+        for (x in listOf(8f, 12f)) {
+            val pet = PetMotionEngine(Random(8)).apply {
+                setBounds(20f, 400f); place(x, 200f); release(0f, 0f)
+            }
+            assertTrue(pet.attachToNearbyEdge())
+            assertEquals(if (x < 10f) 0f else 20f, pet.x, 0f)
+        }
+    }
+
+    @Test fun attachmentRequiresProximityAndNeverUsesTheFloor() {
+        for ((x, y) in listOf(16.01f to 200f, 283.99f to 200f, 150f to 16.01f, 150f to 400f)) {
+            val pet = PetMotionEngine(Random(8)).apply {
+                setBounds(300f, 400f); place(x, y); release(100f, 50f)
+            }
+            val mode = pet.mode; val vx = pet.vx; val vy = pet.vy
+            assertFalse(pet.attachToNearbyEdge())
+            assertEquals(x, pet.x, 0f); assertEquals(y, pet.y, 0f)
+            assertEquals(mode, pet.mode)
+            assertEquals(vx, pet.vx, 0f); assertEquals(vy, pet.vy, 0f)
+        }
+        val pet = PetMotionEngine(Random(8)).apply {
+            setBounds(300f, 400f); place(24f, 200f); release(0f, 0f)
+        }
+        assertTrue(pet.attachToNearbyEdge(24f))
+        assertEquals(0f, pet.x, 0f)
+    }
+
+    @Test fun strongThrowAwayFromAnEdgeIsPreservedButThrowTowardItAttaches() {
+        for ((x, y, rawVx, rawVy) in listOf(
+            listOf(8f, 200f, 1000f, 0f),
+            listOf(292f, 200f, -1000f, 0f),
+            listOf(150f, 8f, 0f, 1000f),
+        )) {
+            val pet = PetMotionEngine(Random(8)).apply {
+                setBounds(300f, 400f); place(x, y); release(rawVx, rawVy)
+            }
+            val vx = pet.vx; val vy = pet.vy
+            assertFalse(pet.attachToNearbyEdge())
+            assertEquals("jump", pet.mode)
+            assertEquals(vx, pet.vx, 0f); assertEquals(vy, pet.vy, 0f)
+            pet.release(-rawVx, -rawVy)
+            assertTrue(pet.attachToNearbyEdge())
+            assertEquals(0f, pet.vx, 0f); assertEquals(0f, pet.vy, 0f)
+        }
+    }
+
+    @Test fun nearbyAttachmentSurvivesResizeAndRejectsDegenerateOrInvalidInputs() {
+        for ((x, y) in listOf(8f to 200f, 292f to 200f, 150f to 8f)) {
+            val pet = PetMotionEngine(Random(8)).apply {
+                setBounds(300f, 400f); place(x, y); release(0f, 0f)
+            }
+            for (distance in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, -1f)) {
+                assertFalse(pet.attachToNearbyEdge(distance))
+                assertEquals(x, pet.x, 0f); assertEquals(y, pet.y, 0f)
+            }
+            assertTrue(pet.attachToNearbyEdge())
+            val mode = pet.mode
+            pet.setBounds(500f, 600f)
+            assertEquals(mode, pet.mode)
+            if (mode == "climb") assertEquals(if (x < 150f) 0f else 500f, pet.x, 0f)
+            else assertEquals(0f, pet.y, 0f)
+            repeat(60) { pet.advance(1.0 / 120) }
+            assertEquals(mode, pet.mode)
+            pet.setBounds(0f, 0f)
+            assertFalse(pet.attachToNearbyEdge())
+            assertTrue(pet.resting)
+        }
+        for ((width, height) in listOf(0f to 400f, 300f to 0f, Float.NaN to Float.POSITIVE_INFINITY)) {
+            val pet = PetMotionEngine(Random(8)).apply {
+                setBounds(width, height); place(Float.NaN, Float.NEGATIVE_INFINITY); release(0f, 0f)
+            }
+            assertFalse(pet.attachToNearbyEdge())
+            pet.advance(0.1)
+            assertTrue(pet.x.isFinite() && pet.y.isFinite() && pet.vx.isFinite() && pet.vy.isFinite())
+        }
+    }
+
+    @Test fun ordinaryWalkingReachesEitherWallThenClimbsWithoutTeleporting() {
+        val walls = mutableSetOf<Float>()
+        for (seed in 0..20) {
+            val pet = PetMotionEngine(Random(seed), only("walk", dwell = 10.0)).apply {
+                setBounds(80f, 400f); place(40f, 400f)
+                repeat(15) { wakeResting(1.0) }
+            }
+            assertEquals("walk", pet.mode)
+            var steps = 0
+            while (pet.mode == "walk" && steps++ < 120 * 5) {
+                val x = pet.x; val y = pet.y
+                pet.advance(1.0 / 120)
+                assertTrue(abs(pet.x - x) < 1f)
+                assertTrue(abs(pet.y - y) < 1f)
+            }
+            assertEquals("climb", pet.mode)
+            walls += pet.x
+            val y = pet.y
+            repeat(60) { pet.advance(1.0 / 120) }
+            assertEquals("climb", pet.mode)
+            assertTrue(pet.y < y)
+        }
+        assertEquals(setOf(0f, 80f), walls)
+    }
+
+    @Test fun dragEdgeAttachmentsMatchAcrossDisplayRates() {
+        for ((x, y) in listOf(8f to 200f, 292f to 200f, 150f to 8f)) {
+            fun simulate(rate: Int) = PetMotionEngine(Random(31)).apply {
+                setBounds(300f, 400f); place(x, y); release(0f, 0f)
+                assertTrue(attachToNearbyEdge())
+                repeat(rate * 20) { advance(1.0 / rate) }
+            }
+            val expected = simulate(120)
+            for (rate in listOf(15, 30, 60, 90)) {
+                val actual = simulate(rate)
+                assertEquals(expected.mode, actual.mode)
+                assertEquals(expected.x, actual.x, 0.001f)
+                assertEquals(expected.y, actual.y, 0.001f)
+                assertEquals(expected.vx, actual.vx, 0.001f)
+                assertEquals(expected.vy, actual.vy, 0.001f)
+                assertEquals(expected.secondsUntilDecision, actual.secondsUntilDecision, 0.00001)
+            }
+        }
+    }
+
     @Test fun zeroAndNegativeBoundsStayFiniteAndNeverJitter() {
         val pet = PetMotionEngine(Random(2)).apply {
             setBounds(-1f, 0f); place(100f, 100f); release(1000f, 1000f)

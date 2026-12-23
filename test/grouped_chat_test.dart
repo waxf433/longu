@@ -64,10 +64,14 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('我的模型'), findsOneWidget);
+      expect(find.text('自定义'), findsOneWidget);
       await tap(tester, find.text('服务乙'));
       await tap(tester, find.byTooltip('返回渠道列表'));
       expect(await store.loadActiveId(), 'one');
+      await tap(
+        tester,
+        find.byKey(const ValueKey(('group-toggle', false, 'two'))),
+      );
       await tap(tester, find.byKey(const ValueKey(('two', '同名模型'))));
       expect(await store.loadActiveId(), 'two');
       await tap(tester, find.byTooltip('管理 编程模型'));
@@ -76,6 +80,7 @@ void main() {
       await tap(tester, find.text('确定'));
       expect((await store.loadActiveProfile())!.modelGroups, {'编程模型': '工作'});
       expect(find.text('工作'), findsOneWidget);
+      await tap(tester, find.text('工作'));
       await tap(tester, find.text('编程模型'));
       expect((await store.loadActiveProfile())!.model, '编程模型');
       expect(

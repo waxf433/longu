@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'access_state.dart';
 import 'root_settings.dart';
@@ -18,6 +19,7 @@ class LinuxRootfsRelease {
     required this.sizeBytes,
     required this.sha256,
     required this.source,
+    this.bundledAsset,
   });
 
   final String name;
@@ -28,6 +30,9 @@ class LinuxRootfsRelease {
   final int sizeBytes;
   final String sha256;
   final String source;
+
+  /// App asset containing the pinned archive; null keeps the network downloader for custom releases.
+  final String? bundledAsset;
 
   String get downloadUrl => '$baseUrl/$fileName';
 }
@@ -43,6 +48,7 @@ const ubuntuRootfsRelease = LinuxRootfsRelease(
   sizeBytes: 29936675,
   sha256: 'a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2',
   source: 'Ubuntu 官方镜像（cdimage.ubuntu.com）',
+  bundledAsset: 'assets/ubuntu/ubuntu-base-24.04.5-base-arm64.tar.gz',
 );
 
 /// Extra free space required for download + extraction of the Ubuntu rootfs.
@@ -671,18 +677,30 @@ class RootfsDownloader {
   }
 }
 
-enum RootfsManagerPhase { idle, downloading, paused, installing, failed }
+enum RootfsManagerPhase {
+  idle,
+  preparing,
+  downloading,
+  paused,
+  installing,
+  failed,
+}
 
 class LinuxRootfsManager extends ChangeNotifier {
   LinuxRootfsManager({
     required this.bridge,
     this.release = ubuntuRootfsRelease,
     http.Client Function()? clientFactory,
+    this.assetLoader,
+    this.autoInstallBundled = true,
   }) : clientFactory = clientFactory ?? (() => http.Client());
 
   final LinuxBridge bridge;
   final LinuxRootfsRelease release;
   final http.Client Function() clientFactory;
+  final Future<ByteData> Function(String name)? assetLoader;
+  final bool autoInstallBundled;
+  bool _autoInstallAttempted = false;
 
   LinuxEnvironment? environment;
   bool loading = false;
@@ -705,9 +723,46 @@ class LinuxRootfsManager extends ChangeNotifier {
     if (previous != null) {
       environment = previous;
       _notify();
+      await _maybeAutoInstall();
       return;
     }
     await refresh();
+    await _maybeAutoInstall();
+  }
+
+  Future<void> _maybeAutoInstall() async {
+    if (!autoInstallBundled ||
+        release.bundledAsset == null ||
+        _autoInstallAttempted ||
+        _disposed) {
+      return;
+    }
+    final env = environment;
+    if (env == null || !env.supported || env.rootfs.installed) return;
+    _autoInstallAttempted = true;
+    if (!await _autoInstallEnabled()) return;
+    if (_disposed || operationBusy || phase == RootfsManagerPhase.preparing) {
+      return;
+    }
+    await startDownload();
+  }
+
+  Future<bool> _autoInstallEnabled() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool('linux.rootfs.autoInstall') ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<void> _setAutoInstallEnabled(bool value) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('linux.rootfs.autoInstall', value);
+    } catch (_) {
+      // Widget tests and non-Android targets may not provide the preference plugin.
+    }
   }
 
   Future<void> refresh() async {
@@ -732,6 +787,7 @@ class LinuxRootfsManager extends ChangeNotifier {
     final env = environment;
     if (env == null) return;
     if (phase == RootfsManagerPhase.downloading ||
+        phase == RootfsManagerPhase.preparing ||
         phase == RootfsManagerPhase.installing ||
         operationBusy) {
       return;
@@ -752,6 +808,10 @@ class LinuxRootfsManager extends ChangeNotifier {
     }
     error = null;
     message = null;
+    if (release.bundledAsset != null) {
+      await _prepareBundled();
+      return;
+    }
     final downloader = RootfsDownloader(
       release: release,
       clientFactory: clientFactory,
@@ -789,6 +849,63 @@ class LinuxRootfsManager extends ChangeNotifier {
     }
   }
 
+  Future<void> _prepareBundled() async {
+    final asset = release.bundledAsset!;
+    phase = RootfsManagerPhase.preparing;
+    totalBytes = release.sizeBytes;
+    downloadedBytes = 0;
+    error = null;
+    _notify();
+    IOSink? sink;
+    try {
+      final loader = assetLoader ?? rootBundle.load;
+      final data = await loader(asset);
+      if (_disposed) return;
+      if (data.lengthInBytes != release.sizeBytes) {
+        throw const FormatException('内置 Ubuntu 资源大小与发布信息不一致');
+      }
+      final file = File(archivePath);
+      await file.parent.create(recursive: true);
+      sink = file.openWrite();
+      final bytes = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
+      const chunk = 1024 * 1024;
+      for (var offset = 0; offset < bytes.length; offset += chunk) {
+        final end = offset + chunk < bytes.length
+            ? offset + chunk
+            : bytes.length;
+        sink.add(bytes.sublist(offset, end));
+        downloadedBytes = end;
+        if (!_disposed) _notify();
+        await Future<void>.delayed(Duration.zero);
+        if (_disposed) return;
+      }
+      await sink.flush();
+      await sink.close();
+      sink = null;
+      if (await file.length() != release.sizeBytes) {
+        throw const FormatException('内置 Ubuntu 资源不完整');
+      }
+      await _install();
+    } on FormatException catch (exception) {
+      if (!_disposed) {
+        phase = RootfsManagerPhase.failed;
+        error = exception.message;
+        _notify();
+      }
+    } catch (_) {
+      if (!_disposed) {
+        phase = RootfsManagerPhase.failed;
+        error = '内置 Ubuntu 准备失败，请重试。';
+        _notify();
+      }
+    } finally {
+      await sink?.close();
+    }
+  }
+
   void pauseDownload() {
     if (phase != RootfsManagerPhase.downloading) return;
     _downloader?.pause();
@@ -815,7 +932,10 @@ class LinuxRootfsManager extends ChangeNotifier {
     try {
       environment = await bridge.installRootfs(release);
       phase = RootfsManagerPhase.idle;
-      message = '已安装 ${release.name} ${release.version}；项目目录保持不变。';
+      message = release.bundledAsset != null
+          ? '已安装内置 ${release.name} ${release.version}；项目目录保持不变。'
+          : '已安装 ${release.name} ${release.version}；项目目录保持不变。';
+      await _setAutoInstallEnabled(true);
     } on MissingPluginException {
       phase = RootfsManagerPhase.failed;
       error = 'Linux 环境管理需要在 Android 应用中使用。';
@@ -832,7 +952,12 @@ class LinuxRootfsManager extends ChangeNotifier {
   }
 
   Future<void> uninstall({required bool deleteProjects}) async {
-    if (operationBusy || phase == RootfsManagerPhase.downloading) return;
+    if (operationBusy ||
+        phase == RootfsManagerPhase.preparing ||
+        phase == RootfsManagerPhase.downloading ||
+        phase == RootfsManagerPhase.installing) {
+      return;
+    }
     operationBusy = true;
     error = null;
     _notify();
@@ -847,6 +972,7 @@ class LinuxRootfsManager extends ChangeNotifier {
       phase = RootfsManagerPhase.idle;
       downloadedBytes = 0;
       totalBytes = 0;
+      await _setAutoInstallEnabled(false);
     } on MissingPluginException {
       error = 'Linux 环境管理需要在 Android 应用中使用。';
     } on PlatformException catch (exception) {

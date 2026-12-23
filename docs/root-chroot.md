@@ -6,9 +6,9 @@
 
 | 层 | 文件 | 职责 |
 | --- | --- | --- |
-| rootfs 目录信息 | `lib/linux_environment.dart` | 固定 Ubuntu Base 24.04.5 arm64 元数据（URL/大小/SHA-256）、环境/状态模型、MethodChannel `com.longu.ll/linux`、HTTP 断点续传下载器、rootfs 管理器 |
+| rootfs 目录信息 | `lib/linux_environment.dart` | 固定 Ubuntu Base 24.04.5 arm64 元数据（URL/大小/SHA-256）、内置归档准备与安装状态机、环境/状态模型、MethodChannel `com.longu.ll/linux`、兼容的 HTTP 断点续传下载器、rootfs 管理器 |
 | 终端任务 | `lib/linux_tasks.dart` | 任务状态、事件流、取消与结果未知处理、工作目录与命令校验、风险识别、任务记录持久化、Git 命令构造与 URL 凭据脱敏 |
-| 设置界面 | `lib/linux_settings.dart` | 环境/占用、下载/暂停/继续/更新/卸载确认、chroot 检查/清理、手动终端、Git 工具、任务记录与边界说明 |
+| 设置界面 | `lib/linux_settings.dart` | 环境/占用、内置归档准备/安装/更新/卸载确认（自定义 release 保留下载暂停/继续）、chroot 检查/清理、手动终端、Git 工具、任务记录与边界说明 |
 | 抽屉状态卡 | `lib/chroot_status_card.dart` | 主页左侧状态详情的 chroot 卡片：读取 Linux 环境/终端任务状态、刷新、打开 Linux 环境页 |
 | 终端卡片 | `lib/terminal_card.dart` | 主页左侧状态详情的完整终端：命令/工作目录输入、确认运行、取消、输出与状态显示 |
 | 工具协议 | `lib/linux_agent_tools.dart` | 模型 `linux_run` 文本工具块解析、结果构造（截断）与系统提示 |
@@ -17,17 +17,18 @@
 | tar 解析 | `RootfsTar.kt` | 纯 JVM 流式 tar/PAX/GNU 长名解析、路径与 symlink 穿越防护、条目/大小限制 |
 | chroot 规则 | `ChrootRules.kt` | 固定支持检查命令、shell 单引号转义、工作目录限制、最小挂载与 setpriv 降权包装脚本、清理脚本 |
 
-## rootfs 来源与下载
+## rootfs 来源与自动准备
 
 - 固定版本：Ubuntu Base **24.04.5 / arm64**（Ubuntu 24.04 LTS point release）。
 - 地址：`https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz`。
 - 压缩大小：29,936,675 字节（约 28.5 MiB）。
 - SHA-256：`a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2`（来自 Ubuntu 官方 `SHA256SUMS`；下载后本地核对一致）。
-- 下载前在确认框展示来源、文件、大小、校验值和影响；下载支持暂停/继续，续传使用 HTTP `Range`；服务端忽略 Range 时从头重写，返回大小与目录不一致时失败。
-- 下载文件在 `files/linux/downloads/`。原生安装器再次计算 SHA-256，失败则删除坏文件并保留原有环境。
+- 默认发行版把上述官方归档随 APK 内置（`assets/ubuntu/ubuntu-base-24.04.5-base-arm64.tar.gz`）。首次打开 Linux 环境自动把内置归档准备到 `files/linux/downloads/` 并安装，无需用户手动下载或联网；页面仍保留手动重试/更新/重装按钮。
+- 归档准备前校验内置资源大小与发布信息，原生安装器再次计算 SHA-256；失败则删除坏文件并保留原有环境。卸载后会记住不自动重装，仍可手动安装。
+- 非内置自定义 release 的测试/兼容路径仍保留 HTTP 断点续传与暂停/继续逻辑（`Range`）；默认发行版不再走网络下载。
+- 准备归档在 `files/linux/downloads/`。安装/更新要求至少 256 MiB 额外可用空间；使用临时目录，成功后原子切换；失败清理临时目录并恢复旧目录。
 - rootfs 解压到 `files/linux/rootfs/`，项目目录独立在 `files/linux/projects/`，因此更新/重装 rootfs 不会删除用户项目。
-- 安装/更新要求至少 256 MiB 额外可用空间；使用临时目录，成功后原子切换；失败清理临时目录并恢复旧目录。
-- 卸载前列出将删除的 rootfs、下载缓存与可选的项目目录；默认保留项目，需勾选才会删除；不会删除对话、人格、记忆、模型配置或 Root 授权。
+- 卸载前列出将删除的 rootfs、准备缓存与可选的项目目录；默认保留项目，需勾选才会删除；不会删除对话、人格、记忆、模型配置或 Root 授权。
 
 ## rootfs 解压安全
 
