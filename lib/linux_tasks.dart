@@ -87,23 +87,25 @@ class LinuxTask {
 
   Map<String, dynamic> toJson({int maxOutput = 4000, int maxError = 2000}) => {
     'id': id,
-    'command': command,
-    'workingDirectory': workingDirectory,
+    'command': redactCredentialUrls(command),
+    'workingDirectory': redactCredentialUrls(workingDirectory),
     'status': _taskStatusName(status),
     'exitCode': exitCode,
-    'output': output.length > maxOutput
-        ? output.substring(0, maxOutput)
-        : output,
-    'errorOutput': errorOutput.length > maxError
-        ? errorOutput.substring(0, maxError)
-        : errorOutput,
+    'output': _historyText(output, maxOutput),
+    'errorOutput': _historyText(errorOutput, maxError),
     'startedAt': startedAt,
     'finishedAt': finishedAt,
     'rootUsed': rootUsed,
     'runsAsAppUid': runsAsAppUid,
     'mounts': mounts,
-    'message': message,
+    'message': redactCredentialUrls(message),
   };
+
+  static String _historyText(String text, int limit) {
+    // Redact across stream chunk boundaries before truncating the URL.
+    final safe = redactCredentialUrls(text);
+    return safe.length > limit ? safe.substring(0, limit) : safe;
+  }
 
   factory LinuxTask.fromJson(Map<dynamic, dynamic> map) => LinuxTask(
     id: map['id'] as String? ?? '',
@@ -176,12 +178,16 @@ class LinuxTaskController extends ChangeNotifier {
   LinuxTask? current;
   List<LinuxTask> history = [];
   String? _activeId;
+  String? _cancellingId;
+  Future<void>? _initialHistory;
   bool _disposed = false;
 
   bool get busy =>
       current != null && current!.status == LinuxTaskStatus.running;
 
-  Future<void> loadHistory() async {
+  Future<void> loadHistory() => _initialHistory ??= _loadHistory();
+
+  Future<void> _loadHistory() async {
     try {
       final preferences = await SharedPreferences.getInstance();
       final raw = preferences.getString(storageKey);
@@ -204,6 +210,7 @@ class LinuxTaskController extends ChangeNotifier {
   }
 
   Future<void> clearHistory() async {
+    await loadHistory();
     history = [];
     _notify();
     try {
@@ -231,6 +238,10 @@ class LinuxTaskController extends ChangeNotifier {
     );
     _activeId = null;
     _notify();
+    // Chat can start the first task before either Linux screen has opened.
+    // Reserve the busy slot before awaiting history, not after it.
+    await loadHistory();
+    if (_disposed) throw StateError('任务控制器已关闭');
     try {
       final id = await executor.start(
         command: command,
@@ -292,9 +303,12 @@ class LinuxTaskController extends ChangeNotifier {
     if (task == null || task.status != LinuxTaskStatus.running || id == null) {
       return;
     }
+    if (_cancellingId == id) return;
+    _cancellingId = id;
     _replaceCurrent(_copy(task, message: '正在取消…'));
     try {
       final status = await executor.cancel(id);
+      if (_activeId != id || !busy) return;
       if (status == 'cancel_requested') {
         // The final task event decides the outcome. Never retry automatically.
         return;
@@ -321,6 +335,7 @@ class LinuxTaskController extends ChangeNotifier {
       current = unknown;
       _finish(unknown);
     } catch (_) {
+      if (_activeId != id || !busy) return;
       final updated = current ?? task;
       final unknown = _copy(
         updated,
@@ -410,6 +425,7 @@ class LinuxTaskController extends ChangeNotifier {
 
   void _finish(LinuxTask task) {
     _activeId = null;
+    _cancellingId = null;
     history = [
       task,
       ...history.where((item) => item.id != task.id),

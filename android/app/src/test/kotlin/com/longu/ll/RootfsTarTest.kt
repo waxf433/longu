@@ -166,6 +166,17 @@ class RootfsTarTest {
     }
 
     @Test
+    fun hardLinksOnlyUsePreviouslyExtractedRegularFilesWithoutTraversingSymlinks() {
+        val file = entry("source", '0', "data")
+        val symlink = entry("alias", '2', link = "source")
+        expectInvalid(entry("copy", '1', link = "missing"))
+        expectInvalid(file, symlink, entry("copy", '1', link = "alias"))
+        expectInvalid(file, symlink, entry("alias/copy", '1', link = "source"))
+        expectInvalid(file, symlink, entry("alias", '1', link = "source"))
+        expectInvalid(file, entry("copy", '1', link = "../source"))
+    }
+
+    @Test
     fun paxAndGnuLongNamesAreSupported() {
         val longPath = "very/long/" + "a".repeat(150)
         val paxSink = RecordingSink()

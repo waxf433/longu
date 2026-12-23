@@ -393,10 +393,11 @@ class FloatingPetService : Service() {
         val transform = PetSpriteTransform.of(width, height, facing, motion.squash)
         // Setting pivotY alone locks Android's default pivotX at zero before first layout.
         // A left turn would then reflect every pixel outside this separately clipped window.
-        view.pivotX = transform.pivotX
-        view.pivotY = transform.pivotY
-        view.scaleX = transform.scaleX
-        view.scaleY = transform.scaleY
+        // Avoid rewriting unchanged render properties on every Choreographer tick.
+        if (view.pivotX != transform.pivotX) view.pivotX = transform.pivotX
+        if (view.pivotY != transform.pivotY) view.pivotY = transform.pivotY
+        if (view.scaleX != transform.scaleX) view.scaleX = transform.scaleX
+        if (view.scaleY != transform.scaleY) view.scaleY = transform.scaleY
     }
 
     private fun updatePosition() {
@@ -406,8 +407,10 @@ class FloatingPetService : Service() {
         positionY = positionY.coerceIn(0f, maxY(params.height).toFloat())
         val x = positionX.toInt()
         val y = positionY.toInt()
-        view.translationX = positionX - x
-        view.translationY = positionY - y
+        val translationX = positionX - x
+        val translationY = positionY - y
+        if (view.translationX != translationX) view.translationX = translationX
+        if (view.translationY != translationY) view.translationY = translationY
         if (params.x != x || params.y != y) {
             params.x = x
             params.y = y

@@ -2,6 +2,7 @@ package com.longu.ll
 
 import android.os.Build
 import android.os.StatFs
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import java.io.BufferedInputStream
@@ -282,6 +283,7 @@ object RootfsInstaller {
 
     private class InstallerSink(private val root: File) : RootfsTar.Sink {
         private val rootPath = root.absolutePath
+        private val hardLinks = HardLinkFallback(OsConstants.EACCES, OsConstants.EPERM)
 
         override fun directory(path: String, mode: Int) {
             val target = target(path)
@@ -293,6 +295,7 @@ object RootfsInstaller {
         }
 
         override fun file(path: String, mode: Int, size: Long, data: InputStream) {
+            hardLinks.reserveFile(size)
             val target = target(path)
             target.parentFile?.let {
                 if (!it.isDirectory && !it.mkdirs()) throw IllegalStateException("无法创建父目录: $path")
@@ -327,8 +330,37 @@ object RootfsInstaller {
             link.parentFile?.let {
                 if (!it.isDirectory && !it.mkdirs()) throw IllegalStateException("无法创建父目录: $path")
             }
-            if (link.exists()) link.delete()
-            Os.link(source.absolutePath, link.absolutePath)
+            val original = Os.lstat(source.absolutePath)
+            check(OsConstants.S_ISREG(original.st_mode)) { "硬链接源不是普通文件: $targetPath" }
+            try {
+                Os.link(source.absolutePath, link.absolutePath)
+                hardLinks.reserveFile(0)
+                return
+            } catch (error: ErrnoException) {
+                if (!hardLinks.canCopy(error.errno)) throw error
+            }
+
+            // RootfsTar checks parent components. Pin the leaves too: never reopen by
+            // path after checking the source or creating the destination.
+            val input = Os.open(source.absolutePath, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK, 0)
+            try {
+                val stat = Os.fstat(input)
+                check(OsConstants.S_ISREG(stat.st_mode) && stat.st_dev == original.st_dev && stat.st_ino == original.st_ino) {
+                    "硬链接源已变更: $targetPath"
+                }
+                hardLinks.reserveFile(stat.st_size)
+                val flags = OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_NOFOLLOW
+                val output = Os.open(link.absolutePath, flags, 0b110_000_000)
+                try {
+                    // Android's FileDescriptor stream constructors do not own the fd.
+                    hardLinks.copyExact(FileInputStream(input), FileOutputStream(output), stat.st_size)
+                    Os.fchmod(output, stat.st_mode and 0x1FF)
+                } finally {
+                    Os.close(output)
+                }
+            } finally {
+                Os.close(input)
+            }
         }
 
         private fun target(path: String): File {

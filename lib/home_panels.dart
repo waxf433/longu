@@ -7,8 +7,21 @@ import 'model_profile_store.dart';
 import 'runtime_dashboard.dart';
 import 'chroot_status_card.dart';
 import 'settings_ui.dart';
+import 'chat_session_store.dart';
 
-enum HomeAction { models, settings, sessions, newChat }
+enum HomeAction {
+  models,
+  settings,
+  sessions,
+  newChat,
+  callOptions,
+  permissions,
+  linux,
+  petSettings,
+  tasks,
+  harness,
+  shortcuts,
+}
 
 @immutable
 class PanelGeometry {
@@ -31,13 +44,13 @@ class PanelGeometry {
       0.0,
       double.infinity,
     );
-    final width = (availableWidth * .82).clamp(
+    final width = (availableWidth * .90).clamp(
       0.0,
-      (availableWidth - 16).clamp(0.0, 320.0),
+      (availableWidth - 20).clamp(0.0, 460.0),
     );
-    final height = (availableHeight * .78).clamp(
+    final height = (availableHeight * .92).clamp(
       0.0,
-      (availableHeight - 16).clamp(0.0, 640.0),
+      (availableHeight - 20).clamp(0.0, 840.0),
     );
     return PanelGeometry(
       width: width,
@@ -65,7 +78,11 @@ class PanelSwipe extends StatefulWidget {
     this.chrootLoader,
     this.onManageChroot,
     this.terminalCard,
+    this.sessionSnapshot,
+    this.onSelectSession,
   });
+  final ChatSessionSnapshot? Function()? sessionSnapshot;
+  final ValueChanged<String>? onSelectSession;
   final Widget child;
   final ModelProfile? model;
   final Widget? petCard;
@@ -117,6 +134,7 @@ class PanelSwipeState extends State<PanelSwipe>
     bool open, {
     double velocity = 0,
     HomeAction? action,
+    String? sessionId,
   }) async {
     if (_side == null) return;
     final epoch = ++_motionEpoch;
@@ -158,6 +176,7 @@ class PanelSwipeState extends State<PanelSwipe>
         _side = null;
       });
       if (action != null && mounted) widget.onAction(action);
+      if (sessionId != null && mounted) widget.onSelectSession?.call(sessionId);
     }
   }
 
@@ -292,7 +311,7 @@ class PanelSwipeState extends State<PanelSwipe>
                                       children: [
                                         Expanded(
                                           child: Text(
-                                            details ? '状态详情' : '快捷功能',
+                                            details ? '状态详情' : '会话信息',
                                             style: Theme.of(context)
                                                 .textTheme
                                                 .titleLarge
@@ -312,6 +331,16 @@ class PanelSwipeState extends State<PanelSwipe>
                                   Expanded(
                                     child: details
                                         ? _DetailsPanel(
+                                            snapshot: widget.sessionSnapshot
+                                                ?.call(),
+                                            onSelect: (id) => _animateTo(
+                                              false,
+                                              sessionId: id,
+                                            ),
+                                            onSessions: () => _animateTo(
+                                              false,
+                                              action: HomeAction.sessions,
+                                            ),
                                             petCard: widget.petCard,
                                             chrootLoader: widget.chrootLoader,
                                             onManageChroot:
@@ -323,7 +352,25 @@ class PanelSwipeState extends State<PanelSwipe>
                                             ),
                                           )
                                         : _ShortcutPanel(
+                                            snapshot: widget.sessionSnapshot
+                                                ?.call(),
                                             model: widget.model,
+                                            onCallOptions: () => _animateTo(
+                                              false,
+                                              action: HomeAction.callOptions,
+                                            ),
+                                            onPermissions: () => _animateTo(
+                                              false,
+                                              action: HomeAction.permissions,
+                                            ),
+                                            onLinux: () => _animateTo(
+                                              false,
+                                              action: HomeAction.linux,
+                                            ),
+                                            onPetSettings: () => _animateTo(
+                                              false,
+                                              action: HomeAction.petSettings,
+                                            ),
                                             onAction: (action) => _animateTo(
                                               false,
                                               action: action,
@@ -348,113 +395,292 @@ class PanelSwipeState extends State<PanelSwipe>
   }
 }
 
-enum ShellPreview {
-  plan('计划模式', Icons.checklist_rounded, '此功能目前仅提供界面预览，不会改变模型调用。'),
-  progress('进度', Icons.timeline_rounded, '暂无任务进度'),
-  background('后台', Icons.layers_outlined, '暂无后台任务'),
-  agents('子代理', Icons.account_tree_outlined, '暂无子代理');
-
-  const ShellPreview(this.title, this.icon, this.message);
-  final String title;
-  final IconData icon;
-  final String message;
+class _ShortcutPanel extends StatelessWidget {
+  const _ShortcutPanel({
+    this.snapshot,
+    this.model,
+    required this.onAction,
+    this.onCallOptions,
+    this.onPermissions,
+    this.onLinux,
+    this.onPetSettings,
+  });
+  final ValueChanged<HomeAction> onAction;
+  final ChatSessionSnapshot? snapshot;
+  final ModelProfile? model;
+  final VoidCallback? onCallOptions;
+  final VoidCallback? onPermissions;
+  final VoidCallback? onLinux;
+  final VoidCallback? onPetSettings;
+  @override
+  Widget build(BuildContext context) {
+    return _SessionInfoPanel(
+      children: [
+        const SizedBox(height: 8),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 16, 12, 22),
+          child: Text(
+            '当前聊天 · Dragonbone',
+            style: Theme.of(context).textTheme.titleLarge
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+        ),
+        _ConversationStatsCard(snapshot: snapshot),
+        _InfoCard(
+          children: [
+            _InfoRow(
+              icon: Icons.folder_outlined,
+              title: '对话详情',
+              value: '本机保存',
+              onTap: () => onAction(HomeAction.sessions),
+            ),
+            _InfoRow(
+              icon: Icons.memory_outlined,
+              title: '我的模型',
+              value: model?.model ?? '未选择',
+              onTap: () => onAction(HomeAction.models),
+            ),
+            _InfoRow(
+              icon: Icons.tune_rounded,
+              title: '思考与上下文',
+              value: '本次调用',
+              onTap: onCallOptions,
+            ),
+            _InfoRow(
+              icon: Icons.shield_outlined,
+              title: '权限管理',
+              value: '按需授权',
+              onTap: onPermissions,
+            ),
+            _InfoRow(
+              icon: Icons.terminal_rounded,
+              title: 'Linux 环境',
+              value: '本机',
+              onTap: onLinux,
+            ),
+            _InfoRow(
+              icon: Icons.pets_outlined,
+              title: '桌宠',
+              value: '外观与互动',
+              onTap: onPetSettings,
+            ),
+          ],
+        ),
+        _InfoCard(
+          children: [
+            _InfoRow(
+              icon: Icons.checklist_rounded,
+              title: '任务与工具记录',
+              onTap: () => onAction(HomeAction.tasks),
+            ),
+            _InfoRow(
+              icon: Icons.bolt_outlined,
+              title: '快捷指令插件',
+              onTap: () => onAction(HomeAction.shortcuts),
+            ),
+            _InfoRow(
+              icon: Icons.extension_outlined,
+              title: 'Harness 主机与插件',
+              onTap: () => onAction(HomeAction.harness),
+            ),
+          ],
+        ),
+        _InfoCard(
+          children: [
+            _InfoRow(
+              icon: Icons.settings_outlined,
+              title: '设置',
+              onTap: () => onAction(HomeAction.settings),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+      ],
+    );
+  }
 }
 
-class _ShortcutPanel extends StatelessWidget {
-  const _ShortcutPanel({this.model, required this.onAction});
-  final ValueChanged<HomeAction> onAction;
-  final ModelProfile? model;
+class _InfoRow extends StatelessWidget {
+  const _InfoRow({
+    required this.icon,
+    required this.title,
+    this.value,
+    this.onTap,
+  });
+  final IconData icon;
+  final String title;
+  final String? value;
+  final VoidCallback? onTap;
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    Widget bar({
-      required IconData icon,
-      required String title,
-      String? subtitle,
-      required VoidCallback onTap,
-    }) => Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      clipBehavior: Clip.antiAlias,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
       child: ListTile(
-        leading: Icon(icon, color: colors.primary),
+        minVerticalPadding: 13,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        leading: Icon(icon, color: colors.onSurfaceVariant, size: 26),
         title: Text(title),
-        subtitle: subtitle == null ? null : Text(subtitle),
-        trailing: const Icon(Icons.chevron_right_rounded),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (value != null)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 150),
+                child: Text(
+                  value!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleSmall
+                      ?.copyWith(color: colors.onSurfaceVariant),
+                ),
+              ),
+            if (onTap != null) ...[
+              const SizedBox(width: 8),
+              Icon(Icons.chevron_right_rounded, color: colors.onSurfaceVariant),
+            ],
+          ],
+        ),
         onTap: onTap,
       ),
     );
-    Widget expandable(ShellPreview item) => Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      clipBehavior: Clip.antiAlias,
-      child: ExpansionTile(
-        leading: Icon(item.icon, color: colors.primary),
-        title: Text(item.title),
-        subtitle: Text(item.message),
-        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-        children: [
-          if (item == ShellPreview.plan)
-            for (final step in const ['梳理需求', '确认计划', '执行与验证'].indexed)
-              ListTile(
-                dense: true,
-                leading: CircleAvatar(
-                  radius: 12,
-                  child: Text('${step.$1 + 1}'),
-                ),
-                title: Text(step.$2),
-                subtitle: Text(step.$1 == 0 ? '等待启用计划模式' : '等待前序阶段'),
-              ),
-          if (item == ShellPreview.plan)
-            const Align(
-              alignment: Alignment.centerLeft,
-              child: Text('仅预览 · 尚未连接计划执行器'),
-            ),
-          if (item != ShellPreview.plan)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                item == ShellPreview.progress
-                    ? '当前无可展开的运行进度。'
-                    : item == ShellPreview.background
-                    ? '当前无后台任务；应用不会伪造运行状态。'
-                    : '当前无子代理任务；子代理执行后可在这里查看详情。',
-              ),
-            ),
-        ],
+  }
+}
+
+class _InfoCard extends StatelessWidget {
+  const _InfoCard({required this.children});
+  final List<Widget> children;
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 18),
+      color: colors.surfaceContainerHigh,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(26),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(children: children),
       ),
     );
-    return _PanelContent(
-      footer: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-        child: Material(
-          color: colors.surfaceContainerHigh,
-          elevation: 4,
-          shadowColor: Colors.black26,
-          clipBehavior: Clip.antiAlias,
-          shape: StadiumBorder(side: BorderSide(color: colors.outlineVariant)),
-          child: ListTile(
-            leading: Icon(Icons.settings_outlined, color: colors.primary),
-            title: const Text('设置'),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => onAction(HomeAction.settings),
-          ),
+  }
+}
+
+class _SessionInfoPanel extends StatelessWidget {
+  const _SessionInfoPanel({required this.children});
+  final List<Widget> children;
+  @override
+  Widget build(BuildContext context) => ListView(
+    padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
+    children: children,
+  );
+}
+
+class _ConversationStatsCard extends StatefulWidget {
+  const _ConversationStatsCard({this.snapshot});
+  final ChatSessionSnapshot? snapshot;
+  @override
+  State<_ConversationStatsCard> createState() => _ConversationStatsCardState();
+}
+
+class _ConversationStatsCardState extends State<_ConversationStatsCard> {
+  late final Future<ChatSessionSnapshot>? _snapshot = widget.snapshot == null
+      ? const ChatSessionStore().load()
+      : null;
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 18),
+      color: colors.surfaceContainerHigh,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(26),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(22, 24, 22, 24),
+        child: FutureBuilder<ChatSessionSnapshot>(
+          future: _snapshot,
+          builder: (context, state) {
+            final snapshot = widget.snapshot ?? state.data;
+            final current = snapshot?.current;
+            final values = [
+              ('${current?.messages.length ?? 0}', '本地消息'),
+              ('${snapshot?.sessions.length ?? 0}', '会话'),
+              (
+                current?.model?.isNotEmpty == true ? current!.model! : '自动',
+                '当前模型',
+              ),
+            ];
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    for (final item in values.indexed)
+                      Expanded(
+                        child: Padding(
+                          padding: EdgeInsets.only(right: item.$1 == 2 ? 0 : 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                item.$2.$1,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.titleLarge?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              const SizedBox(height: 5),
+                              Text(
+                                item.$2.$2,
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                Text(
+                  '会话状态',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const SizedBox(height: 7),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.lock_outline_rounded,
+                      size: 18,
+                      color: colors.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '会话保存在本机 · Token 用量由模型服务管理',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
         ),
       ),
-      children: [
-        bar(
-          icon: Icons.add_comment_outlined,
-          title: '对话详情',
-          subtitle: '独立会话与历史记录',
-          onTap: () => onAction(HomeAction.sessions),
-        ),
-        bar(
-          icon: Icons.hub_outlined,
-          title: '我的模型',
-          subtitle: '当前会话：${model?.model ?? '选择模型'}',
-          onTap: () => onAction(HomeAction.models),
-        ),
-        for (final item in ShellPreview.values) expandable(item),
-        const SizedBox(height: 10),
-      ],
     );
   }
 }
@@ -493,6 +719,9 @@ class _PanelContent extends StatelessWidget {
 
 class _DetailsPanel extends StatefulWidget {
   const _DetailsPanel({
+    required this.snapshot,
+    required this.onSelect,
+    required this.onSessions,
     required this.onModels,
     this.petCard,
     this.chrootLoader,
@@ -500,6 +729,9 @@ class _DetailsPanel extends StatefulWidget {
     this.terminalCard,
   });
   final VoidCallback onModels;
+  final ChatSessionSnapshot? snapshot;
+  final ValueChanged<String> onSelect;
+  final VoidCallback onSessions;
   final Widget? petCard;
   final ChrootEnvironmentLoader? chrootLoader;
   final VoidCallback? onManageChroot;
@@ -618,13 +850,19 @@ class _DetailsPanelState extends State<_DetailsPanel> {
   Widget build(BuildContext context) {
     final cards = _cards;
     if (cards == null) return const Center(child: CircularProgressIndicator());
+    final recent =
+        (widget.snapshot?.sessions ?? const <ChatSession>[])
+            .where((session) => session.id != widget.snapshot?.currentId)
+            .toList()
+          ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     return _PanelContent(
       footer: Padding(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (cards.contains(DashboardCard.pet) && widget.petCard != null) ...[
+            if (cards.contains(DashboardCard.pet) &&
+                widget.petCard != null) ...[
               widget.petCard!,
               const SizedBox(height: 8),
             ],
@@ -637,6 +875,39 @@ class _DetailsPanelState extends State<_DetailsPanel> {
         ),
       ),
       children: [
+        if (widget.snapshot != null)
+          Card(
+            margin: const EdgeInsets.only(bottom: 12),
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.forum_outlined),
+                  title: const Text('本机会话'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: widget.onSessions,
+                ),
+                for (final session in recent.take(3))
+                  ListTile(
+                    key: ValueKey('recent-${session.id}'),
+                    leading: const Icon(
+                      Icons.chat_bubble_outline_rounded,
+                      size: 19,
+                    ),
+                    title: Text(
+                      session.title == '新对话' ? '未命名会话' : session.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      '${session.messages.length} 条消息 · ${session.model ?? '自动'}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onTap: () => widget.onSelect(session.id),
+                  ),
+              ],
+            ),
+          ),
         if (cards.isEmpty)
           const Padding(
             padding: EdgeInsets.all(24),

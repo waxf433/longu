@@ -639,34 +639,6 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
                 style: TextStyle(color: theme.colorScheme.error),
               ),
             ],
-          ],
-        ),
-        const SizedBox(height: 16),
-        SettingsGroup(
-          title: 'Ubuntu rootfs',
-          icon: Icons.download_rounded,
-          children: [
-            Text(
-              '${release.name} ${release.version} · ${release.arch}',
-              style: theme.textTheme.bodyMedium,
-            ),
-            const SizedBox(height: 4),
-            Text(release.source, style: theme.textTheme.bodySmall),
-            const SizedBox(height: 4),
-            if (release.bundledAsset != null)
-              const Text('内置 Ubuntu Base：随安装包提供，首次打开会自动准备，无需手动下载。'),
-            if (release.bundledAsset != null) const SizedBox(height: 4),
-            Text(
-              '文件：${release.fileName} · ${formatBytes(release.sizeBytes)}',
-              style: theme.textTheme.bodySmall,
-            ),
-            const SizedBox(height: 4),
-            SelectableText(
-              'SHA-256：${release.sha256}',
-              style: theme.textTheme.bodySmall?.copyWith(
-                fontFamily: 'monospace',
-              ),
-            ),
             const SizedBox(height: 12),
             if (phase == RootfsManagerPhase.preparing) ...[
               LinearProgressIndicator(
@@ -722,12 +694,6 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
                     : '正在校验 SHA-256 并安装 rootfs…',
               ),
             ] else if (phase == RootfsManagerPhase.failed) ...[
-              if (_manager.error != null)
-                Text(
-                  _manager.error!,
-                  style: TextStyle(color: theme.colorScheme.error),
-                ),
-              const SizedBox(height: 8),
               Align(
                 alignment: Alignment.centerLeft,
                 child: FilledButton.icon(
@@ -779,6 +745,15 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
             if (_manager.message != null) ...[
               const SizedBox(height: 8),
               Text(_manager.message!, style: theme.textTheme.bodySmall),
+            ],
+            if (release.bundledAsset != null &&
+                !installed &&
+                phase != RootfsManagerPhase.preparing) ...[
+              const SizedBox(height: 8),
+              Text(
+                '内置 ${release.name} ${release.version} · ${formatBytes(release.sizeBytes)}，无需手动下载。',
+                style: theme.textTheme.bodySmall,
+              ),
             ],
           ],
         ),
@@ -971,9 +946,11 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
           ],
         ),
         const SizedBox(height: 16),
-        SettingsGroup(
+        _CollapsibleSettingsGroup(
+          toggleKey: const ValueKey('git-tools-toggle'),
           title: 'Git 工具',
           icon: Icons.merge_type_rounded,
+          initiallyExpanded: false,
           children: [
             Text(
               '在所选项目目录运行 Git 命令；状态、差异、日志为只读，分支、提交、推送会先展示目标和影响并确认。',
@@ -1155,7 +1132,7 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
             Text(
               'chroot 共享手机网络；/etc/resolv.conf 在安装时写入（优先使用 Android 的 net.dns1-4，'
               '取不到时使用 1.1.1.1 / 8.8.8.8），可在 rootfs 内手动修改。'
-              '模型工具调用尚未接入，本页提供手动终端与 Git 操作。',
+              'AI 发起的命令需先单次确认；执行结果会先展示，再单独确认是否发送给模型服务。本页也提供手动终端与 Git 操作。',
             ),
           ],
         ),
@@ -1228,6 +1205,87 @@ class _OutputBox extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _CollapsibleSettingsGroup extends StatefulWidget {
+  const _CollapsibleSettingsGroup({
+    required this.title,
+    required this.children,
+    this.icon,
+    this.initiallyExpanded = false,
+    this.toggleKey,
+  });
+
+  final String title;
+  final IconData? icon;
+  final List<Widget> children;
+  final bool initiallyExpanded;
+  final Key? toggleKey;
+
+  @override
+  State<_CollapsibleSettingsGroup> createState() =>
+      _CollapsibleSettingsGroupState();
+}
+
+class _CollapsibleSettingsGroupState extends State<_CollapsibleSettingsGroup> {
+  late bool _expanded = widget.initiallyExpanded;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Card(
+      margin: EdgeInsets.zero,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Semantics(
+              button: true,
+              expanded: _expanded,
+              child: InkWell(
+                key: widget.toggleKey,
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => setState(() => _expanded = !_expanded),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    children: [
+                      if (widget.icon != null) ...[
+                        Icon(widget.icon, color: colors.primary),
+                        const SizedBox(width: 10),
+                      ],
+                      Expanded(
+                        child: Text(
+                          widget.title,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      Icon(
+                        _expanded
+                            ? Icons.expand_less_rounded
+                            : Icons.expand_more_rounded,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (_expanded) ...[const SizedBox(height: 16), ...widget.children],
+          ],
+        ),
+      ),
     );
   }
 }

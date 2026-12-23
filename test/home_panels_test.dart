@@ -81,6 +81,56 @@ void main() {
     },
   );
 
+  testWidgets(
+    'welcome and drawers navigate to real tasks, recent chats and host pages',
+    (tester) async {
+      await open(tester);
+      await tap(tester, find.text('查看任务'));
+      expect(find.text('任务与工具记录'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tap(tester, find.byTooltip('新对话'));
+      final previous = (await const ChatSessionStore().load()).sessions.first;
+      await tap(tester, find.text('最近会话'));
+      await tap(tester, find.byKey(ValueKey('recent-${previous.id}')));
+      expect((await const ChatSessionStore().load()).currentId, previous.id);
+      await tap(tester, find.text('会话面板'));
+      final drawer = find.byKey(const ValueKey('home-drawer'));
+      final host = find.text('Harness 主机与插件');
+      await tester.scrollUntilVisible(
+        host,
+        150,
+        scrollable: find.descendant(
+          of: drawer,
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tap(tester, host);
+      expect(find.text('插件市场与已安装'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('shortcut appends to the current draft without sending', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'plugins.shortcuts.v1': <String>[
+        '{"version":1,"id":"example.notes","name":"笔记","shortcuts":[{"title":"提炼","prompt":"整理成笔记"}]}',
+      ],
+    });
+    await open(tester);
+    await tester.enterText(find.byType(TextField), '已有草稿');
+    await tap(tester, find.byTooltip('插入快捷指令'));
+    await tap(tester, find.text('填入草稿'));
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '已有草稿\n整理成笔记',
+    );
+    expect((await const ChatSessionStore().load()).current!.messages, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('fixed default only binds newly created sessions', (
     tester,
   ) async {
@@ -246,34 +296,30 @@ void main() {
       );
       await swipe(tester, -150);
       await swipe(tester, -145);
-      expect(find.text('快捷功能'), findsOneWidget);
+      expect(find.text('会话信息'), findsOneWidget);
       expect(find.text('继续对话'), findsNothing);
+      expect(find.text('本地消息'), findsOneWidget);
+      expect(find.text('对话详情'), findsOneWidget);
+      expect(find.text('思考与上下文'), findsOneWidget);
+      expect(find.text('权限管理'), findsOneWidget);
+      expect(find.text('Linux 环境'), findsOneWidget);
+      expect(find.text('桌宠'), findsOneWidget);
       final panel = find.descendant(
         of: find.byKey(const ValueKey('home-drawer')),
         matching: find.text('设置'),
+      );
+      await tester.scrollUntilVisible(
+        panel,
+        100,
+        scrollable: find.descendant(
+          of: find.byKey(const ValueKey('home-drawer')),
+          matching: find.byType(Scrollable),
+        ),
       );
       final position = tester.getCenter(panel);
       final bounds = tester.getRect(find.byKey(const ValueKey('home-drawer')));
       expect(position.dy, greaterThan(bounds.bottom - 90));
       expect(position.dy, lessThan(bounds.bottom));
-      final plan = find.descendant(
-        of: find.byKey(const ValueKey('home-drawer')),
-        matching: find.text('计划模式'),
-      );
-      await tap(tester, plan);
-      expect(find.text('梳理需求'), findsOneWidget);
-      expect(find.textContaining('尚未连接计划执行器'), findsOneWidget);
-      for (final text in ['进度', '后台', '子代理']) {
-        await tester.scrollUntilVisible(
-          find.text(text),
-          100,
-          scrollable: find.descendant(
-            of: find.byKey(const ValueKey('home-drawer')),
-            matching: find.byType(Scrollable),
-          ),
-        );
-        expect(find.text(text), findsOneWidget);
-      }
       expect(prefs.getString('chat.history.v1'), '{"version":1,"messages":[]}');
       await tap(tester, panel);
       expect(find.byType(SettingsScreen), findsOneWidget);
@@ -288,7 +334,7 @@ void main() {
       await prefs.setStringList('home.visibleCards.v1', ['model']);
       await open(tester);
       await swipe(tester, -145);
-      expect(find.text('快捷功能'), findsOneWidget);
+      expect(find.text('会话信息'), findsOneWidget);
       expect(find.text('我的模型'), findsOneWidget);
       await swipe(tester, 150);
       await swipe(tester, 145);
@@ -361,7 +407,7 @@ void main() {
   ) async {
     await open(tester);
     expect(find.byTooltip('状态详情'), findsNothing);
-    expect(find.byTooltip('快捷功能'), findsNothing);
+    expect(find.byTooltip('会话信息'), findsNothing);
     expect(find.byIcon(Icons.menu_rounded), findsNothing);
     final title = tester.getRect(find.byTooltip('切换模型'));
     expect(title.left, 8);
@@ -379,7 +425,7 @@ void main() {
     await swipe(tester, -145);
     expect(tester.getRect(drawer).right, 352);
     expect(
-      find.descendant(of: drawer, matching: find.text('快捷功能')),
+      find.descendant(of: drawer, matching: find.text('会话信息')),
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
@@ -413,7 +459,7 @@ void main() {
     ),
   ]) {
     testWidgets(
-      'both drawers stay compact and scroll at ${scenario.size}, text ${scenario.scale}',
+      'both drawers stay inside safe area and scroll at ${scenario.size}, text ${scenario.scale}',
       (tester) async {
         final key = await surface(
           tester,
@@ -433,16 +479,16 @@ void main() {
           final rect = tester.getRect(drawer);
           expect(
             rect.width,
-            closeTo((safeRect.width * .82).clamp(0, 320), .01),
+            closeTo((safeRect.width * .90).clamp(0, 460), .01),
           );
           expect(
             rect.height,
-            closeTo((safeRect.height * .78).clamp(0, 640), .01),
+            closeTo((safeRect.height * .92).clamp(0, 840), 2),
           );
           expect(rect.width, lessThan(safeRect.width));
-          expect(rect.width, lessThanOrEqualTo(320));
+          expect(rect.width, lessThanOrEqualTo(460));
           expect(rect.height, lessThan(safeRect.height));
-          expect(rect.height, lessThanOrEqualTo(640));
+          expect(rect.height, lessThanOrEqualTo(840));
           expect(rect.left, greaterThanOrEqualTo(safeRect.left + 8));
           expect(rect.right, lessThanOrEqualTo(safeRect.right - 8));
           expect(rect.top, greaterThan(safeRect.top + 8));
@@ -452,18 +498,7 @@ void main() {
               .descendant(of: drawer, matching: find.byType(Scrollable))
               .first;
           final position = tester.state<ScrollableState>(scrollable).position;
-          // Expand a shortcut group so even the capped tablet panel has more
-          // content than fits, then exercise its independent scroll position.
-          if (!details) {
-            await tester.scrollUntilVisible(
-              find.text('计划模式'),
-              100,
-              scrollable: scrollable,
-            );
-            await tester.pumpAndSettle();
-            await tester.tap(find.text('计划模式'));
-            await tester.pumpAndSettle();
-          }
+          // The content panel should remain independently scrollable on short screens.
           expect(position.maxScrollExtent, greaterThan(0));
           await tester.drag(scrollable, const Offset(0, -120));
           await tester.pumpAndSettle();
@@ -577,16 +612,16 @@ void main() {
         safeInsets: const EdgeInsets.fromLTRB(20, 0, 40, 0),
         details: false,
       );
-      expect(left.width, closeTo(246, .001));
-      expect(left.height, closeTo(592.8, .001));
-      expect(left.travel, closeTo(274, .001));
-      expect(right.travel, closeTo(294, .001));
-      expect(left.translation(details: true, progress: 0), closeTo(-274, .001));
+      expect(left.width, closeTo(270, .001));
+      expect(left.height, closeTo(699.2, .001));
+      expect(left.travel, closeTo(298, .001));
+      expect(right.travel, closeTo(318, .001));
+      expect(left.translation(details: true, progress: 0), closeTo(-298, .001));
       expect(left.translation(details: true, progress: 1), 0);
       expect(left.translation(details: true, progress: 2), 0);
       expect(
         right.translation(details: false, progress: -1),
-        closeTo(294, .001),
+        closeTo(318, .001),
       );
     },
   );

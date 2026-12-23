@@ -30,7 +30,12 @@ class _ToolClient implements StreamingChatClient {
     Map<String, Object> body, {
     required ChatCancellation cancellation,
   }) async* {
-    bodies.add(body);
+    bodies.add({
+      ...body,
+      'messages': (body['messages'] as List)
+          .map((entry) => Map<String, Object>.from(entry as Map))
+          .toList(growable: false),
+    });
     if (bodies.length == 1) {
       yield '[[DRAGONBONE_TOOL]]\n'
           '{"tool":"linux_run","command":"ls -la","working_directory":"demo"}\n'
@@ -128,7 +133,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(executor.starts.single['command'], 'ls -la');
     expect(executor.starts.single['workingDirectory'], 'demo');
+    expect(client.bodies, hasLength(1));
+    expect(find.text('发送本次工具结果？'), findsOneWidget);
+    expect(find.textContaining('example.com'), findsOneWidget);
+    final preview = tester
+        .widget<SelectableText>(find.byType(SelectableText).last)
+        .data!;
+    expect(preview, contains('file.txt'));
+    await tester.tap(find.widgetWithText(FilledButton, '仅发送本次'));
+    await tester.pumpAndSettle();
     expect(client.bodies.length, 2);
+    expect(client.bodies.first['messages'] as List, hasLength(1));
     expect(client.bodies.first['system'], contains('DRAGONBONE_TOOL'));
     final followUp = client.bodies.last['messages'] as List;
     expect(followUp.length, greaterThan(1));
@@ -136,9 +151,57 @@ void main() {
       (followUp.last as Map)['content'],
       contains('DRAGONBONE_TOOL_RESULT'),
     );
-    expect((followUp.last as Map)['content'], contains('file.txt'));
+    expect((followUp.last as Map)['content'], preview);
     expect(find.textContaining('命令已完成'), findsOneWidget);
   });
+
+  for (final dismiss in [false, true]) {
+    testWidgets('keeping result local stops follow-up (dismiss=$dismiss)', (
+      tester,
+    ) async {
+      final client = _ToolClient();
+      final executor = _ImmediateExecutor();
+      final controller = LinuxTaskController(executor: executor);
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChatScreen(
+            client: client,
+            keyStore: _Keys(),
+            historyStore: const ChatHistoryStore(),
+            linuxTasks: controller,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '列出文件');
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '允许并运行'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('file.txt'), findsOneWidget);
+      if (dismiss) {
+        await tester.binding.handlePopRoute();
+      } else {
+        await tester.tap(find.text('仅保留在本机'));
+      }
+      await tester.pumpAndSettle();
+      expect(executor.starts, hasLength(1));
+      expect(client.bodies, hasLength(1));
+      expect(controller.current!.output, contains('file.txt'));
+      expect(find.byTooltip('发送'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      await tester.enterText(find.byType(TextField), '下一轮');
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+      expect(client.bodies, hasLength(2));
+      expect(client.bodies.last.toString(), isNot(contains('file.txt')));
+      expect(executor.starts, hasLength(1));
+    });
+  }
 
   testWidgets('denied model tool call is not executed and is reported back', (
     tester,

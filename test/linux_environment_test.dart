@@ -449,6 +449,132 @@ void main() {
     },
   );
 
+  test('concurrent startup and Linux page prepare the bundle only once', () async {
+    SharedPreferences.setMockInitialValues({});
+    final directory = await Directory.systemTemp.createTemp('db-concurrent-');
+    addTearDown(() => directory.delete(recursive: true));
+    final bridge = _FakeBridge(_environment(downloadsDir: directory.path));
+    final ready = Completer<ByteData>();
+    final loading = Completer<void>();
+    var loads = 0;
+    LinuxRootfsManager manager() => LinuxRootfsManager(
+      bridge: bridge,
+      release: _bundledRelease,
+      assetLoader: (_) {
+        loads++;
+        if (!loading.isCompleted) loading.complete();
+        return ready.future;
+      },
+    );
+    final startup = manager();
+    final page = manager();
+    addTearDown(startup.dispose);
+    addTearDown(page.dispose);
+    final first = startup.ensureLoaded();
+    await loading.future;
+    final second = page.ensureLoaded();
+    // Allow the page to observe the in-flight install before releasing assets.
+    await Future<void>.delayed(Duration.zero);
+    expect(page.phase, RootfsManagerPhase.preparing);
+    ready.complete(ByteData.sublistView(Uint8List(10)));
+    await Future.wait([first, second]);
+    expect(loads, 1);
+    expect(bridge.installCalls, 1);
+    expect(page.environment!.rootfs.installed, isTrue);
+    expect(page.phase, RootfsManagerPhase.idle);
+  });
+
+  test('failed warmup requires explicit retry even after a restart', () async {
+    SharedPreferences.setMockInitialValues({});
+    final directory = await Directory.systemTemp.createTemp('db-retry-');
+    addTearDown(() => directory.delete(recursive: true));
+    final bridge = _FakeBridge(_environment(downloadsDir: directory.path))
+      ..failInstall = true;
+    var loads = 0;
+    LinuxRootfsManager manager() {
+      final instance = LinuxRootfsManager(
+        bridge: bridge,
+        release: _bundledRelease,
+        assetLoader: (_) async {
+          loads++;
+          return ByteData(10);
+        },
+      );
+      addTearDown(instance.dispose);
+      return instance;
+    }
+
+    await manager().ensureLoaded();
+    final page = manager();
+    await page.ensureLoaded();
+    expect(loads, 1);
+    expect(page.phase, RootfsManagerPhase.failed);
+    expect(page.error, contains('SHA-256'));
+    expect(page.message, isNull);
+
+    AccessState.resetForTesting();
+    final restarted = manager();
+    await restarted.ensureLoaded();
+    expect(restarted.phase, RootfsManagerPhase.failed);
+    expect(restarted.error, contains('重试'));
+    expect(bridge.installCalls, 1);
+    bridge.failInstall = false;
+    await restarted.startDownload();
+    expect(bridge.installCalls, 2);
+    expect(restarted.environment!.rootfs.installed, isTrue);
+    expect(restarted.error, isNull);
+    expect(restarted.phase, RootfsManagerPhase.idle);
+  });
+
+  test('unreadable pending state never authorizes a fresh install', () async {
+    SharedPreferences.setMockInitialValues({
+      'linux.rootfs.installPending': 'invalid',
+    });
+    final bridge = _FakeBridge(_environment());
+    var loads = 0;
+    final manager = LinuxRootfsManager(
+      bridge: bridge,
+      release: _bundledRelease,
+      assetLoader: (_) async {
+        loads++;
+        return ByteData(1);
+      },
+    );
+    addTearDown(manager.dispose);
+    await manager.ensureLoaded();
+    expect(loads, 0);
+    expect(bridge.installCalls, 0);
+  });
+
+  test('concurrent page keeps the actual bundled preparation error', () async {
+    SharedPreferences.setMockInitialValues({});
+    final bridge = _FakeBridge(_environment());
+    final ready = Completer<ByteData>();
+    final loading = Completer<void>();
+    LinuxRootfsManager manager() => LinuxRootfsManager(
+      bridge: bridge,
+      release: _bundledRelease,
+      assetLoader: (_) {
+        loading.complete();
+        return ready.future;
+      },
+    );
+    final startup = manager();
+    final page = manager();
+    addTearDown(startup.dispose);
+    addTearDown(page.dispose);
+    final first = startup.ensureLoaded();
+    await loading.future;
+    final second = page.ensureLoaded();
+    await Future<void>.delayed(Duration.zero);
+    ready.complete(ByteData(2));
+    await Future.wait([first, second]);
+    expect(page.phase, RootfsManagerPhase.failed);
+    expect(page.error, contains('不一致'));
+    expect(page.message, isNull);
+    expect(bridge.installCalls, 0);
+  });
+
   test('bundled rootfs rejects an asset with the wrong size', () async {
     SharedPreferences.setMockInitialValues({});
     final directory = await Directory.systemTemp.createTemp('db-bundled-bad-');

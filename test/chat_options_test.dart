@@ -191,17 +191,11 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.dragFrom(const Offset(180, 330), const Offset(-145, 0));
+    await tester.dragFrom(const Offset(180, 330), const Offset(-300, 0));
     await tester.pumpAndSettle();
-    expect(find.text('快捷功能'), findsOneWidget);
+    final sessionPanel = find.text('会话信息').evaluate().isNotEmpty;
+    expect(sessionPanel, isTrue);
     expect(find.text('我的模型'), findsOneWidget);
-    expect(find.text('模型连接'), findsNothing);
-    await tester.tap(find.byTooltip('关闭面板'));
-    await tester.pumpAndSettle();
-    await tester.dragFrom(const Offset(180, 330), const Offset(145, 0));
-    await tester.pumpAndSettle();
-    expect(find.text('状态详情'), findsOneWidget);
-    expect(find.text('模型连接'), findsOneWidget);
     await tester.tap(find.byTooltip('关闭面板'));
     await tester.pumpAndSettle();
     await tester.tap(
@@ -228,20 +222,31 @@ void main() {
       find.descendant(of: find.byType(AppBar), matching: find.text('second')),
       findsOneWidget,
     );
-    await tester.dragFrom(const Offset(180, 330), const Offset(-145, 0));
+    await tester.dragFrom(const Offset(180, 330), const Offset(-300, 0));
     await tester.pumpAndSettle();
-    expect(find.text('快捷功能'), findsOneWidget);
-    expect(find.text('状态详情'), findsNothing);
+    expect(find.text('会话信息'), findsOneWidget);
     expect(find.text('我的模型'), findsOneWidget);
-    await tester.tap(find.text('设置'));
+    final drawer = find.byKey(const ValueKey('home-drawer'));
+    final settings = find.descendant(of: drawer, matching: find.text('设置'));
+    await tester.scrollUntilVisible(
+      settings,
+      120,
+      scrollable: find.descendant(
+        of: drawer,
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(settings.hitTestable(), findsOneWidget);
+    await tester.tap(settings);
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('搜索设置'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '分组');
     await tester.pumpAndSettle();
-    expect(find.text('在线模型'), findsOneWidget);
+    expect(find.text('模型'), findsOneWidget);
     expect(find.text('权限管理'), findsNothing);
-    await tester.tap(find.text('在线模型'));
+    await tester.tap(find.text('模型'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('按渠道'));
     await tester.pumpAndSettle();

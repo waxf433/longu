@@ -23,6 +23,7 @@ class MainActivity : FlutterActivity() {
     private var petChannel: MethodChannel? = null
     private var voiceBridge: VoiceBridge? = null
     private var runtimeChannel: MethodChannel? = null
+    private var harnessChannel: MethodChannel? = null
     private var rootBridge: RootBridge? = null
     private var linuxBridge: LinuxBridge? = null
     private var suiBridge: SuiBridge? = null
@@ -65,8 +66,26 @@ class MainActivity : FlutterActivity() {
         suiBridge?.destroy()
         suiBridge = SuiBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         runtimeChannel?.setMethodCallHandler(null)
-        // Reading process PSS can be slow; never block the overlay's UI thread.
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        harnessChannel?.setMethodCallHandler(null)
+        harnessChannel = MethodChannel(messenger, "com.longu.ll/harness").apply {
+            setMethodCallHandler { call, result ->
+                val destination = HarnessDestinations.resolve(call.method, call.arguments as? String)
+                if (destination == null) {
+                    result.error("invalid_destination", "不支持的主机地址或页面", null)
+                    return@setMethodCallHandler
+                }
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(destination))
+                if (call.method != "web") intent.setPackage(HarnessDestinations.GO_PACKAGE)
+                try {
+                    startActivity(intent)
+                    result.success(null)
+                } catch (_: RuntimeException) {
+                    result.error("unavailable", "无法打开外部应用", null)
+                }
+            }
+        }
+        // Reading process PSS can be slow; never block the overlay's UI thread.
         runtimeChannel = MethodChannel(
             messenger, "com.longu.ll/runtime", StandardMethodCodec.INSTANCE,
             messenger.makeBackgroundTaskQueue()
@@ -407,6 +426,8 @@ class MainActivity : FlutterActivity() {
         petChannel = null
         runtimeChannel?.setMethodCallHandler(null)
         runtimeChannel = null
+        harnessChannel?.setMethodCallHandler(null)
+        harnessChannel = null
         super.onDestroy()
     }
 

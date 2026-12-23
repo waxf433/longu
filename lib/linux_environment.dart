@@ -701,6 +701,10 @@ class LinuxRootfsManager extends ChangeNotifier {
   final Future<ByteData> Function(String name)? assetLoader;
   final bool autoInstallBundled;
   bool _autoInstallAttempted = false;
+  static const _pendingKey = 'linux.rootfs.installPending';
+  static const _failureKey = 'linux.rootfs.installError';
+  static const _unknownResult = '上次内置 Ubuntu 安装未完成，请确认环境状态后手动重试。';
+  static Future<void>? _bundledInstallInFlight;
 
   LinuxEnvironment? environment;
   bool loading = false;
@@ -740,19 +744,88 @@ class LinuxRootfsManager extends ChangeNotifier {
     final env = environment;
     if (env == null || !env.supported || env.rootfs.installed) return;
     _autoInstallAttempted = true;
-    if (!await _autoInstallEnabled()) return;
+    final bool pending;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool('linux.rootfs.autoInstall') == false) return;
+      pending = prefs.getBool(_pendingKey) ?? false;
+    } catch (_) {
+      // A missing preference store is not evidence that auto-install is allowed.
+      return;
+    }
     if (_disposed || operationBusy || phase == RootfsManagerPhase.preparing) {
+      return;
+    }
+    if (_bundledInstallInFlight == null && pending) {
+      _showBundledFailure();
       return;
     }
     await startDownload();
   }
 
-  Future<bool> _autoInstallEnabled() async {
+  void _showBundledFailure() {
+    phase = RootfsManagerPhase.failed;
+    message = null;
+    error = bridge.access.value<String>(_failureKey) ?? _unknownResult;
+    _notify();
+  }
+
+  Future<void> _startBundledInstall() async {
+    final existing = _bundledInstallInFlight;
+    if (existing != null) {
+      phase = RootfsManagerPhase.preparing;
+      message = '正在后台准备内置 Ubuntu…';
+      _notify();
+      await existing;
+      if (_disposed) return;
+      message = null;
+      await refresh();
+      if (error != null) {
+        phase = RootfsManagerPhase.failed;
+      } else if (environment?.rootfs.installed != true) {
+        _showBundledFailure();
+        return;
+      } else {
+        phase = RootfsManagerPhase.idle;
+        message = '内置 Ubuntu 已准备完成。';
+      }
+      _notify();
+      return;
+    }
+    final install = _runBundledInstall();
+    _bundledInstallInFlight = install;
+    try {
+      await install;
+    } finally {
+      _bundledInstallInFlight = null;
+    }
+  }
+
+  Future<void> _runBundledInstall() async {
+    phase = RootfsManagerPhase.preparing;
+    message = null;
+    error = null;
+    _notify();
+    // Persist only a boolean, never platform error text. If the process dies
+    // during extraction, opening the page must not replay an unknown result.
     try {
       final prefs = await SharedPreferences.getInstance();
-      return prefs.getBool('linux.rootfs.autoInstall') ?? true;
+      if (!await prefs.setBool(_pendingKey, true)) {
+        throw StateError('Could not save install state');
+      }
+      if (_disposed) return;
+      await _startDownload();
+      if (phase == RootfsManagerPhase.idle &&
+          environment?.rootfs.installed == true) {
+        // A cleanup failure must not turn a verified install into a retry.
+        await prefs.remove(_pendingKey).catchError((_) => false);
+      }
     } catch (_) {
-      return true;
+      phase = RootfsManagerPhase.failed;
+      error = _unknownResult;
+      _notify();
+    } finally {
+      bridge.access.record(_failureKey, error);
     }
   }
 
@@ -771,7 +844,7 @@ class LinuxRootfsManager extends ChangeNotifier {
     _notify();
     try {
       environment = await bridge.loadEnvironment(refresh: true);
-      error = null;
+      if (phase != RootfsManagerPhase.failed) error = null;
     } on MissingPluginException {
       error = 'Linux 环境管理需要在 Android 应用中使用。';
     } on PlatformException catch (exception) {
@@ -784,14 +857,22 @@ class LinuxRootfsManager extends ChangeNotifier {
   }
 
   Future<void> startDownload() async {
-    final env = environment;
-    if (env == null) return;
+    if (_disposed || environment == null) return;
     if (phase == RootfsManagerPhase.downloading ||
         phase == RootfsManagerPhase.preparing ||
         phase == RootfsManagerPhase.installing ||
         operationBusy) {
       return;
     }
+    if (release.bundledAsset != null) {
+      await _startBundledInstall();
+    } else {
+      await _startDownload();
+    }
+  }
+
+  Future<void> _startDownload() async {
+    final env = environment!;
     if (!env.supported) {
       phase = RootfsManagerPhase.failed;
       error = '仅支持 Android ARM64（arm64-v8a）设备。';
@@ -876,7 +957,8 @@ class LinuxRootfsManager extends ChangeNotifier {
         final end = offset + chunk < bytes.length
             ? offset + chunk
             : bytes.length;
-        sink.add(bytes.sublist(offset, end));
+        sink.add(Uint8List.sublistView(bytes, offset, end));
+        await sink.flush();
         downloadedBytes = end;
         if (!_disposed) _notify();
         await Future<void>.delayed(Duration.zero);
@@ -994,5 +1076,17 @@ class LinuxRootfsManager extends ChangeNotifier {
 
   void _notify() {
     if (!_disposed) notifyListeners();
+  }
+}
+
+/// Warms the bundled Ubuntu environment after the app shell is ready. This is
+/// deliberately best-effort: non-Android targets simply have no Linux bridge,
+/// while Android devices still report a visible status/error on the Linux page.
+Future<void> warmBundledLinuxRootfs() async {
+  final manager = LinuxRootfsManager(bridge: const LinuxBridge());
+  try {
+    await manager.ensureLoaded();
+  } finally {
+    manager.dispose();
   }
 }

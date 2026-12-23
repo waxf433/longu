@@ -34,7 +34,7 @@ flutter build apk --release
 
 ## 数据、权限与恢复
 
-模型渠道地址、型号和名称、人格名字/性格/称呼/长期记忆保存在本机偏好。每个渠道的 API Key 独立保存在 Android 安全存储；Android 备份已关闭，避免恢复加密偏好后缺少原 Keystore 密钥。独立会话保存在 `chat.sessions.v2` 偏好：最多 50 个会话、总量 2 MiB，每个会话最多 200 条消息；超限按更新时间保留并报告保存失败，不静默丢弃当前会话。首次升级从旧的 `chat.history.v1` 无损迁移，旧键只在新记录写入成功后移除。会话记录包含消息文字、图片数量、中断状态、会话标题及当前会话的渠道/模型绑定；聊天附件的原图和 base64 不落盘，恢复时明确提示未保存，不作为图片重新发送。清除当前会话与清除长期记忆分开操作，保留草稿、模型、人格与记忆。自定义图片和动画存放于私有角色库，旧版 `pet_custom.png` 保留迁移；外观、位置和互动计数保存在独立的 `pet_appearance` 偏好，更换图片或恢复默认不删除人格、渠道与长期记忆。Root 检查结果在当前进程共享复用，不写入偏好、日志或模型上下文；应用不新增危险权限，manifest 增加对四个 Root 管理器包名的可见性查询与 ShizukuProvider（用于 Sui/Shizuku 授权；不申请危险权限）。Sui/Shizuku 授权状态由服务实时读取，不写入偏好。Linux 环境数据位于应用私有 `files/linux/`：`rootfs/`（解压后的 Ubuntu Base）、`projects/`（项目目录，更新 rootfs 保留）、`downloads/`（归档准备缓存）；元数据在 `rootfs/etc/dragonbone-rootfs.properties`。默认发行版将官方 Ubuntu Base ARM64 归档随 APK 提供，首次打开 Linux 环境自动解包并校验安装，无需手动下载或联网；卸载后记住选择，之后可手动重装。任务记录在独立偏好 `linux.tasks.v1`（最多 20 条，输出截断，URL 用户信息脱敏，可清空），不写入人格、对话或长期记忆。关闭 App 服务会移除悬浮窗。系统授权页由 Android 管理，可在系统“特殊应用权限”中撤销。尚未实现 Android 挂载项和数据导出。
+模型渠道地址、型号和名称、人格名字/性格/称呼/长期记忆保存在本机偏好。每个渠道的 API Key 独立保存在 Android 安全存储；Android 备份已关闭，避免恢复加密偏好后缺少原 Keystore 密钥。独立会话保存在 `chat.sessions.v2` 偏好：最多 50 个会话、总量 2 MiB，每个会话最多 200 条消息；超限按更新时间保留并报告保存失败，不静默丢弃当前会话。首次升级从旧的 `chat.history.v1` 无损迁移，旧键只在新记录写入成功后移除。会话记录包含消息文字、图片数量、中断状态、会话标题及当前会话的渠道/模型绑定；聊天附件的原图和 base64 不落盘，恢复时明确提示未保存，不作为图片重新发送。清除当前会话与清除长期记忆分开操作，保留草稿、模型、人格与记忆。自定义图片和动画存放于私有角色库，旧版 `pet_custom.png` 保留迁移；外观、位置和互动计数保存在独立的 `pet_appearance` 偏好，更换图片或恢复默认不删除人格、渠道与长期记忆。Root 检查结果在当前进程共享复用，不写入偏好、日志或模型上下文；应用不新增危险权限，manifest 增加对四个 Root 管理器包名的可见性查询与 ShizukuProvider（用于 Sui/Shizuku 授权；不申请危险权限）。Sui/Shizuku 授权状态由服务实时读取，不写入偏好。Linux 环境数据位于应用私有 `files/linux/`：`rootfs/`（解压后的 Ubuntu Base）、`projects/`（项目目录，更新 rootfs 保留）、`downloads/`（归档准备缓存）；元数据在 `rootfs/etc/dragonbone-rootfs.properties`。默认发行版将官方 Ubuntu Base ARM64 归档随 APK 提供，完成引导后的首次主界面启动时自动解包并校验安装，无需手动下载或联网；卸载后记住选择，之后可手动重装。任务记录在独立偏好 `linux.tasks.v1`（最多 20 条，输出截断，URL 用户信息脱敏，可清空），不写入人格、对话或长期记忆。关闭 App 服务会移除悬浮窗。系统授权页由 Android 管理，可在系统“特殊应用权限”中撤销。尚未实现 Android 挂载项和数据导出。
 
 ## 宠物与悬浮互动
 
@@ -42,9 +42,18 @@ flutter build apk --release
 
 当前悬浮桌宠使用 2D 三视图/帧素材和龙骨自己的 2D 运动引擎，**不包含全身 3D 骨骼、独立手脚/摆手动作或真正 3D 引擎**；若后续接入 True 3D，需要带骨骼的模型资源与渲染器单独实现。
 
-主页就是聊天页，底部输入框直接发送，向右拖出左侧状态详情，向左拖出右侧快捷功能；顶栏已移除两侧三条杠入口。两侧面板跟手拖动，松手后按距离和速度展开或收回。左抽屉底部保留紧凑宠物设置条，显示角色名和启用状态，点击进入宠物设置；主页不再摆放摸摸、喂食等互动按钮。右抽屉提供快捷功能、对话详情和独立会话切换；新对话不覆盖其他会话，每个会话可绑定模型。计划模式、进度、后台和子代理尚无执行器，仅显示真实空状态。状态卡片可移出、重新添加并保存布局，chroot状态和终端卡与Linux环境页共享任务状态。
+主页就是聊天页。新对话可直接进入最近会话、任务、指令库或会话面板。右滑打开左侧状态详情，可切换最近三个其他会话、查看全部本机会话、管理状态卡片和桌宠。左滑打开右侧会话信息，查看本机统计、切换模型和会话、管理工具与插件。两侧面板跟手拖动，松手后按距离和速度展开或收回。新对话不覆盖其他会话，每个会话可绑定模型。
 
-设置总览、桌宠、人格、语音说明、权限管理及功能说明页统一使用圆角描边分组、输入框和按钮。Root/Sui 入口位于权限管理页，系统区只保留 Linux 环境与关于。在线模型页按自定义渠道列表展示：顶部显示渠道/可用模型数量，新对话默认卡片提供沿用上次/固定默认和当前模型切换，渠道行支持编辑/展开模型，底部提供添加渠道；不显示官方或订阅渠道。运行状态卡显示 Android 进程 PSS 内存、两次采样计算的 CPU 占用（单核为 100%，多核可超过 100%）及进程运行时间，前台可见时约每 3 秒刷新。模型状态区分已配置与实际连接检查，只有点击检查才读取用户配置服务的模型目录；目录可达不保证当前型号可完成推理。Linux 环境页管理内置 Ubuntu rootfs 与 chroot；首次打开自动准备，页面不会把本机宿主环境当作龙骨安装或启动的 chroot。系统权限介绍集中在设置，不在主页重复展示。
+- **任务与工具记录**：本机 Linux 终端、Git 和模型工具共享记录，不按会话区分。运行中可查看命令、耗时和输出，确认后请求停止；未知结果不自动重试。历史最多 20 条，持久化输出有截断，URL 用户信息会遮蔽，其他内容可能敏感。可在 Linux 环境页清空。
+- **快捷指令插件**：聊天输入区的闪电图标或右抽屉进入。可选内置模板或粘贴龙骨 v1 JSON，预览全部内容并确认安装；点「填入草稿」会追加到当前输入框，不自动发送、不执行代码。不要导入密钥或隐私。最多 12 包，每包 16 KiB、1–8 条，同 ID 不覆盖。格式示例：
+
+  ```json
+  {"version":1,"id":"example.notes","name":"笔记","shortcuts":[{"title":"提炼","prompt":"请把以下内容整理为要点："}]}
+  ```
+
+- **Harness 主机与插件**：Android 可按需跳到 DSH Go 的本机引擎、远程主机、插件页，或在浏览器打开已有 Harness Web 根地址。仅允许 HTTPS 域名或 IPv4 主机、同机 `http://127.0.0.1`，可含端口，不传登录凭据、参数或路径。需自行在外部主机完成配对。DSH Go 市场、社区目录与 Web 自定义索引里的代码插件由所选主机管理；核对来源、版本、目标主机与构建脚本后再批准。打开页面不代表连接或安装成功；龙骨不嵌入该引擎、不共享会话或凭据，也不加载 DSH 代码包。
+
+设置总览、桌宠、人格、语音说明、权限管理及功能说明页统一使用圆角描边分组、输入框和按钮。Root/Sui 入口位于权限管理页，系统区只保留 Linux 环境与关于。在线模型页按自定义渠道列表展示：顶部显示渠道/可用模型数量，新对话默认卡片提供沿用上次/固定默认和当前模型切换，渠道行支持编辑/展开模型，底部提供添加渠道；不显示官方或订阅渠道。运行状态卡显示 Android 进程 PSS 内存、两次采样计算的 CPU 占用（单核为 100%，多核可超过 100%）及进程运行时间，前台可见时约每 3 秒刷新。模型状态区分已配置与实际连接检查，只有点击检查才读取用户配置服务的模型目录；目录可达不保证当前型号可完成推理。Linux 环境页管理内置 Ubuntu rootfs 与 chroot；首次启动主界面后自动准备，失败或中断后仅手动重试，页面不会把本机宿主环境当作龙骨安装或启动的 chroot。系统权限介绍集中在设置，不在主页重复展示。
 
 首页“外观与互动”可从系统相册选择 PNG/JPEG/WebP/GIF 图片，在本地预览确认后导入；GIF 当前只导入静态帧。文件上限 10 MB，原生层校验解码并规范化为最长边 512 像素的 PNG；无效图片保留旧外观。可恢复默认图片、调节 48–128 dp 大小、选择完整显示或填满裁切。
 
@@ -121,19 +130,19 @@ Sui/Shizuku 与 Root 严格分开：Root 已授权不会自动启用 Sui/Shizuku
 
 ## 本机 Linux 环境（阶段 D）
 
-设置 → Linux 环境 管理应用私有的 ARM64 Ubuntu 环境。当前固定 Ubuntu Base **24.04.5 / arm64**（官方镜像 `cdimage.ubuntu.com`，压缩包约 28.5 MiB，SHA-256 `a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2`），归档随 APK 内置。首次打开 Linux 环境会在满足部署空间/架构检查后自动把内置归档解包到 `files/linux/downloads/` 并交给原生层重新计算 SHA-256，再解压到 `files/linux/rootfs/`；不需要用户手动下载或联网。安装/更新前要求至少 256 MiB 额外可用空间；空间不足、ABI 不支持或校验失败时保留现有环境并显示错误，可手动重试。项目目录单独放在 `files/linux/projects/`，因此更新/重装 rootfs 不会删除用户项目。卸载前会列出将删除的 rootfs、准备缓存和可选的项目目录，并确认；卸载后会记住不自动重装，仍可在页面手动安装；对话、人格、记忆、模型配置和 Root 授权不受影响。
+设置 → Linux 环境 管理应用私有的 ARM64 Ubuntu 环境。当前固定 Ubuntu Base **24.04.5 / arm64**（官方镜像 `cdimage.ubuntu.com`，压缩包约 28.5 MiB，SHA-256 `a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2`），归档随 APK 内置。完成引导后的首次主界面启动时会在满足部署空间/架构检查后自动把内置归档解包到 `files/linux/downloads/` 并交给原生层重新计算 SHA-256，再解压到 `files/linux/rootfs/`；不需要用户手动下载或联网。安装/更新前要求至少 256 MiB 额外可用空间；空间不足、ABI 不支持或校验失败时保留现有环境并显示错误，可手动重试。项目目录单独放在 `files/linux/projects/`，因此更新/重装 rootfs 不会删除用户项目。卸载前会列出将删除的 rootfs、准备缓存和可选的项目目录，并确认；卸载后会记住不自动重装，仍可在页面手动安装；对话、人格、记忆、模型配置和 Root 授权不受影响。
 
 chroot 检查会通过 `su` 运行固定只读命令，确认 Root、ARM64 以及 `chroot`、`mount`、`umount` 可用；每次执行任务前也会先展示完整命令、工作目录、影响与风险提示。启动 chroot 时 Root 只用于挂载和 chroot 启动，命令通过 rootfs 内的 `/usr/bin/setpriv --reuid <应用UID> --regid <应用GID> --clear-groups --no-new-privs` 与 `env -i` 降权为应用 UID 运行，不保留 Root 身份。最小挂载清单：`/proc`（进程信息）、`/tmp`（tmpfs 临时文件）、`/dev/null`、`/dev/zero`、`/dev/random`、`/dev/urandom`（单设备绑定）、`/home/dragon/projects`（绑定应用内部项目目录）。**不挂载 Android 用户目录、`/data`、`/storage` 或系统目录**；Android 路径挂载属于阶段 E，需用户逐项手动添加。chroot 不是安全沙箱；`/proc` 会暴露进程信息，应用 UID 仍能访问本应用私有数据，配置错误或内核漏洞可能影响主机。
 
 终端任务会显示工作目录、完整命令、运行中/成功/失败/已取消/结果未知状态、输出、退出码、是否经过 Root 与挂载项；可取消任务。取消后如果无法确认进程结束，会显示结果未知且不会自动重试；超时/取消/失败都不会自动重放命令。命令风险检查会提示删除/覆盖、递归权限修改、包安装、系统配置、Git 写操作、网络访问和提权/挂载尝试，但这些只是提示，本地确认和执行器才是强制边界。Git 工具提供状态、差异、暂存差异、日志、分支、远程查看、新建/切换分支、提交、推送和新建项目；分支/提交/推送等写操作先确认，提交会暂存当前项目全部改动（`git add -A`），推送前必须先“查看远程”并在确认框中显示目标远程。输出中的 URL 用户信息会脱敏为 `***` 后显示和保存；不要把令牌放进命令或远程 URL。任务记录保存在独立偏好 `linux.tasks.v1`（最多 20 条，输出截断），不写入人格/对话/长期记忆，也不会自动发给模型；页面可清空。
 
-rootfs 安装时会在 rootfs 内写入 `dragon` 用户（UID/GID 为应用 UID）和 `/etc/resolv.conf`（优先读取 Android `net.dns1-4`，取不到时使用 `1.1.1.1` / `8.8.8.8`），chroot 共享手机网络。rootfs 内的包管理器（如 `apt-get install`）只影响该 rootfs；Ubuntu Base 自带 bash、apt 等基础组件，Git、Python、Node 和编译工具可在 rootfs 内按需安装（真实设备上的包管理器权限需验证）。模型工具调用已接入：系统提示要求模型在需要时输出 `[[DRAGONBONE_TOOL]]` JSON（`tool: linux_run`）工具块；本地解析后先向用户展示命令、工作目录、挂载、风险及“输出会截断后发送回当前在线模型”的影响，允许后通过共享 `LinuxTaskController` 在 Ubuntu chroot 中执行，结果以 `[[DRAGONBONE_TOOL_RESULT]]` 返回模型并继续回答；拒绝则不执行并返回 denied。每次调用都需确认，取消/结果未知不自动重试，最多 4 轮；无效工具块报错而不执行。终端和 Git 仍可在 Linux 环境页或左侧终端卡片手动使用。详细架构、挂载表与真机清单见 [Linux 环境与 chroot](docs/root-chroot.md)。
+rootfs 安装时会在 rootfs 内写入 `dragon` 用户（UID/GID 为应用 UID）和 `/etc/resolv.conf`（优先读取 Android `net.dns1-4`，取不到时使用 `1.1.1.1` / `8.8.8.8`），chroot 共享手机网络。rootfs 内的包管理器（如 `apt-get install`）只影响该 rootfs；Ubuntu Base 自带 bash、apt 等基础组件，Git、Python、Node 和编译工具可在 rootfs 内按需安装（真实设备上的包管理器权限需验证）。模型工具调用已接入：系统提示要求模型在需要时输出 `[[DRAGONBONE_TOOL]]` JSON（`tool: linux_run`）工具块；本地解析后先向用户展示命令、工作目录、挂载和风险，允许后通过共享 `LinuxTaskController` 在 Ubuntu chroot 中执行。执行结果会完整展示接收方和待发送内容，必须另行逐次确认后才以 `[[DRAGONBONE_TOOL_RESULT]]` 返回模型；保留在本机或关闭确认框都会停止工具循环、不发送结果。拒绝执行时不运行命令并返回固定 denied 状态。取消/结果未知不自动重试，最多 4 轮；无效工具块报错而不执行。终端和 Git 仍可在 Linux 环境页或左侧终端卡片手动使用。详细架构、挂载表与真机清单见 [Linux 环境与 chroot](docs/root-chroot.md)。
 
 主页左侧状态详情的 chroot 卡片读取同一接口，显示 Ubuntu rootfs/终端任务状态，可刷新并打开本页。测试：Dart `test/linux_environment_test.dart`（目录元数据、下载暂停/续传/大小不符/HTTP 错误/不完整、存储与 ABI 检查、安装失败保留环境、卸载）、`test/linux_tasks_test.dart`（流式输出、工作目录/命令校验、取消与结果未知、不自动重试、输出上限与持久化、风险识别、Git 命令构造与凭据脱敏）、`test/linux_settings_test.dart`（下载确认与暂停/继续、卸载确认、chroot 检查、终端确认/取消、Git 远程与推送确认、大字号窄屏）。另有 `test/chroot_status_card_test.dart`、`test/terminal_card_test.dart`、`test/linux_agent_tools_test.dart`、`test/chat_tool_test.dart` 与 `test/root_settings_test.dart` 的抽屉/终端/工具循环/Sui 授权测试。原生 `RootfsTarTest` 覆盖 tar/PAX/GNU 长路径、路径穿越与 symlink 穿越拒绝、设备节点跳过、校验和、截断与大小限制；`ChrootRulesTest` 覆盖引号转义、工作目录限制、setpriv/env 最小挂载包装脚本、注入尝试、支持检查解析与清理脚本。合并主分支后全量 Flutter 测试 242 项通过，原生 `RootfsTarTest`+`ChrootRulesTest` 共 20 项通过；真实 Ubuntu Base 24.04.5 arm64 归档已用 `RootfsTar` 解压并在宿主机 chroot 验证 `setpriv`/`env`/`sh` 可用。
 
 ## 模型工具调用与左侧终端卡片
 
-模型可通过跨协议文本工具块请求运行 Linux 命令：系统提示要求模型在需要时输出 `[[DRAGONBONE_TOOL]]` 包裹的 JSON（`tool: "linux_run"`、`command`、`working_directory`）；本地解析后展示确认对话框（命令、工作目录、Root 仅用于挂载/chroot、挂载清单、风险、输出会截断发送回当前在线模型），用户允许后通过共享 `LinuxTaskController` 在 Ubuntu chroot 中执行，结果以 `[[DRAGONBONE_TOOL_RESULT]]` 返回模型并继续流式回答；拒绝则不执行并返回 denied。每次调用都需确认，取消/结果未知不自动重试，最多 4 轮工具调用；无效工具块会报错而不是执行。该协议不依赖各厂商原生 function calling 格式，因此 OpenAI/Anthropic/Gemini/Ollama/Responses 都可使用；模型实际是否遵循提示取决于模型能力。
+模型可通过跨协议文本工具块请求运行 Linux 命令：系统提示要求模型在需要时输出 `[[DRAGONBONE_TOOL]]` 包裹的 JSON（`tool: "linux_run"`、`command`、`working_directory`）；本地解析后先展示命令、工作目录、Root 仅用于挂载/chroot、挂载清单与风险，用户允许后通过共享 `LinuxTaskController` 在 Ubuntu chroot 中执行。执行后另弹确认框，显示接收模型服务主机和完整 `[[DRAGONBONE_TOOL_RESULT]]` 内容；仅再次确认时才发送结果并继续模型回复，保留本机或关闭对话框均不发送且结束工具循环。拒绝执行则不运行命令并只返回固定 denied 状态。每次执行及结果外发分别逐次确认，取消/结果未知不自动重试，最多 4 轮工具调用；无效工具块会报错而不是执行。该协议不依赖各厂商原生 function calling 格式，因此 OpenAI/Anthropic/Gemini/Ollama/Responses 都可使用；模型实际是否遵循提示取决于模型能力。
 
 左侧状态详情新增完整“终端”卡片：显示 Ubuntu rootfs 状态，提供工作目录/命令输入、运行确认、取消任务、当前任务状态/退出码/输出与“打开 Linux 环境”。它与 Linux 环境页、模型工具调用共用 `LinuxTaskHub`（同一 `LinuxTaskController` 和原生事件流），因此模型触发或取消的任务会在抽屉中实时可见；`LinuxSettingsScreen` 在未注入 executor 时也使用同一 Hub。手动终端与模型工具调用的命令输出只发送给模型当次请求（模型工具调用时，截断后），不写入人格/长期记忆；任务记录在独立 `linux.tasks.v1`。
 
@@ -163,6 +172,6 @@ Ubuntu 手机 proot 环境可以装 Java 17 和 Ubuntu 提供的 ARM64 SDK 基�
 
 - [libsu](https://github.com/topjohnwu/libsu)：Apache-2.0，提供 Root shell 与 Root service API；适合后续需要更完整 Root 操作时评估。加入前应保留许可证、版权声明和上游 NOTICE（如所用版本提供）。阶段 C/D 只运行固定 `su` 命令与 chroot 包装脚本，未引入 libsu。
 - [Shizuku API](https://github.com/RikkaApps/Shizuku-API)：MIT，提供 Shizuku/Sui binder 和权限 API。阶段 F 起步已引入 `dev.rikka.shizuku:api:13.1.5` 与 `provider:13.1.5`，仅用于 Sui/Shizuku 授权申请与状态查询；MIT 版权与许可文本保存在 [Shizuku-API-LICENSE.txt](docs/licenses/Shizuku-API-LICENSE.txt)。按文档分别展示服务 UID 与 Root 身份，不把 Sui/Shizuku 授权当作 Root。
-- Ubuntu Base 24.04.5 arm64 官方归档随 APK 内置分发（来源/大小/SHA-256 说明见 `assets/ubuntu/README.md`），首次打开 Linux 环境自动准备，用户无需手动下载；rootfs 内各软件包遵循其各自许可证，应用未复制第三方源码。本阶段新增 Android 依赖为 Shizuku API 13.1.5（MIT，见上）；未新增 Dart 第三方依赖。
+- Ubuntu Base 24.04.5 arm64 官方归档随 APK 内置分发（来源/大小/SHA-256 说明见 `assets/ubuntu/README.md`），完成引导后的首次主界面启动时自动准备，用户无需手动下载；rootfs 内各软件包遵循其各自许可证，应用未复制第三方源码。本阶段新增 Android 依赖为 Shizuku API 13.1.5（MIT，见上）；未新增 Dart 第三方依赖。
 
 没有复制第三方应用源码或外部角色素材。当前首屏以 ColorOS 常见的宽松圆角卡片、浅色渐层和紧凑状态标签为视觉参考，组件、文案和图标排布均为本项目实现；未使用 OPPO/ColorOS 商标、专有字体或界面资源。

@@ -94,6 +94,40 @@ void main() {
     expect(controller.busy, isFalse);
   });
 
+  test(
+    'first chat task preserves history without opening Linux settings',
+    () async {
+      final first = _FakeExecutor();
+      final old = LinuxTaskController(executor: first);
+      addTearDown(old.dispose);
+      await old.run(command: 'pwd', workingDirectory: '.');
+      first.emit(_done('task-1'));
+      await Future<void>.delayed(Duration.zero);
+      final next = _FakeExecutor()..nextId = 'task-2';
+      final cold = LinuxTaskController(executor: next);
+      addTearDown(cold.dispose);
+      await cold.run(command: 'ls', workingDirectory: '.');
+      next.emit(_done('task-2'));
+      expect(cold.history.map((task) => task.id), ['task-2', 'task-1']);
+    },
+  );
+
+  test(
+    'two surfaces cannot duplicate cancellation or override completion',
+    () async {
+      final executor = _FakeExecutor()..cancelStatus = 'unknown';
+      final controller = LinuxTaskController(executor: executor);
+      addTearDown(controller.dispose);
+      await controller.run(command: 'pwd', workingDirectory: '.');
+      final request = controller.cancel();
+      final duplicate = controller.cancel();
+      executor.emit(_done('task-1'));
+      await Future.wait([request, duplicate]);
+      expect(executor.cancels, ['task-1']);
+      expect(controller.history.single.status, LinuxTaskStatus.succeeded);
+    },
+  );
+
   test('invalid command or workdir never starts an executor', () async {
     final executor = _FakeExecutor();
     final controller = LinuxTaskController(executor: executor);
@@ -161,6 +195,24 @@ void main() {
     expect(controller2.current!.message, contains('结果未知'));
     expect(second.starts.length, 1);
   });
+
+  test(
+    'persisted history masks URL userinfo across chunks before truncation',
+    () async {
+      final executor = _FakeExecutor();
+      final controller = LinuxTaskController(executor: executor);
+      addTearDown(controller.dispose);
+      const url = 'https://sample@example.invalid';
+      await controller.run(command: 'echo $url', workingDirectory: '.');
+      executor.emit(_output('task-1', 'https://sam'));
+      executor.emit(_output('task-1', 'ple@example.invalid'));
+      executor.emit(_done('task-1', message: url));
+      final data = controller.history.single.toJson(maxOutput: 12);
+      expect(data['output'], 'https://***@');
+      expect(data['command'], 'echo https://***@example.invalid');
+      expect(data['message'], 'https://***@example.invalid');
+    },
+  );
 
   test('output is bounded and history persists bounded output', () async {
     final executor = _FakeExecutor();

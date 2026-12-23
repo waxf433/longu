@@ -334,7 +334,6 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Test rootfs 1.0.0 · aarch64'), findsOneWidget);
     expect(find.text('未安装'), findsOneWidget);
     expect(manager.startCalls, 0);
 
@@ -528,6 +527,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.widgetWithText(OutlinedButton, '推送'), findsNothing);
+    await _tapVisible(tester, find.byKey(const ValueKey('git-tools-toggle')));
     await _tapVisible(tester, find.widgetWithText(OutlinedButton, '推送'));
     expect(find.textContaining('请先点击“查看远程”'), findsOneWidget);
     expect(executor.starts, isEmpty);
@@ -557,6 +558,24 @@ void main() {
     await _tapVisible(tester, find.widgetWithText(FilledButton, '继续'));
     expect(executor.starts.length, 2);
     expect(executor.starts.last['command'], 'git push');
+  });
+
+  testWidgets('Linux page explains the separate output approval', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LinuxSettingsScreen(
+          bridge: _FakeBridge(_environment(installed: true)),
+          executor: _FakeExecutor(),
+          release: _release,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _scrollTo(tester, find.text('权限与边界'));
+    expect(find.textContaining('模型工具调用尚未接入'), findsNothing);
+    expect(find.textContaining('单独确认'), findsOneWidget);
   });
 
   testWidgets('narrow large-text Linux page has no overflow', (tester) async {
@@ -608,8 +627,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.text('Ubuntu rootfs'), findsNothing);
       expect(
-        find.text('内置 Ubuntu Base：随安装包提供，首次打开会自动准备，无需手动下载。'),
+        find.text('内置 Bundled rootfs 1.0.0 · 4 B，无需手动下载。'),
         findsOneWidget,
       );
       await _scrollTo(tester, find.text('安装内置 Ubuntu'));

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -24,6 +25,9 @@ import 'model_profile_store.dart';
 import 'pet_settings.dart';
 import 'permission_settings.dart';
 import 'home_panels.dart';
+import 'harness_hosts.dart';
+import 'shortcut_plugins.dart';
+import 'task_activity.dart';
 import 'root_settings.dart';
 import 'linux_settings.dart';
 import 'linux_environment.dart';
@@ -87,6 +91,7 @@ class _DragonboneAppState extends State<DragonboneApp> {
           const ChatSessionStore(preferences: null).load().then<void>((_) {}),
         ]).then<void>((_) {}, onError: (Object _) {}),
       );
+      _prepareBundledLinuxAfterFrame();
     }
     if (!mounted) return;
     setState(() {
@@ -110,7 +115,16 @@ class _DragonboneAppState extends State<DragonboneApp> {
   Future<void> _completeOnboarding() async {
     final preferences = await SharedPreferences.getInstance();
     await preferences.setBool('onboardingComplete', true);
-    if (mounted) setState(() => _onboardingComplete = true);
+    if (mounted) {
+      setState(() => _onboardingComplete = true);
+      _prepareBundledLinuxAfterFrame();
+    }
+  }
+
+  void _prepareBundledLinuxAfterFrame() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(warmBundledLinuxRootfs());
+    });
   }
 
   ThemeData _buildTheme(Brightness brightness) {
@@ -220,6 +234,8 @@ class _ChatScreenState extends State<ChatScreen>
   ChatCancellation? _cancellation;
   _ChatMessage? _outgoing;
   _ChatMessage? _partial;
+  final _pendingStreamText = StringBuffer();
+  int? _streamFrame;
   String? _historyStatus;
   late final VoiceController _voice;
   late final SpeechPlayback _speech;
@@ -709,8 +725,51 @@ class _ChatScreenState extends State<ChatScreen>
     if (!force && !_followLatest) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients || (!force && !_followLatest)) return;
-      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      final target = _scroll.position.maxScrollExtent;
+      if ((_scroll.position.pixels - target).abs() > 0.5) {
+        _scroll.jumpTo(target);
+      }
     });
+  }
+
+  /// Coalesce token deltas to one UI update per frame so fast model streams do
+  /// not rebuild the whole chat for every chunk.
+  void _scheduleStreamFlush(int epoch, CallTrace trace) {
+    _streamFrame ??= SchedulerBinding.instance.scheduleFrameCallback((_) {
+      _streamFrame = null;
+      _flushStreamText(epoch, trace);
+    });
+  }
+
+  void _cancelStreamFrame() {
+    final id = _streamFrame;
+    if (id != null) SchedulerBinding.instance.cancelFrameCallbackWithId(id);
+    _streamFrame = null;
+  }
+
+  void _mergePendingStreamText({CallTrace? trace}) {
+    if (_pendingStreamText.isEmpty) return;
+    final delta = _pendingStreamText.toString();
+    _pendingStreamText.clear();
+    final previous = _partial;
+    final next = _ChatMessage(
+      '${previous?.text ?? ''}$delta',
+      false,
+      trace: trace ?? previous?.trace,
+    );
+    if (previous != null && identical(_messages.lastOrNull, previous)) {
+      _messages.removeLast();
+    }
+    _partial = next;
+    _messages.add(next);
+  }
+
+  void _flushStreamText(int epoch, CallTrace trace) {
+    if (!_isCurrent(epoch)) return;
+    _cancelStreamFrame();
+    if (_pendingStreamText.isEmpty) return;
+    setState(() => _mergePendingStreamText(trace: trace));
+    _scrollToLatest();
   }
 
   Future<void> _openVoiceCall() async {
@@ -862,6 +921,7 @@ class _ChatScreenState extends State<ChatScreen>
           },
       ];
       final trace = CallTrace(model, options);
+      _pendingStreamText.clear();
       setState(() {
         _trace = trace;
         _failedAttempt = null;
@@ -918,19 +978,10 @@ class _ChatScreenState extends State<ChatScreen>
             if (!_isCurrent(epoch)) return;
             if (delta.isEmpty) continue;
             roundText.write(delta);
-            setState(() {
-              final previous = _partial;
-              final next = _ChatMessage(
-                '${previous?.text ?? ''}$delta',
-                false,
-                trace: trace,
-              );
-              if (previous != null) _messages.remove(previous);
-              _partial = next;
-              _messages.add(next);
-            });
-            _scrollToLatest();
+            _pendingStreamText.write(delta);
+            _scheduleStreamFlush(epoch, trace);
           }
+          _flushStreamText(epoch, trace);
         } else {
           final answer = await client.complete(requestUri, key, body);
           if (!_isCurrent(epoch)) return;
@@ -974,6 +1025,20 @@ class _ChatScreenState extends State<ChatScreen>
                 workingDirectory: request.workingDirectory,
                 denied: true,
               );
+        if (!_isCurrent(epoch)) return;
+        if (allowed &&
+            !await _confirmToolResult(request, resultBlock, requestUri)) {
+          if (!_isCurrent(epoch)) return;
+          setState(() {
+            _partial = _ChatMessage(
+              '命令已在本机执行；工具结果按你的选择仅保留在本机，未发送给在线模型。',
+              false,
+              trace: trace,
+            );
+            _messages.add(_partial!);
+          });
+          break;
+        }
         if (!_isCurrent(epoch)) return;
         toolConversation.add({
           'role': 'assistant',
@@ -1053,7 +1118,7 @@ class _ChatScreenState extends State<ChatScreen>
               ),
               for (final mount in linuxChrootMounts) Text('• 挂载：$mount'),
               for (final reason in risk.reasons) Text('• 风险：$reason'),
-              const Text('• 命令输出会截断后发送回当前在线模型作为工具结果；不要运行包含密钥或敏感数据的命令。'),
+              const Text('• 执行结果不会自动发送；完成后会另行展示接收方与完整内容，只有再次确认才会发送给在线模型。'),
               const Text('• 不挂载 Android 用户目录；chroot 不是安全沙箱。'),
             ],
           ),
@@ -1066,6 +1131,52 @@ class _ChatScreenState extends State<ChatScreen>
           FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
             child: const Text('允许并运行'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  Future<bool> _confirmToolResult(
+    LinuxToolRequest request,
+    String resultBlock,
+    Uri recipientUri,
+  ) async {
+    if (!mounted) return false;
+    final recipient = recipientUri.host.isNotEmpty
+        ? recipientUri.host
+        : '当前在线模型服务';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('发送本次工具结果？'),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('接收方：$recipient'),
+              Text('命令：${request.command}'),
+              Text('工作目录：${request.workingDirectory}'),
+              const SizedBox(height: 8),
+              const Text('以下完整内容将发送给该模型服务：'),
+              const SizedBox(height: 6),
+              SelectableText(
+                resultBlock,
+                style: const TextStyle(fontFamily: 'monospace'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('仅保留在本机'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('仅发送本次'),
           ),
         ],
       ),
@@ -1159,6 +1270,9 @@ class _ChatScreenState extends State<ChatScreen>
     String? voiceText,
   }) {
     final activeTrace = trace ?? _trace;
+    // An error, stop or dispose can precede the next display frame.
+    _cancelStreamFrame();
+    _mergePendingStreamText(trace: activeTrace);
     activeTrace?.clock.stop();
     _trace = null;
     final partial = _partial;
@@ -1509,6 +1623,8 @@ class _ChatScreenState extends State<ChatScreen>
     _cancellation = null;
     setState(() {
       // Preserve an unsent outgoing draft when clearing before any reply.
+      _cancelStreamFrame();
+      _pendingStreamText.clear();
       if (_partial == null && _outgoing != null) _restoreFailedTurn(_outgoing!);
       _trace?.clock.stop();
       _trace = null;
@@ -1799,6 +1915,89 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
+  Future<void> _openShortcuts() async {
+    if (_sending || _recognizing || !_historyReady || _changingSession) return;
+    final session = _sessionId;
+    _focus.unfocus();
+    final prompt = await Navigator.of(context).push<String>(
+      MaterialPageRoute<String>(builder: (_) => const ShortcutPluginsScreen()),
+    );
+    if (!mounted ||
+        prompt == null ||
+        session != _sessionId ||
+        _sending ||
+        _recognizing ||
+        _changingSession ||
+        !_historyReady) {
+      return;
+    }
+    final draft = _input.text.isEmpty ? prompt : '${_input.text}\n$prompt';
+    _input.value = TextEditingValue(
+      text: draft,
+      selection: TextSelection.collapsed(offset: draft.length),
+    );
+    _focus.requestFocus();
+  }
+
+  Future<void> _openTasks() => Navigator.of(context).push<void>(
+    MaterialPageRoute<void>(
+      builder: (_) => TaskActivityScreen(controller: widget.linuxTasks),
+    ),
+  );
+
+  Widget _homeWelcome(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.auto_awesome_outlined,
+              color: theme.colorScheme.primary,
+              size: 36,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '今天想做点什么？',
+              style: theme.textTheme.titleLarge,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 18),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                ActionChip(
+                  avatar: const Icon(Icons.forum_outlined),
+                  label: const Text('最近会话'),
+                  onPressed: () => widget.homePanel!(true),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.checklist_rounded),
+                  label: const Text('查看任务'),
+                  onPressed: _openTasks,
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.bolt_rounded),
+                  label: const Text('指令库'),
+                  onPressed: _openShortcuts,
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.tune_rounded),
+                  label: const Text('会话面板'),
+                  onPressed: () => widget.homePanel!(false),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   AppBar _homeBar(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     Widget action(String tooltip, IconData icon, VoidCallback? callback) =>
@@ -1999,7 +2198,7 @@ class _ChatScreenState extends State<ChatScreen>
               : _messages.isEmpty && !_showFailedAttempt
               ? widget.welcome ??
                     (widget.homePanel != null
-                        ? const SizedBox.shrink()
+                        ? _homeWelcome(context)
                         : const Center(
                             child: SingleChildScrollView(
                               padding: EdgeInsets.all(28),
@@ -2168,7 +2367,15 @@ class _ChatScreenState extends State<ChatScreen>
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    if (widget.homePanel != null &&
+                        MediaQuery.sizeOf(context).width >= 320)
+                      IconButton(
+                        tooltip: '插入快捷指令',
+                        onPressed: _sending || _recognizing || !_historyReady
+                            ? null
+                            : _openShortcuts,
+                        icon: const Icon(Icons.bolt_outlined),
+                      ),
                     IconButton.filled(
                       onPressed: _sending
                           ? _stop
@@ -2481,6 +2688,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _openPermissions() async {
+    _closePanel();
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => const PermissionSettingsScreen()),
+    );
+  }
+
   Future<void> _onPanelAction(HomeAction action) async {
     switch (action) {
       case HomeAction.models:
@@ -2491,6 +2705,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await _chat.currentState?._openSessionDetails();
       case HomeAction.newChat:
         await _chat.currentState?._confirmClear(newChat: true);
+      case HomeAction.callOptions:
+        await _chat.currentState?._callOptions();
+      case HomeAction.permissions:
+        await _openPermissions();
+      case HomeAction.linux:
+        await _openLinuxSettings();
+      case HomeAction.petSettings:
+        await _openPetSettings();
+      case HomeAction.tasks:
+        await _chat.currentState?._openTasks();
+      case HomeAction.shortcuts:
+        await _chat.currentState?._openShortcuts();
+      case HomeAction.harness:
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(builder: (_) => const HarnessHostsScreen()),
+        );
     }
   }
 
@@ -2598,6 +2828,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     key: _drawers,
     model: _homeModel,
     onAction: _onPanelAction,
+    sessionSnapshot: () => _chat.currentState?._sessionSnapshot,
+    onSelectSession: (id) => _chat.currentState?._switchSession(id),
     chrootLoader: () => const LinuxBridge().getEnvironment(),
     onManageChroot: _openLinuxSettings,
     terminalCard: TerminalCard(onOpen: _openLinuxSettings),
@@ -2706,169 +2938,193 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) => Theme(
     data: settingsTheme(Theme.of(context)),
     child: Builder(
-      builder: (context) => Scaffold(
-        appBar: AppBar(
-          title: !_search
-              ? const Text('设置')
-              : TextField(
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    hintText: '搜索设置',
-                    isDense: true,
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                  ),
-                  onChanged: (value) =>
-                      setState(() => _query = value.trim().toLowerCase()),
+      builder: (context) {
+        final colors = Theme.of(context).colorScheme;
+        final showTheme = _matches('外观主题亮色暗色自动夜间');
+        return Scaffold(
+          body: SafeArea(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
+                  children: [
+                    Row(
+                      children: [
+                        _SettingsHeaderButton(
+                          icon: Icons.arrow_back_rounded,
+                          tooltip: '返回',
+                          onPressed: () => Navigator.of(context).maybePop(),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: !_search
+                              ? Text(
+                                  '设置',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .headlineMedium
+                                      ?.copyWith(fontWeight: FontWeight.w700),
+                                )
+                              : TextField(
+                                  autofocus: true,
+                                  decoration: const InputDecoration(
+                                    hintText: '搜索设置',
+                                    isDense: true,
+                                    border: InputBorder.none,
+                                    enabledBorder: InputBorder.none,
+                                    focusedBorder: InputBorder.none,
+                                    contentPadding: EdgeInsets.symmetric(
+                                      vertical: 8,
+                                    ),
+                                  ),
+                                  onChanged: (value) => setState(
+                                    () => _query = value.trim().toLowerCase(),
+                                  ),
+                                ),
+                        ),
+                        const SizedBox(width: 8),
+                        _SettingsHeaderButton(
+                          icon: _search
+                              ? Icons.close_rounded
+                              : Icons.search_rounded,
+                          tooltip: _search ? '结束搜索' : '搜索设置',
+                          onPressed: () => setState(() {
+                            _search = !_search;
+                            _query = '';
+                          }),
+                        ),
+                      ],
+                    ),
+                    if (_query.isNotEmpty &&
+                        ![
+                          '外观主题亮色暗色自动夜间',
+                          '在线模型我的模型自定义分组渠道默认模型服务密钥api key',
+                          '人格与记忆名字称呼',
+                          '会话与历史对话记忆独立模型',
+                          '语音输入与朗读',
+                          '悬浮桌宠宠物外观互动刷新帧率',
+                          '权限管理悬浮窗 root / sui shizuku',
+                          'linux 环境chroot',
+                          '关于版本许可',
+                        ].any(_matches))
+                      const Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Text('没有匹配的设置', textAlign: TextAlign.center),
+                      ),
+                    _SettingsSection(
+                      title: 'AI',
+                      rows: [
+                        if (_matches('在线模型我的模型自定义分组渠道默认模型服务密钥api key'))
+                          _SettingsEntry(
+                            icon: Icons.auto_awesome_rounded,
+                            accent: colors.primary,
+                            title: '模型',
+                            status: _modelStatus,
+                            onTap: () => _openDetail(context, '在线模型'),
+                          ),
+                        if (_matches('人格与记忆名字称呼'))
+                          _SettingsEntry(
+                            icon: Icons.face_6_outlined,
+                            accent: colors.tertiary,
+                            title: '人格与记忆',
+                            status: _personaStatus,
+                            onTap: () => _openDetail(context, '人格与记忆'),
+                          ),
+                        if (_matches('会话与历史对话记忆独立模型'))
+                          _SettingsEntry(
+                            icon: Icons.forum_outlined,
+                            accent: colors.secondary,
+                            title: '会话与历史',
+                            status: _sessionStatus,
+                            onTap: () async {
+                              Navigator.pop(context);
+                              await widget.onOpenSessions?.call();
+                            },
+                          ),
+                      ],
+                    ),
+                    _SettingsSection(
+                      title: '手机',
+                      rows: [
+                        if (_matches('权限管理悬浮窗 root / sui shizuku'))
+                          _SettingsEntry(
+                            icon: Icons.admin_panel_settings_outlined,
+                            accent: colors.tertiary,
+                            title: '权限管理',
+                            status: '按需开启',
+                            onTap: () => Navigator.of(context).push<void>(
+                              MaterialPageRoute<void>(
+                                builder: (_) =>
+                                    const PermissionSettingsScreen(),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    _SettingsSection(
+                      title: '外观与声音',
+                      rows: [
+                        if (_matches('悬浮桌宠宠物外观互动刷新帧率'))
+                          _SettingsEntry(
+                            icon: Icons.pets_rounded,
+                            accent: colors.secondary,
+                            title: '宠物',
+                            status: '可设置',
+                            onTap: () => Navigator.of(context).push<void>(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const PetSettingsScreen(),
+                              ),
+                            ),
+                          ),
+                        if (_matches('语音输入与朗读'))
+                          _SettingsEntry(
+                            icon: Icons.mic_none_rounded,
+                            accent: colors.primary,
+                            title: '语音',
+                            status: '手动使用',
+                            onTap: () => Navigator.of(context).push<void>(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const VoiceInfoScreen(),
+                              ),
+                            ),
+                          ),
+                      ],
+                      footer: showTheme
+                          ? _ThemeModeCard(
+                              themeMode: widget.themeMode,
+                              onChanged: widget.onThemeModeChanged,
+                            )
+                          : null,
+                    ),
+                    _SettingsSection(
+                      title: '系统',
+                      rows: [
+                        if (_matches('linux 环境chroot'))
+                          _SettingsEntry(
+                            icon: Icons.terminal_rounded,
+                            accent: colors.tertiary,
+                            title: 'Linux 环境',
+                            status: '可管理',
+                            onTap: () => _openDetail(context, 'Linux 环境'),
+                          ),
+                        if (_matches('关于版本许可'))
+                          _SettingsEntry(
+                            icon: Icons.info_outline_rounded,
+                            accent: colors.secondary,
+                            title: '关于',
+                            status: _appVersion,
+                            onTap: () => _openDetail(context, '关于'),
+                          ),
+                      ],
+                    ),
+                  ],
                 ),
-          actions: [
-            IconButton(
-              tooltip: _search ? '结束搜索' : '搜索设置',
-              icon: Icon(_search ? Icons.close_rounded : Icons.search_rounded),
-              onPressed: () => setState(() {
-                _search = !_search;
-                _query = '';
-              }),
-            ),
-          ],
-          backgroundColor: Colors.transparent,
-          surfaceTintColor: Colors.transparent,
-        ),
-        body: SafeArea(
-          top: false,
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-                children: [
-                  if (_matches('外观主题亮色暗色自动夜间'))
-                    _ThemeModeCard(
-                      themeMode: widget.themeMode,
-                      onChanged: widget.onThemeModeChanged,
-                    ),
-                  if (_query.isNotEmpty &&
-                      ![
-                        '外观主题亮色暗色自动夜间',
-                        '在线模型我的模型自定义分组渠道默认模型服务密钥api key',
-                        '人格与记忆名字称呼',
-                        '会话与历史对话记忆独立模型',
-                        '语音输入与朗读',
-                        '悬浮桌宠外观互动刷新帧率',
-                        '权限管理悬浮窗 root / sui shizuku',
-                        'linux 环境chroot',
-                        '关于版本许可',
-                      ].any(_matches))
-                    const Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Text('没有匹配的设置', textAlign: TextAlign.center),
-                    ),
-                  _SettingsSection(
-                    title: 'AI',
-                    rows: [
-                      if (_matches('在线模型我的模型自定义分组渠道默认模型服务密钥api key'))
-                        _SettingsEntry(
-                          icon: Icons.auto_awesome_rounded,
-                          title: '在线模型',
-                          subtitle: '渠道、自定义分组与默认模型',
-                          status: _modelStatus,
-                          onTap: () => _openDetail(context, '在线模型'),
-                        ),
-                      if (_matches('人格与记忆名字称呼'))
-                        _SettingsEntry(
-                          icon: Icons.face_6_outlined,
-                          title: '人格与记忆',
-                          subtitle: '名字、性格、称呼与长期记忆',
-                          status: _personaStatus,
-                          onTap: () => _openDetail(context, '人格与记忆'),
-                        ),
-                      if (_matches('会话与历史对话记忆独立模型'))
-                        _SettingsEntry(
-                          icon: Icons.forum_outlined,
-                          title: '会话与历史',
-                          subtitle: '独立会话、历史内容和当前会话模型',
-                          status: _sessionStatus,
-                          onTap: () async {
-                            Navigator.pop(context);
-                            await widget.onOpenSessions?.call();
-                          },
-                        ),
-                    ],
-                  ),
-                  _SettingsSection(
-                    title: '外观与声音',
-                    rows: [
-                      if (_matches('语音输入与朗读'))
-                        _SettingsEntry(
-                          icon: Icons.mic_none_rounded,
-                          title: '语音输入与朗读',
-                          subtitle: '手动输入、离线朗读与隐私说明',
-                          status: '手动使用',
-                          onTap: () => Navigator.of(context).push<void>(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const VoiceInfoScreen(),
-                            ),
-                          ),
-                        ),
-                      if (_matches('悬浮桌宠外观互动刷新帧率'))
-                        _SettingsEntry(
-                          icon: Icons.pets_rounded,
-                          title: '悬浮桌宠',
-                          subtitle: '外观、互动与运动帧率',
-                          status: '可设置',
-                          onTap: () => Navigator.of(context).push<void>(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const PetSettingsScreen(),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                  _SettingsSection(
-                    title: '手机',
-                    rows: [
-                      if (_matches('权限管理悬浮窗 root / sui shizuku'))
-                        _SettingsEntry(
-                          icon: Icons.admin_panel_settings_outlined,
-                          title: '权限管理',
-                          subtitle: '悬浮窗、Root 与 Sui 按需开启',
-                          status: '按需开启',
-                          onTap: () => Navigator.of(context).push<void>(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const PermissionSettingsScreen(),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                  _SettingsSection(
-                    title: '系统',
-                    rows: [
-                      if (_matches('linux 环境chroot'))
-                        _SettingsEntry(
-                          icon: Icons.terminal_rounded,
-                          title: 'Linux 环境',
-                          subtitle: 'Ubuntu rootfs、chroot 与终端任务',
-                          status: '可管理',
-                          onTap: () => _openDetail(context, 'Linux 环境'),
-                        ),
-                      if (_matches('关于版本许可'))
-                        _SettingsEntry(
-                          icon: Icons.info_outline_rounded,
-                          title: '关于',
-                          subtitle: '版本、许可与项目信息',
-                          status: _appVersion,
-                          onTap: () => _openDetail(context, '关于'),
-                        ),
-                    ],
-                  ),
-                ],
               ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     ),
   );
 
@@ -2902,61 +3158,86 @@ class _ThemeModeCardState extends State<_ThemeModeCard> {
   }
 
   @override
-  Widget build(BuildContext context) => Card(
-    margin: EdgeInsets.zero,
-    child: Padding(
-      padding: const EdgeInsets.all(8),
-      child: Wrap(
-        alignment: WrapAlignment.spaceEvenly,
-        spacing: 4,
-        runSpacing: 4,
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (final item in const [
-            (ThemeMode.system, '自动', Icons.settings_suggest_outlined),
-            (ThemeMode.light, '亮色', Icons.light_mode_outlined),
-            (ThemeMode.dark, '暗色', Icons.dark_mode_outlined),
-          ])
-            ChoiceChip(
-              side: BorderSide.none,
-              backgroundColor: Theme.of(context)
-                  .colorScheme
-                  .surfaceContainerLow,
-              selectedColor: Theme.of(context).colorScheme.primaryContainer,
-              labelPadding: const EdgeInsets.symmetric(horizontal: 5),
-              avatar: Icon(item.$3, size: 18),
-              label: Text(item.$2),
-              selected: _selected == item.$1,
-              showCheckmark: false,
-              onSelected: (_) {
-                setState(() => _selected = item.$1);
-                widget.onChanged(item.$1);
-              },
-            ),
+          Row(
+            children: [
+              _SettingsIcon(
+                icon: Icons.palette_outlined,
+                color: colors.tertiary,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  '主题',
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            alignment: WrapAlignment.start,
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final item in const [
+                (ThemeMode.system, '自动', Icons.settings_suggest_outlined),
+                (ThemeMode.light, '亮色', Icons.light_mode_outlined),
+                (ThemeMode.dark, '暗色', Icons.dark_mode_outlined),
+              ])
+                ChoiceChip(
+                  side: BorderSide.none,
+                  backgroundColor: colors.surfaceContainerLow,
+                  selectedColor: colors.primaryContainer,
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 5),
+                  avatar: Icon(item.$3, size: 18),
+                  label: Text(item.$2),
+                  selected: _selected == item.$1,
+                  showCheckmark: false,
+                  onSelected: (_) {
+                    setState(() => _selected = item.$1);
+                    widget.onChanged(item.$1);
+                  },
+                ),
+            ],
+          ),
         ],
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _SettingsSection extends StatelessWidget {
-  const _SettingsSection({required this.title, required this.rows});
+  const _SettingsSection({
+    required this.title,
+    required this.rows,
+    this.footer,
+  });
 
   final String title;
   final List<_SettingsEntry> rows;
+  final Widget? footer;
 
   @override
-  Widget build(BuildContext context) => rows.isEmpty
+  Widget build(BuildContext context) => rows.isEmpty && footer == null
       ? const SizedBox.shrink()
       : Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(8, 18, 8, 7),
+              padding: const EdgeInsets.fromLTRB(8, 20, 8, 8),
               child: Text(
                 title,
-                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                  color: Theme.of(context).colorScheme.primary,
-                  fontWeight: FontWeight.w600,
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
             ),
@@ -2970,6 +3251,11 @@ class _SettingsSection extends StatelessWidget {
                       const Divider(height: 1, indent: 62, endIndent: 14),
                     rows[i],
                   ],
+                  if (footer != null) ...[
+                    if (rows.isNotEmpty)
+                      const Divider(height: 1, indent: 62, endIndent: 14),
+                    footer!,
+                  ],
                 ],
               ),
             ),
@@ -2981,87 +3267,110 @@ class _SettingsEntry extends StatelessWidget {
   const _SettingsEntry({
     required this.icon,
     required this.title,
-    required this.subtitle,
-    required this.status,
     required this.onTap,
+    this.status = '',
+    this.accent,
   });
 
   final IconData icon;
   final String title;
-  final String subtitle;
   final String status;
   final VoidCallback onTap;
+  final Color? accent;
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: Colors.transparent,
-    child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 12),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primary
-                    .withValues(alpha: .1),
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: Theme.of(context).colorScheme.outlineVariant,
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final accentColor = accent ?? colors.primary;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              _SettingsIcon(icon: icon, color: accentColor),
+              const SizedBox(width: 12),
+              Expanded(
+                flex: 3,
+                child: Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w600),
                 ),
               ),
-              child: Icon(
-                icon,
-                color: Theme.of(context).colorScheme.primary,
-                size: 20,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        title,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      Text(
-                        status,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: Theme.of(context).colorScheme.primary,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    subtitle,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+              if (status.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Flexible(
+                  flex: 2,
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      status,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.right,
+                      style: Theme.of(context).textTheme.labelSmall
+                          ?.copyWith(color: colors.onSurfaceVariant),
                     ),
                   ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 4),
-            Icon(
-              Icons.chevron_right_rounded,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ],
+                ),
+              ],
+              const SizedBox(width: 4),
+              Icon(Icons.chevron_right_rounded, color: colors.onSurfaceVariant),
+            ],
+          ),
         ),
       ),
+    );
+  }
+}
+
+class _SettingsIcon extends StatelessWidget {
+  const _SettingsIcon({required this.icon, required this.color});
+
+  final IconData icon;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 38,
+    height: 38,
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: .14),
+      shape: BoxShape.circle,
+    ),
+    child: Icon(icon, color: color, size: 20),
+  );
+}
+
+class _SettingsHeaderButton extends StatelessWidget {
+  const _SettingsHeaderButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: tooltip,
+    onPressed: onPressed,
+    icon: Icon(icon),
+    style: IconButton.styleFrom(
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+      foregroundColor: Theme.of(context).colorScheme.onSurface,
+      minimumSize: const Size(44, 44),
+      padding: EdgeInsets.zero,
+      shape: const CircleBorder(),
     ),
   );
 }

@@ -3,6 +3,7 @@ import 'package:dragonbone/linux_tasks.dart';
 import 'package:dragonbone/terminal_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 LinuxEnvironment _environment({bool installed = true}) => LinuxEnvironment(
   filesDir: '/data/files',
@@ -58,6 +59,8 @@ class _FakeExecutor implements LinuxExecutor {
 }
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
   testWidgets('terminal card confirms and shows task output', (tester) async {
     final executor = _FakeExecutor();
     final controller = LinuxTaskController(executor: executor);

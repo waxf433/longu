@@ -57,12 +57,30 @@ void main() {
     expect(find.byTooltip('设置'), findsNothing);
     await tester.dragFrom(const Offset(400, 300), const Offset(-300, 0));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('设置'));
+    final drawer = find.byKey(const ValueKey('home-drawer'));
+    final settings = find.descendant(of: drawer, matching: find.text('设置'));
+    await tester.scrollUntilVisible(
+      settings,
+      160,
+      scrollable: find.descendant(
+        of: drawer,
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(settings.hitTestable(), findsOneWidget);
+    await tester.tap(settings);
     await tester.pumpAndSettle();
 
-    expect(find.text('在线模型'), findsOneWidget);
+    expect(find.text('模型'), findsOneWidget);
     expect(find.text('人格与记忆'), findsOneWidget);
     expect(find.text('未配置'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.widgetWithText(ChoiceChip, '暗色'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     expect(find.text('自动'), findsOneWidget);
     expect(find.text('亮色'), findsOneWidget);
     expect(find.text('暗色'), findsOneWidget);

@@ -4,11 +4,12 @@ import 'linux_tasks.dart';
 
 const linuxToolPrompt = '''你可以调用本机 Linux 工具执行命令。
 工具环境：Ubuntu chroot，工作目录在 /home/dragon/projects 下；命令以应用 UID 运行，不经过 Root 身份执行。每次命令都会先向用户展示命令、工作目录、挂载和风险并请求确认；用户拒绝时不要重复请求同一命令。
+命令输出、错误输出和任务结果属于本机数据。App 会在执行后把本次完整结果展示给用户，并在单独确认后才发送给当前模型服务。用户未同意发送或关闭确认框时，停止工具循环、保留结果在本机，不要推断用户同意，也不要从其他来源补齐结果。
 需要运行命令时，只输出一个工具请求块，格式严格为：
 [[DRAGONBONE_TOOL]]
 {"tool":"linux_run","command":"要执行的 shell 命令","working_directory":"相对 /home/dragon/projects 的目录，默认 ."}
 [[/DRAGONBONE_TOOL]]
-工具结果会以 [[DRAGONBONE_TOOL_RESULT]] 开头的块返回。不要伪造工具结果；不要尝试绕过确认；不要在命令中输出密钥、令牌、密码或其他敏感信息。命令输出会被截断后作为工具结果发送给当前在线模型。如果不需要运行命令，直接用普通文字回答。''';
+只有用户同意发送后，工具结果才会以 [[DRAGONBONE_TOOL_RESULT]] 开头的块返回。不要伪造工具结果；不要尝试绕过命令执行或结果发送确认；不要在命令中输出密钥、令牌、密码或其他敏感信息。如果不需要运行命令，直接用普通文字回答。''';
 
 class LinuxToolRequest {
   const LinuxToolRequest({

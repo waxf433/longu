@@ -184,6 +184,48 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a burst followed by failure before vsync keeps every chunk once',
+    (tester) async {
+      final client = _StreamClient();
+      final history = _History();
+      await open(tester, client, history);
+      await send(tester);
+      final chunks = List.generate(30, (i) => '$i·');
+      for (final chunk in chunks) {
+        client.controllers.single.add(chunk);
+      }
+      client.controllers.single.addError(const ChatRequestException('中途断线'));
+      await tester.pumpAndSettle();
+      expect(history.messages, hasLength(2));
+      expect(history.messages.last.text, chunks.join());
+      expect(history.messages.last.interrupted, isTrue);
+      expect(find.text(chunks.join()), findsOneWidget);
+      client.controllers.single.close();
+    },
+  );
+
+  testWidgets(
+    'stop before next frame saves buffered text without late chunks',
+    (tester) async {
+      final client = _StreamClient();
+      final history = _History();
+      await open(tester, client, history);
+      await send(tester);
+      client.controllers.single
+        ..add('收到')
+        ..add('末段');
+      await tester.idle();
+      await tester.tap(find.byTooltip('停止生成'));
+      client.controllers.single.add('迟到');
+      await tester.pumpAndSettle();
+      expect(history.messages.map((m) => m.text), ['你好', '收到末段']);
+      expect(history.messages.last.interrupted, isTrue);
+      expect(find.text('收到末段'), findsOneWidget);
+      client.controllers.single.close();
+    },
+  );
+
   testWidgets('legacy response after cancel cannot overwrite a newer turn', (
     tester,
   ) async {

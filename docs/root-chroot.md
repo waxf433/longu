@@ -23,7 +23,7 @@
 - 地址：`https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz`。
 - 压缩大小：29,936,675 字节（约 28.5 MiB）。
 - SHA-256：`a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2`（来自 Ubuntu 官方 `SHA256SUMS`；下载后本地核对一致）。
-- 默认发行版把上述官方归档随 APK 内置（`assets/ubuntu/ubuntu-base-24.04.5-base-arm64.tar.gz`）。首次打开 Linux 环境自动把内置归档准备到 `files/linux/downloads/` 并安装，无需用户手动下载或联网；页面仍保留手动重试/更新/重装按钮。
+- 默认发行版把上述官方归档随 APK 内置（`assets/ubuntu/ubuntu-base-24.04.5-base-arm64.tar.gz`）。引导完成或已引导启动后，主界面首帧后自动将内置归档准备到 `files/linux/downloads/` 并安装，无需联网；Linux 页共享进行中的安装。失败或结果未知时，重新打开页面或重启不会自动重放，请核对状态后在页面手动重试。
 - 归档准备前校验内置资源大小与发布信息，原生安装器再次计算 SHA-256；失败则删除坏文件并保留原有环境。卸载后会记住不自动重装，仍可手动安装。
 - 非内置自定义 release 的测试/兼容路径仍保留 HTTP 断点续传与暂停/继续逻辑（`Range`）；默认发行版不再走网络下载。
 - 准备归档在 `files/linux/downloads/`。安装/更新要求至少 256 MiB 额外可用空间；使用临时目录，成功后原子切换；失败清理临时目录并恢复旧目录。
@@ -83,7 +83,7 @@ chroot "$ROOTFS" /usr/bin/setpriv --reuid <应用UID> --regid <应用GID> \
 - 风险提示：删除、重定向覆盖、覆盖/格式化、移动/复制、递归权限修改、包安装、系统配置、Git 写操作、网络访问、提权/挂载尝试。提示只是 UI 辅助，真正的边界是每次确认与原生执行器。
 - Git 工具：状态、差异、暂存差异、日志、分支、远程、新建/切换分支、提交、推送、新建项目。提交使用 `git add -A && git commit`，确认框会说明暂存全部改动；推送前必须先“查看远程”，确认框显示远程目标。
 - 输出中的 URL 用户信息在显示/保存前脱敏为 `***`；不要把令牌放进命令或远程 URL。任务记录保存在独立偏好 `linux.tasks.v1`（最多 20 条，存储输出截断到 4000/2000 字符），不写入人格/对话/长期记忆，也不会自动发送给模型；可清空。
-- 模型工具调用：`ChatScreen._send` 在系统提示中附带 `linuxToolPrompt`；模型输出 `[[DRAGONBONE_TOOL]]` JSON（`linux_run`、`command`、`working_directory`）后，本地解析、校验工作目录，弹出确认框（命令、工作目录、Root 仅用于挂载/chroot、挂载清单、风险、输出会截断发送回当前在线模型）；允许后通过共享 `LinuxTaskController` 执行，结果以 `[[DRAGONBONE_TOOL_RESULT]]` 返回模型继续回答；拒绝则不执行并返回 denied。每次调用都需确认，最多 4 轮，取消/结果未知不自动重试，无效工具块报错而不执行。该协议基于文本，不依赖各厂商原生 function calling；模型实际是否遵循提示取决于模型能力。
+- 模型工具调用：`ChatScreen._send` 在系统提示中附带 `linuxToolPrompt`；模型输出 `[[DRAGONBONE_TOOL]]` JSON（`linux_run`、`command`、`working_directory`）后，本地解析、校验工作目录，弹出执行确认框（命令、工作目录、Root 仅用于挂载/chroot、挂载清单与风险）；允许后通过共享 `LinuxTaskController` 执行。完成后再弹出独立的数据发送确认，显示接收模型服务域名和完整工具结果。用户同意后结果才以 `[[DRAGONBONE_TOOL_RESULT]]` 发送给模型继续回答；保留本机或关闭确认框时，不向模型发送结果并结束本轮工具循环；拒绝执行时不运行命令，仅返回固定 denied 状态。每次命令和每份实际结果均独立确认，最多 4 轮，取消/结果未知不自动重试，无效工具块报错而不执行。该协议基于文本，不依赖各厂商原生 function calling；模型实际是否遵循提示取决于模型能力。
 
 ## 主页左侧抽屉：chroot 状态卡与终端卡片
 

@@ -1,6 +1,48 @@
 # Dragonbone 长期开发日志
 
+## 2026-12-23 19:37 — 用户授权推送构建
+
+- 核对 `git status -sb`、`git ls-remote origin refs/heads/main` 与最近 Android CI，基线 `main` / `5850657`，#53 成功。本次将上一批已验证代码、测试、交接记录一并提交，排除 `.artifacts/`。按现有 push 工作流生成固定签名测试版；不触发第二次手动构建，不自动安装。实际验收结果待 CI 返回。
+
+## 最新进度 — 2026-12-23 19:32（接手复核、Ubuntu 失败交接、Harness 第一批）
+
+- 最终 `flutter build web --no-pub` 成功（含 Wasm dry run）；`git diff --check` 通过。未执行 Android CI，未制作或安装签名包。
+- `main` / `585065768d1b412fd6ce6a1e1f3698e989dbef39`。依据根规则、四份交接、实际 Git 与源码恢复，保留接手时 19 个跟踪文件的修改及未跟踪代码、文档和缓存。确认首帧准备早已在 `main.dart` 接入，并非旧状态中描述的“只在 Linux 页运行”。没有提交、推送、安装 APK 或改动 DSH 配置。
+- `linux_environment.dart`：先用两条失败测试复现后台出错又解包及并发错误丢失，改为安装前持久化布尔标记，进程内传递原因、跨启动等待用户手动确认；偏好损坏不自动开始。Ubuntu 归档 SHA-256 与固定值一致。
+- `main.dart`、`home_panels.dart`：新对话快捷操作、输入区指令、左侧最近会话、右侧任务及插件入口。`task_activity.dart`、`linux_tasks.dart`：本机 Linux 实时任务与历史、确认停止并核对任务、防重复取消和迟到回执、首次执行读历史、持久化前遮蔽跨分片 URL 用户信息。不等同于通用脱敏，历史不按会话区分。
+- `shortcut_plugins.dart`：内置及粘贴 JSON 纯文本包，完整预览后确认安装，可移除，选取后追加草稿。`harness_hosts.dart`、`MainActivity.kt`、`HarnessDestinations.kt`：只将固定页面交给 DSH Go 或在浏览器打开不带凭据的主机根地址。未移植或启动 Node 引擎，未自动使用第三方插件。主机安装、配对与激活均不是跳转成功即可证明的结果。README、root-chroot 及开发交接已同步。
+- 使用指定 Flutter SDK。接手基线 `flutter test --no-pub -r expanded` 301 项全过、`flutter build web --no-pub` 成功。两项旧抽屉用例因滚动后布局未完成未命中，补等待和可点击断言，UI 40 项通过。合并首轮 `flutter analyze --no-pub` 两处花括号提示、全量 322 过 1 失败（终端卡测试未模拟首次读取偏好），首轮 Web 成功。修正格式和模拟后终端/控制器 14 项通过；追加偏好损坏回归，最终分析无问题、完整 Flutter 324 项通过。
+- 原生：`bash android/app/src/test/run-pet-pack-tests.sh .artifacts/dragonbone-sprout-directional.zip` 154 项通过；本机 Gradle 缓存 `K2JVMCompiler -jvm-target 17` + JUnitCore 运行 RootfsTar/HardLinkFallback/ChrootRules/RootRules 34 项、HarnessDestinations 2 项通过（RootfsTarTest 两处既有形参命名警告）。另用本机 `../pet/sdk/android-35/android.jar` 对安装器、硬链接、解包及 chroot/root 规则类型检查通过，不涵盖完整 Activity/Android 构建。
+- 尚未真机验证外部应用跳转、浏览器配对、主机插件安装、Ubuntu 初装/硬链接回退、Root/Sui/chroot、悬浮窗与高刷体验。下一步先用离线模拟验证引擎双向会话、取消和审批；再在具备运行环境并获用户同意后做集成。详见 `docs/dev/STATUS.md` 与 D-007。
+
+## 2026-12-23：右抽屉会话信息面板重做
+
+- 按用户截图把右侧滑动抽屉重做为“会话信息”，并回应“当前太紧凑”：抽屉宽度从82%/320dp上限调到90%/460dp，高度从78%/640dp上限调到92%/840dp；卡片增加边距和内边距，入口行使用更高触控区。
+- 新增真实本地统计卡：当前会话消息数、本机会话总数、当前会话绑定模型；明确提示 Token 用量由模型服务管理，不虚构 Token/s 或 token 花费。入口接到现有对话详情/模型 picker/本次思考选项/权限管理/Linux/桌宠/总设置。
+- 移除右抽屉的计划/进度/后台/子代理预览，不引入不存在的插件、主机切换或 Agent 功能；没有复制 DSH 源代码。
+- 更新 `home_panels_test.dart`、`chat_options_test.dart`、`widget_test.dart` 的抽屉名称/尺寸/入口滚动回归。验证：`flutter analyze` 无问题；`flutter test --no-pub -r compact` 301 项通过；`flutter build web` 成功；`git diff --check` 通过。
+- 未构建或安装 Android APK；未提交或推送。窄屏/横屏/大字的 Flutter widget 测试通过，但实际设备视觉和 Android 触摸手感尚未验证。
+
 > 本文件用于跨模型、跨会话交接。接手时先读本文件，再对照 `git status`、当前代码和 Timeline；完成工作后在“最新进度”追加记录，不要覆盖历史，也不要把旧计划误当成已经实现。
+
+## 最新进度 — 2026-12-23 16:02（交接文档、rootfs兼容与流畅性修复进行中）
+
+- 新增 `AGENTS.md`、`docs/dev/REQUIREMENTS.md`、`STATUS.md`、`CHANGELOG.md`、`DECISIONS.md`，记录开工顺序、确认需求、真实测试状态、失败复现、重要取舍和下一步；未提交、未推送。
+- 当前基线仍为 `main` / `5850657`；工作区保留全部用户和协作者未提交修改，没有 reset/clean/commit/push，旧 APK 未安装。
+- `RootfsInstaller` 处理 Android app-data 上 hard link 的 EACCES/EPERM：普通文件 no-follow、目标独占创建、精确复制、权限保留和统一 rootfs 预算；协作者报告官方 Ubuntu Base 两条 hard link 的两种拒绝路径均通过，但主代理尚待复跑。
+- Linux 页面已移除重复 Ubuntu rootfs 卡片，Git 工具默认折叠；流式聊天按 scheduler frame 合并 token，并在停止/错误/dispose 前同步冲刷 pending。定向聊天/工具 17 项、Linux 页面 10 项通过；完整 Flutter 回归尚未重跑。
+- 工具命令结果现在执行完成后另行确认发送给在线模型；拒绝/关闭只保留本机并停止循环。3D 骨骼桌宠仍未实现，不宣称已有 3D。
+- 阻塞/下一步：复核权限页截图样式与默认启动 Ubuntu 自动准备；跑完整 analyze/test、原生 JVM/SDK35；用户明确要求后才构建 CI 同签名 APK。本批次不自动安装或推送。
+
+## 接手进度 — 2026-12-23（接续 test.53.1 后本地未提交改动）
+
+- 接手 `main` / `5850657`，确认工作区已有 9 个用户在途修改和本机 `.artifacts/` 缓存；未重置、删除、提交或推送，旧 APK 未安装。当前 Flutter/JDK 可用；沿用修改而非从零另建项目。
+- 旧基线测试 `flutter test --no-pub -r expanded test/settings_ui_test.dart test/linux_settings_test.dart test/widget_test.dart test/chat_options_test.dart` 实测 34 项通过，`flutter analyze` 无问题。全目录 `dart format lib test` 会重排 3 个无关旧文件，已立刻反向撤销，仅保留本任务文件改动。
+- 逐帧流输出的 pending buffer 在停止/错误尚未进入下一帧时先同步进部分回复；加入 burst 后断线与同帧停止回归。合并帧回调使用可取消的 scheduler callback，并在 interrupted turn settle 时冲刷缓冲文本；两项中断相关 widget 用例随全量测试通过。
+- 发现模型 Linux 工具原先把批准命令也当作批准外发其输出。新增第二次逐次确认，显示实际请求主机、命令/目录及完整 `[[DRAGONBONE_TOOL_RESULT]]`；保留本机或关闭对话框时结束工具循环且不发送，拒绝执行时只回传固定 denied 状态。提示词、Linux 页、README 与 chroot 文档均更新。新增外发批准、本机保留、关闭对话框的回归用例。
+- Ubuntu 安装器在 EACCES/EPERM 时才回退复制此前验证的普通文件；保留其他 errno；通过 no-follow 文件描述符固定源与目标，并将硬链接回退的复制字节和条目计入安装预算。完整 34 项 `RootfsTarTest` + `HardLinkFallbackTest` + `ChrootRulesTest` + `RootRulesTest` 纯 JVM 测试通过，Android SDK 35 `android.jar` 上对 Rootfs/HardLink/chroot/root 相关 Kotlin 源码的类型检查通过。硬链接目标使用独占创建；不要把此改动概括成整个 tar 安装器已普遍防止同名普通文件、目录或符号链接条目覆盖。
+- 本轮最终 Flutter 验证：`flutter analyze` 无问题，完整 `flutter test --no-pub -r expanded` 300 项全通过，`flutter build web` 成功，`git diff --check` 通过。之前第一次定向测试中 URL 展示与模拟器可变列表快照断言失败，修正后定向测试 `chat_tool_test.dart` 4 项通过；失败记录没有被当作成功报告。
+- `./gradlew :app:compileDebugKotlin --offline` 未能编译：项目配置所需 Android NDK `28.2.13676358` 未安装；不是 Kotlin 源码编译结果。没有下载 NDK、接受 license 或修改 SDK 环境。本轮不构建/交付 APK，未安装旧包、未提交或推送。没有真机验证；KernelSU chroot、Ubuntu 原生安装、悬浮窗 Android service 与 Root 权限仍须 CI/设备验证。
 
 ## 最新进度 — 2026-12-23 08:25（消失修复、吸附与设置/Ubuntu 更新）
 
@@ -10,7 +52,9 @@
 - 用户要求内置 Ubuntu 免手动下载：将官方 Ubuntu Base 24.04.5 ARM64 归档（29,936,675 字节，SHA-256 固定）加入 APK assets，新增内置资源说明；`LinuxRootfsManager` 首次打开 Linux 环境自动从 assets 准备并安装，卸载后记住不自动重装；保留存储/ABI/校验/项目保留语义。`linux_environment_test` 13 项通过（含实际内置资源大小与自动准备）。
 - 用户要求 Root/Sui 移入权限管理、在线模型页按截图重做（不含官方/订阅）：已由设置 UI 分工完成。设置首页系统区不再显示 Root/Sui，权限管理页新增管理入口并打开现有 RootSettingsScreen；在线模型页改为渠道统计/新对话默认卡/自定义渠道列表（初始收起，chevron 展开模型）/底部添加渠道，保留编辑、模型切换、分组、搜索、默认模式和 API Key 逻辑，没有官方/订阅分组。未改 Root/native 语义。
 - 全量验证：Flutter analyze 无问题，293 项 Flutter 测试全部通过；原生 pet JVM 154 项通过（含吸附、多刷新率和几何回归）；此前 SDK35 原生源码类型检查通过。真实设备上的 3D/Canvas、通知、系统栏、Ubuntu 首次自动解压仍需验收。
-- 下一步：提交推送并等待精确提交 CI 完整 Android 构建、固定签名校验，下载包含内置 Ubuntu 归档的新 APK；保留旧 APK，不自动安装。**3D 全身手脚/骨骼尚未实现，不包含在本 APK。**
+- 提交 `5850657` 已推送 main；CI #53 / run `51210302119` 完整构建、293 项 Flutter 测试、原生 Gradle 单测、权限与固定证书校验均成功。
+- 已下载 `/sdcard/Download/DSH-Go/Dragonbone-1.0.0-test.53.1.apk`（192,598,506 字节，约 183.7 MiB）；本地 ZIP CRC、固定证书 `613953e72be3caa5d247cd468dbc6ab3c216104b8b9fb7ca45de8a1b0a182762` 与包内 Ubuntu 归档大小/SHA-256 核对通过。APK SHA256 `b84dda66210e887fc8e008f60bd14be4f5de56564f5c9fdec5af19bf6e710c88`。旧 APK 保留，未自动安装或卸载。
+- 仍需真机验证：翻转后可见性/吸附实际手感、后台和系统栏层级、首次内置 Ubuntu 自动解压与 chroot；API<30 反向横屏左侧导航栏边界仍为历史限制。**3D 全身手脚/骨骼未实现。**
 
 ## 最新进度 — 2026-12-23 07:30（内置 DeepSeek 大肥鱼）
 

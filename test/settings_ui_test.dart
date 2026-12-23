@@ -52,7 +52,14 @@ void main() {
     );
 
     for (final choice in ['亮色', '暗色', '自动']) {
-      await tester.tap(find.widgetWithText(ChoiceChip, choice));
+      final chip = find.widgetWithText(ChoiceChip, choice);
+      await tester.scrollUntilVisible(
+        chip,
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(chip);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     }
@@ -125,6 +132,78 @@ void main() {
       expect(find.text('权限管理'), findsNothing);
     },
   );
+
+  testWidgets('settings groups concise entries and hides long subtitles', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsScreen(
+          themeMode: ThemeMode.system,
+          onThemeModeChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('设置'), findsOneWidget);
+    expect(find.byTooltip('返回'), findsOneWidget);
+    expect(find.byTooltip('搜索设置'), findsOneWidget);
+    expect(find.text('在线模型'), findsNothing);
+    expect(find.text('悬浮桌宠'), findsNothing);
+    expect(find.text('语音输入与朗读'), findsNothing);
+    expect(find.text('渠道、自定义分组与默认模型'), findsNothing);
+    expect(find.text('名字、性格、称呼与长期记忆'), findsNothing);
+    expect(find.text('独立会话、历史内容和当前会话模型'), findsNothing);
+    for (final label in [
+      'AI',
+      '模型',
+      '人格与记忆',
+      '会话与历史',
+      '手机',
+      '权限管理',
+      '外观与声音',
+      '宠物',
+      '语音',
+      '主题',
+      '系统',
+      'Linux 环境',
+      '关于',
+    ]) {
+      await tester.scrollUntilVisible(
+        find.text(label),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text(label), findsOneWidget);
+    }
+  });
+
+  testWidgets('settings search keeps old entry names as aliases', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsScreen(
+          themeMode: ThemeMode.system,
+          onThemeModeChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('搜索设置'));
+    await tester.pumpAndSettle();
+    for (final (query, label) in [
+      ('在线模型', '模型'),
+      ('分组', '模型'),
+      ('悬浮桌宠', '宠物'),
+      ('语音输入与朗读', '语音'),
+      ('外观主题', '主题'),
+    ]) {
+      await tester.enterText(find.byType(TextField), query);
+      await tester.pumpAndSettle();
+      expect(find.text(label), findsOneWidget);
+    }
+  });
 
   testWidgets('narrow persona keeps field order and saves from rounded form', (
     tester,
