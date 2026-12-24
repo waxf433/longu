@@ -232,7 +232,7 @@ void main() {
     expect(env.freeBytes, 123);
     expect(env.projectCount, 2);
 
-    final support = ChrootSupportResult.fromMap({
+    final probe = {
       'status': 'granted',
       'command': 'su -c ...',
       'message': 'ok',
@@ -241,7 +241,13 @@ void main() {
       'chrootPath': '/system/bin/chroot',
       'mountPath': '/system/bin/mount',
       'umountPath': '/system/bin/umount',
+    };
+    expect(ChrootSupportResult.fromMap(probe).ready, isFalse);
+    final support = ChrootSupportResult.fromMap({
+      ...probe,
+      'mknodPath': '/system/bin/mknod',
     });
+    expect(support.mknodPath, '/system/bin/mknod');
     expect(support.status, ChrootSupportStatus.granted);
     expect(support.ready, isTrue);
 

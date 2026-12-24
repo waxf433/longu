@@ -359,7 +359,7 @@ class LinuxBridge(private val context: Context, messenger: BinaryMessenger) {
                 val message = when (status) {
                     "cancelled" -> "任务已取消。"
                     "unknown" -> "任务结果未知；不会自动重试。"
-                    "failed" -> "命令以非零退出码结束。"
+                    "failed" -> "Linux 任务失败，请查看标准错误。"
                     else -> ""
                 }
                 finishTask(id, status, exitCode, message)

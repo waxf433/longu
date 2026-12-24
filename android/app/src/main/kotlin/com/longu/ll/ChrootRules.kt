@@ -9,10 +9,9 @@ package com.longu.ll
 object ChrootRules {
     const val SUPPORT_COMMAND =
         "id -u; uname -m; echo \"CHROOT=\$(command -v chroot || true)\"; " +
-            "echo \"MOUNT=\$(command -v mount || true)\"; echo \"UMOUNT=\$(command -v umount || true)\""
-    const val SUPPORT_DISPLAY =
-        "su -c 'id -u; uname -m; echo \"CHROOT=\$(command -v chroot || true)\"; " +
-            "echo \"MOUNT=\$(command -v mount || true)\"; echo \"UMOUNT=\$(command -v umount || true)\"'"
+            "echo \"MOUNT=\$(command -v mount || true)\"; echo \"UMOUNT=\$(command -v umount || true)\"; " +
+            "echo \"MKNOD=\$(command -v mknod || true)\""
+    const val SUPPORT_DISPLAY = "su -c '$SUPPORT_COMMAND'"
     const val SUPPORT_TIMEOUT_MS = 60_000L
     const val MAX_COMMAND_LENGTH = 32_768
     const val MAX_OUTPUT_CHARS = 16_000
@@ -22,7 +21,7 @@ object ChrootRules {
     val MOUNTS: List<String> = listOf(
         "/proc（procfs，进程信息）",
         "/tmp（tmpfs，临时文件）",
-        "/dev/null、/dev/zero、/dev/random、/dev/urandom（单设备绑定）",
+        "/dev（临时 tmpfs，仅创建 null、zero、random、urandom 四个字符设备）",
         "/home/dragon/projects（绑定应用内部项目目录）",
     )
 
@@ -47,6 +46,7 @@ object ChrootRules {
         val chrootPath = values["CHROOT"]?.takeIf { it.isNotEmpty() }
         val mountPath = values["MOUNT"]?.takeIf { it.isNotEmpty() }
         val umountPath = values["UMOUNT"]?.takeIf { it.isNotEmpty() }
+        val mknodPath = values["MKNOD"]?.takeIf { it.isNotEmpty() }
         val output = truncate(listOf(out, err).filter { it.isNotEmpty() }.joinToString("\n"))
         val status = when {
             timedOut -> "timeout"
@@ -57,15 +57,15 @@ object ChrootRules {
             else -> "error"
         }
         val archOk = machine == "aarch64" || machine == "arm64"
-        val commandsOk = chrootPath != null && mountPath != null && umountPath != null
+        val commandsOk = chrootPath != null && mountPath != null && umountPath != null && mknodPath != null
         val message = when (status) {
             "timeout" -> "等待 Root 授权超时，结果未知；不会自动重试。"
             "denied" -> "su 未授权或检查命令失败。"
             "notRoot" -> "su 返回的 UID 不是 0，未获得 Root。"
             "granted" -> when {
-                archOk && commandsOk -> "Root、ARM64 与 chroot 所需命令均可用。"
+                archOk && commandsOk -> "Root、ARM64 与 chroot 所需命令均可用。尚未测试挂载或创建设备的权限。"
                 !archOk -> "Root 可用，但架构不是 ARM64（$machine），不能启动本项目的 Ubuntu ARM64 rootfs。"
-                else -> "Root 可用，但缺少 chroot、mount 或 umount 命令；请查看输出。"
+                else -> "Root 可用，但缺少 chroot、mount、umount 或 mknod 命令；请查看输出。"
             }
             else -> "无法解析 chroot 支持检查结果。"
         }
@@ -77,6 +77,7 @@ object ChrootRules {
             "chrootPath" to chrootPath,
             "mountPath" to mountPath,
             "umountPath" to umountPath,
+            "mknodPath" to mknodPath,
             "exitCode" to exitCode,
             "output" to output,
             "message" to message,
@@ -91,6 +92,7 @@ object ChrootRules {
         "chrootPath" to null,
         "mountPath" to null,
         "umountPath" to null,
+        "mknodPath" to null,
         "exitCode" to null,
         "output" to "",
         "message" to message,
@@ -132,6 +134,20 @@ object ChrootRules {
         return "cd ${quote(directory)} && exec /bin/sh -c ${quote(command)}"
     }
 
+    // Also clean up individual file binds left by builds up to #54. Never
+    // follow a replacement symlink out of the chroot's device directory.
+    private fun StringBuilder.appendCleanup() {
+        appendLine("  umount \"\$ROOTFS/home/dragon/projects\" 2>/dev/null || true")
+        appendLine("  if [ ! -L \"\$ROOTFS/dev\" ]; then")
+        appendLine("    for d in null zero random urandom; do")
+        appendLine("      [ -L \"\$ROOTFS/dev/\$d\" ] || umount \"\$ROOTFS/dev/\$d\" 2>/dev/null || true")
+        appendLine("    done")
+        appendLine("    umount \"\$ROOTFS/dev\" 2>/dev/null || true")
+        appendLine("  fi")
+        appendLine("  umount \"\$ROOTFS/tmp\" 2>/dev/null || true")
+        appendLine("  umount \"\$ROOTFS/proc\" 2>/dev/null || true")
+    }
+
     fun buildWrapper(
         rootfsPath: String,
         projectsPath: String,
@@ -151,23 +167,25 @@ object ChrootRules {
             appendLine("set -e")
             appendLine("ROOTFS=$rootfs")
             appendLine("PROJECTS=$projects")
+            appendLine("fail() { echo \"chroot 准备失败：\$1；未执行用户命令。\" >&2; exit 1; }")
+            appendLine("[ ! -L \"\$ROOTFS/dev\" ] || fail '/dev 为符号链接'")
+            appendLine("command -v mknod >/dev/null || fail '缺少 mknod'")
             appendLine("cleanup() {")
-            appendLine("  umount \"\$ROOTFS/home/dragon/projects\" 2>/dev/null || true")
-            appendLine("  for d in null zero random urandom; do umount \"\$ROOTFS/dev/\$d\" 2>/dev/null || true; done")
-            appendLine("  umount \"\$ROOTFS/tmp\" 2>/dev/null || true")
-            appendLine("  umount \"\$ROOTFS/proc\" 2>/dev/null || true")
+            appendCleanup()
             appendLine("}")
             appendLine("trap cleanup EXIT")
-            appendLine("umount \"\$ROOTFS/home/dragon/projects\" 2>/dev/null || true")
-            appendLine("for d in null zero random urandom; do umount \"\$ROOTFS/dev/\$d\" 2>/dev/null || true; done")
-            appendLine("umount \"\$ROOTFS/tmp\" 2>/dev/null || true")
-            appendLine("umount \"\$ROOTFS/proc\" 2>/dev/null || true")
-            appendLine("mkdir -p \"\$PROJECTS\"")
-            appendLine("mkdir -p \"\$ROOTFS/proc\" \"\$ROOTFS/tmp\" \"\$ROOTFS/dev\" \"\$ROOTFS/home/dragon/projects\"")
-            appendLine("mount -t proc proc \"\$ROOTFS/proc\"")
-            appendLine("mount -t tmpfs -o mode=1777,size=64m tmpfs \"\$ROOTFS/tmp\"")
-            appendLine("for d in null zero random urandom; do rm -f \"\$ROOTFS/dev/\$d\" 2>/dev/null || true; : > \"\$ROOTFS/dev/\$d\"; mount -o bind \"/dev/\$d\" \"\$ROOTFS/dev/\$d\"; done")
-            appendLine("mount -o bind \"\$PROJECTS\" \"\$ROOTFS/home/dragon/projects\"")
+            appendLine("cleanup")
+            appendLine("mkdir -p \"\$PROJECTS\" || fail '准备项目目录'")
+            appendLine("mkdir -p \"\$ROOTFS/proc\" \"\$ROOTFS/tmp\" \"\$ROOTFS/dev\" \"\$ROOTFS/home/dragon/projects\" || fail '准备挂载目录'")
+            appendLine("mount -t proc proc \"\$ROOTFS/proc\" || fail '挂载 /proc'")
+            appendLine("mount -t tmpfs -o mode=1777,size=64m tmpfs \"\$ROOTFS/tmp\" || fail '挂载 /tmp'")
+            // Android Toybox may treat character-device binds as loop images.
+            // Use a task-local tmpfs, not the host /dev or persistent nodes.
+            appendLine("mount -t tmpfs -o nosuid,noexec,dev,mode=0755,size=1m tmpfs \"\$ROOTFS/dev\" || fail '挂载 /dev tmpfs'")
+            for ((name, minor) in listOf("null" to 3, "zero" to 5, "random" to 8, "urandom" to 9)) {
+                appendLine("mknod -m 666 \"\$ROOTFS/dev/$name\" c 1 $minor || fail '创建 /dev/$name (mknod)'")
+            }
+            appendLine("mount -o bind \"\$PROJECTS\" \"\$ROOTFS/home/dragon/projects\" || fail '绑定项目目录'")
             appendLine("chroot \"\$ROOTFS\" /usr/bin/setpriv --reuid $appUid --regid $appGid --clear-groups --no-new-privs /usr/bin/env -i HOME=/home/dragon PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TERM=dumb LANG=C.UTF-8 /bin/sh -c $commandArgument")
         }
     }
@@ -175,10 +193,7 @@ object ChrootRules {
     fun cleanupWrapper(rootfsPath: String): String = buildString {
         appendLine("set -e")
         appendLine("ROOTFS=${quote(rootfsPath)}")
-        appendLine("umount \"\$ROOTFS/home/dragon/projects\" 2>/dev/null || true")
-        appendLine("for d in null zero random urandom; do umount \"\$ROOTFS/dev/\$d\" 2>/dev/null || true; done")
-        appendLine("umount \"\$ROOTFS/tmp\" 2>/dev/null || true")
-        appendLine("umount \"\$ROOTFS/proc\" 2>/dev/null || true")
+        appendCleanup()
         appendLine("true")
     }
 }

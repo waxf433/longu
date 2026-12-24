@@ -1,5 +1,46 @@
 # 重要技术决策
 
+## D-014：公开提交上游无声 2D 真帧并保留独立许可
+
+- 核对 `PC2005-cloud/dsh-pet` 固定提交 `41adc398ee51c7cd966e01f8d97a906c7a363199` 的 README：动画/提示词素材适用 CC BY-NC-SA 4.0，须署名、非商业、相同方式共享；社区二创角色原型为溟月（@上善无形）和 DeepSeek 鲸鱼娘造型（@ZipZipPipe）。仅使用仓库已有无声 GIF 预览，经脚本抽帧、透明裁切、统一 144×144、走路水平镜像并重编码无损 WebP，未运行上游代码、未取 WebM 音轨。
+- 用户于 2026-12-24 明确授权将素材公开提交并用于 GitHub CI 测试构建；`assets/pets/dafeiyu_motion/` 随代码保留在仓库。素材不按 MIT 许可，仓库公开不消除非商业限制；改编帧继续遵守 CC BY-NC-SA 4.0。静态回退保留，现有用户角色/角色库不被覆盖。内置加载器校验 manifest、路径、帧数、字节预算与 RIFF/WEBP 头，异常时回退；缓存用 manifest SHA-256 标记，首启物化到应用私有目录。来源、许可和逐动作修改说明随 `MOTION_NOTICE.txt`/`NOTICE` 保留。
+- 新动作只改变原生桌宠的帧播放与交互时长，不新增权限、任务执行或模型调用；working/celebrate 仍遵守任务状态可达、拖动/触摸优先与不补播。实际交付以 GitHub Android CI 固定签名测试 APK 为准；不安装或上传其他签名包。
+
+## D-013：宠物小窝优先呈现角色与陪伴
+
+- 用原宠物设置页、控制器与持久化重组视觉，加入不改变草稿及授权状态的组内跳转。角色库、导入预览确认、现有活动参数及学习开关均保留；待确认图片只预览，不把点击计为既有角色的互动。
+- 当时保留授权三视图并以原生变形反馈专注、成功与失败；后续按用户要求加入上游许可帧动画见 D-014。光环和触摸区域不随角色形变；任务动作仍让位拖动、触摸、息屏及关闭自由活动。不请求新权限或引入上游插件代码。
+
+## D-012：项目经验先做可撤销的本机书签
+
+- 只有固定 Git 检查的已完成成功任务（退出码 0）能显式记住。单独的本机偏好只保存最多 8 个规范相对路径，去重、不替换旧项目，不复制命令、日志、会话、凭据或授权。
+- 点击书签仍进入现有命令和挂载确认；不会批量、定时或自动运行，移除只删除快捷入口。Flutter 工具链、自动提炼经验、长程学习继续后置。
+
+## D-011：桌宠只观察任务状态，动作学习明确可控
+
+- 复用一个本机执行器与任务控制器。固定 Git 检查只面向可信工作区仓库，确认展示命令与挂载；遇到缺少 Git、异常目录或 Git filter 配置则明确停止，不自动安装、重试或外发。chroot 不作安全沙箱。
+- 桌宠桥只接收枚举，不传命令、工作目录或输出，光环状态变更不跟随每块日志刷新。成功轻跳仅在亮屏、静止、自由活动开启且未交互时，任务观察不会开启悬浮窗。
+- 动作学习默认关闭。只把明确互动折叠为三项有界衰减分数，轻微改变自主跳跃权重，不改拖动/主动玩耍，关闭会清分数。预设性格和本机互动学习不称作模型训练；不读对话、项目或通知。
+- 参考 [dsh-whale-pet](https://github.com/luweiyabo/dsh-whale-pet) 的事件反馈与视觉层级。其 [素材条款](https://github.com/luweiyabo/dsh-whale-pet/blob/main/ASSET-LICENSE.md) 独立于代码 MIT，当前只用龙骨已有 MIT 三视图；启动图标是原创几何龙形，不用上游插件标识。
+
+## D-010：桌宠与本机项目检查为主线，ACP 为可选后端（调研建议）
+
+- 第一版用现有 `LinuxGitCommands.status`、`LinuxTaskController` 与任务面板串起用户主动发起的项目检查，不另做执行器，不改默认聊天后端。桌宠消费同一真实任务状态，默认不发命令，非 Root 用户仍可使用陪伴功能。验收先看目标 Android 真机上 chroot 降权、停止与清理；区分成功、失败、已取消和结果未知。Flutter SDK 及离线依赖验证后再做 `analyze/test` 检查，不承诺完全离线安装；项目经验只保存用户确认的检查概要，不存原始输出，可查看、删除。
+- 从运行版本和已安装 `dsh-acp-app` README、`dsh-acp/src/index.ts` 与 `updates.ts` 确认：`dsh --profile acp` 原生提供 ACP v1、双向 stdio NDJSON、取消、会话关闭、列表与续接。输出来自已提交消息，不是原始模型 token；续接不重放历史，不能用来镜像 Harness 界面。`dsh-sdk-app` 是另一个 DSH 专用 JSON-RPC 入口，现阶段没有为私有功能另做适配的必要。
+- ACP 应使用独立的受控进程、profile 和持久目录。`dsh-base/cordis.patch.yml` 默认有宿主工具；客户端拒绝权限、空 MCP 列表和指定 cwd 都不是隔离。先做无工具、无凭据测试对端的传输验收，再验证真实引擎的控制面；不暴露未经认证的 stdio 转发，不继承 Web 凭据，不直接用默认 profile 接执行。内嵌 APK、复制插件市场、3D 角色均不列入下一阶段。
+
+## D-009：先用内存对端验证 ACP v1 文本会话
+
+- 依据 ACP v1 [初始化](https://agentclientprotocol.com/protocol/v1/initialization.md)、[会话建立](https://agentclientprotocol.com/protocol/v1/session-setup.md)、[对话与取消](https://agentclientprotocol.com/protocol/v1/prompt-turn.md)、[工具与权限](https://agentclientprotocol.com/protocol/v1/tool-calls.md)：单连接、单会话、单轮文本；停止只发一次通知，最终状态由原 prompt 回执确认，回执前接受最后一段文本。
+- 不声明文件、终端或认证能力，MCP 列表为空。只选择不重复 ID 的 `reject_once`，没有此选项即取消该轮；不把拒绝写成永久策略。错误、断线、超时后关闭专用通道，不继续会话或自动重放。只暴露分类错误，不记录原始对端错误。
+- 通道由调用方注入，本轮只有内存对端。协议拒绝不限制对端自身权限，`cwd` 也不是沙箱；实际进程、传输分帧、隔离、认证和逐次授权另行实现和验收。不连接现有聊天和任务工具。
+
+## D-008：用临时最小 /dev 替代字符设备到普通文件的绑定
+
+- #54 后用户报告 `mount: losetup failed`，源设备为 `/dev/null`。按 [Android Toybox mount 源码](https://android.googlesource.com/platform/external/toybox/+/refs/heads/main/toys/lsb/mount.c)，字符设备与普通文件不符合其自动 bind 条件，`--bind` 与 `-o bind` 仍经过相同的选项处理。具体 ROM 工具版本未知。
+- 在已确认的任务内挂载 1 MiB 的临时 `tmpfs`，设 `nosuid,noexec,dev`，用 [mknod](https://raw.githubusercontent.com/landley/toybox/master/toys/lsb/mknod.c) 创建四个固定字符设备。保留项目目录绑定、应用 UID 降权与退出清理；清理兼容旧版四个绑定点。不绑定宿主整个 `/dev`，不持久化设备，不切换安全策略或重放任务。
+- 只读探测只报告工具存在性，不证明系统允许挂载和创建设备。拒绝时保留标准错误并停止；未在目标手机运行修复版。
+
 ## D-007：Harness 分为外部主机和本地快捷指令两条路径
 
 - 核对本机 `@deepseek-ai/dsh` 0.3.0-rc.2 的 LICENSE / package.json：CLI MIT ©2026 DeepSeek，要求 Node `^24.22.3 || >=26.13.1`，再分发需附许可；不推断 DSH Go 客户端及第三方插件同许可。本轮不复制实现。

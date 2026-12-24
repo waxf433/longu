@@ -1,0 +1,832 @@
+{
+  "idle": [
+    {
+      "file": "idle-00.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-01.webp",
+      "durationMs": 340
+    },
+    {
+      "file": "idle-02.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-03.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-04.webp",
+      "durationMs": 340
+    },
+    {
+      "file": "idle-05.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-06.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-07.webp",
+      "durationMs": 340
+    },
+    {
+      "file": "idle-08.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-09.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-10.webp",
+      "durationMs": 340
+    },
+    {
+      "file": "idle-11.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-12.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-13.webp",
+      "durationMs": 340
+    },
+    {
+      "file": "idle-14.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-15.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-16.webp",
+      "durationMs": 340
+    },
+    {
+      "file": "idle-17.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-18.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-19.webp",
+      "durationMs": 340
+    },
+    {
+      "file": "idle-20.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-21.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-22.webp",
+      "durationMs": 340
+    },
+    {
+      "file": "idle-23.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-24.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-25.webp",
+      "durationMs": 340
+    },
+    {
+      "file": "idle-26.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-27.webp",
+      "durationMs": 330
+    },
+    {
+      "file": "idle-28.webp",
+      "durationMs": 340
+    },
+    {
+      "file": "idle-29.webp",
+      "durationMs": 330
+    }
+  ],
+  "walk": [
+    {
+      "file": "walk-00.webp",
+      "durationMs": 80
+    },
+    {
+      "file": "walk-01.webp",
+      "durationMs": 80
+    },
+    {
+      "file": "walk-02.webp",
+      "durationMs": 90
+    },
+    {
+      "file": "walk-03.webp",
+      "durationMs": 80
+    },
+    {
+      "file": "walk-04.webp",
+      "durationMs": 80
+    },
+    {
+      "file": "walk-05.webp",
+      "durationMs": 90
+    },
+    {
+      "file": "walk-06.webp",
+      "durationMs": 80
+    },
+    {
+      "file": "walk-07.webp",
+      "durationMs": 80
+    },
+    {
+      "file": "walk-08.webp",
+      "durationMs": 90
+    },
+    {
+      "file": "walk-09.webp",
+      "durationMs": 80
+    },
+    {
+      "file": "walk-10.webp",
+      "durationMs": 80
+    },
+    {
+      "file": "walk-11.webp",
+      "durationMs": 90
+    },
+    {
+      "file": "walk-12.webp",
+      "durationMs": 80
+    },
+    {
+      "file": "walk-13.webp",
+      "durationMs": 80
+    },
+    {
+      "file": "walk-14.webp",
+      "durationMs": 90
+    },
+    {
+      "file": "walk-15.webp",
+      "durationMs": 80
+    },
+    {
+      "file": "walk-16.webp",
+      "durationMs": 80
+    },
+    {
+      "file": "walk-17.webp",
+      "durationMs": 90
+    },
+    {
+      "file": "walk-18.webp",
+      "durationMs": 80
+    }
+  ],
+  "wave": [
+    {
+      "file": "wave-00.webp",
+      "durationMs": 112
+    },
+    {
+      "file": "wave-01.webp",
+      "durationMs": 116
+    },
+    {
+      "file": "wave-02.webp",
+      "durationMs": 112
+    },
+    {
+      "file": "wave-03.webp",
+      "durationMs": 112
+    },
+    {
+      "file": "wave-04.webp",
+      "durationMs": 116
+    },
+    {
+      "file": "wave-05.webp",
+      "durationMs": 112
+    },
+    {
+      "file": "wave-06.webp",
+      "durationMs": 112
+    },
+    {
+      "file": "wave-07.webp",
+      "durationMs": 116
+    },
+    {
+      "file": "wave-08.webp",
+      "durationMs": 112
+    },
+    {
+      "file": "wave-09.webp",
+      "durationMs": 112
+    },
+    {
+      "file": "wave-10.webp",
+      "durationMs": 116
+    },
+    {
+      "file": "wave-11.webp",
+      "durationMs": 112
+    },
+    {
+      "file": "wave-12.webp",
+      "durationMs": 112
+    },
+    {
+      "file": "wave-13.webp",
+      "durationMs": 116
+    },
+    {
+      "file": "wave-14.webp",
+      "durationMs": 112
+    },
+    {
+      "file": "wave-15.webp",
+      "durationMs": 112
+    },
+    {
+      "file": "wave-16.webp",
+      "durationMs": 116
+    },
+    {
+      "file": "wave-17.webp",
+      "durationMs": 112
+    },
+    {
+      "file": "wave-18.webp",
+      "durationMs": 112
+    },
+    {
+      "file": "wave-19.webp",
+      "durationMs": 116
+    },
+    {
+      "file": "wave-20.webp",
+      "durationMs": 54
+    }
+  ],
+  "feed": [
+    {
+      "file": "feed-00.webp",
+      "durationMs": 119
+    },
+    {
+      "file": "feed-01.webp",
+      "durationMs": 116
+    },
+    {
+      "file": "feed-02.webp",
+      "durationMs": 115
+    },
+    {
+      "file": "feed-03.webp",
+      "durationMs": 119
+    },
+    {
+      "file": "feed-04.webp",
+      "durationMs": 116
+    },
+    {
+      "file": "feed-05.webp",
+      "durationMs": 115
+    },
+    {
+      "file": "feed-06.webp",
+      "durationMs": 119
+    },
+    {
+      "file": "feed-07.webp",
+      "durationMs": 116
+    },
+    {
+      "file": "feed-08.webp",
+      "durationMs": 115
+    },
+    {
+      "file": "feed-09.webp",
+      "durationMs": 119
+    },
+    {
+      "file": "feed-10.webp",
+      "durationMs": 116
+    },
+    {
+      "file": "feed-11.webp",
+      "durationMs": 115
+    },
+    {
+      "file": "feed-12.webp",
+      "durationMs": 119
+    },
+    {
+      "file": "feed-13.webp",
+      "durationMs": 116
+    },
+    {
+      "file": "feed-14.webp",
+      "durationMs": 115
+    },
+    {
+      "file": "feed-15.webp",
+      "durationMs": 119
+    },
+    {
+      "file": "feed-16.webp",
+      "durationMs": 116
+    },
+    {
+      "file": "feed-17.webp",
+      "durationMs": 115
+    },
+    {
+      "file": "feed-18.webp",
+      "durationMs": 119
+    },
+    {
+      "file": "feed-19.webp",
+      "durationMs": 116
+    },
+    {
+      "file": "feed-20.webp",
+      "durationMs": 115
+    },
+    {
+      "file": "feed-21.webp",
+      "durationMs": 119
+    },
+    {
+      "file": "feed-22.webp",
+      "durationMs": 116
+    },
+    {
+      "file": "feed-23.webp",
+      "durationMs": 115
+    },
+    {
+      "file": "feed-24.webp",
+      "durationMs": 119
+    },
+    {
+      "file": "feed-25.webp",
+      "durationMs": 116
+    }
+  ],
+  "play": [
+    {
+      "file": "play-00.webp",
+      "durationMs": 126
+    },
+    {
+      "file": "play-01.webp",
+      "durationMs": 123
+    },
+    {
+      "file": "play-02.webp",
+      "durationMs": 126
+    },
+    {
+      "file": "play-03.webp",
+      "durationMs": 126
+    },
+    {
+      "file": "play-04.webp",
+      "durationMs": 123
+    },
+    {
+      "file": "play-05.webp",
+      "durationMs": 126
+    },
+    {
+      "file": "play-06.webp",
+      "durationMs": 126
+    },
+    {
+      "file": "play-07.webp",
+      "durationMs": 123
+    },
+    {
+      "file": "play-08.webp",
+      "durationMs": 126
+    },
+    {
+      "file": "play-09.webp",
+      "durationMs": 126
+    },
+    {
+      "file": "play-10.webp",
+      "durationMs": 123
+    },
+    {
+      "file": "play-11.webp",
+      "durationMs": 126
+    },
+    {
+      "file": "play-12.webp",
+      "durationMs": 126
+    },
+    {
+      "file": "play-13.webp",
+      "durationMs": 123
+    },
+    {
+      "file": "play-14.webp",
+      "durationMs": 126
+    },
+    {
+      "file": "play-15.webp",
+      "durationMs": 126
+    },
+    {
+      "file": "play-16.webp",
+      "durationMs": 123
+    },
+    {
+      "file": "play-17.webp",
+      "durationMs": 126
+    },
+    {
+      "file": "play-18.webp",
+      "durationMs": 126
+    },
+    {
+      "file": "play-19.webp",
+      "durationMs": 123
+    },
+    {
+      "file": "play-20.webp",
+      "durationMs": 126
+    },
+    {
+      "file": "play-21.webp",
+      "durationMs": 126
+    },
+    {
+      "file": "play-22.webp",
+      "durationMs": 123
+    }
+  ],
+  "stretch": [
+    {
+      "file": "stretch-00.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-01.webp",
+      "durationMs": 108
+    },
+    {
+      "file": "stretch-02.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-03.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-04.webp",
+      "durationMs": 108
+    },
+    {
+      "file": "stretch-05.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-06.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-07.webp",
+      "durationMs": 108
+    },
+    {
+      "file": "stretch-08.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-09.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-10.webp",
+      "durationMs": 108
+    },
+    {
+      "file": "stretch-11.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-12.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-13.webp",
+      "durationMs": 108
+    },
+    {
+      "file": "stretch-14.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-15.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-16.webp",
+      "durationMs": 108
+    },
+    {
+      "file": "stretch-17.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-18.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-19.webp",
+      "durationMs": 108
+    },
+    {
+      "file": "stretch-20.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-21.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-22.webp",
+      "durationMs": 108
+    },
+    {
+      "file": "stretch-23.webp",
+      "durationMs": 106
+    },
+    {
+      "file": "stretch-24.webp",
+      "durationMs": 106
+    }
+  ],
+  "drag": [
+    {
+      "file": "drag-00.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "drag-01.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "drag-02.webp",
+      "durationMs": 160
+    },
+    {
+      "file": "drag-03.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "drag-04.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "drag-05.webp",
+      "durationMs": 160
+    },
+    {
+      "file": "drag-06.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "drag-07.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "drag-08.webp",
+      "durationMs": 160
+    },
+    {
+      "file": "drag-09.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "drag-10.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "drag-11.webp",
+      "durationMs": 160
+    },
+    {
+      "file": "drag-12.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "drag-13.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "drag-14.webp",
+      "durationMs": 160
+    }
+  ],
+  "working": [
+    {
+      "file": "working-00.webp",
+      "durationMs": 160
+    },
+    {
+      "file": "working-01.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "working-02.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "working-03.webp",
+      "durationMs": 160
+    },
+    {
+      "file": "working-04.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "working-05.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "working-06.webp",
+      "durationMs": 160
+    },
+    {
+      "file": "working-07.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "working-08.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "working-09.webp",
+      "durationMs": 160
+    },
+    {
+      "file": "working-10.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "working-11.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "working-12.webp",
+      "durationMs": 160
+    },
+    {
+      "file": "working-13.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "working-14.webp",
+      "durationMs": 170
+    },
+    {
+      "file": "working-15.webp",
+      "durationMs": 160
+    },
+    {
+      "file": "working-16.webp",
+      "durationMs": 90
+    }
+  ],
+  "celebrate": [
+    {
+      "file": "celebrate-00.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-01.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-02.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-03.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-04.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-05.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-06.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-07.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-08.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-09.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-10.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-11.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-12.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-13.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-14.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-15.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-16.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-17.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-18.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-19.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-20.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-21.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-22.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-23.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-24.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-25.webp",
+      "durationMs": 75
+    },
+    {
+      "file": "celebrate-26.webp",
+      "durationMs": 75
+    }
+  ]
+}

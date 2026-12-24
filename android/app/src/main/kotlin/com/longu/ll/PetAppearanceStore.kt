@@ -1,6 +1,7 @@
 package com.longu.ll
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import java.io.File
@@ -9,11 +10,17 @@ import java.io.FileOutputStream
 /** Persists the pet's appearance and counters in the app's private storage. */
 object PetAppearanceStore {
     private const val PREFS = "pet_appearance"
+    private const val LEARNING_PREFS = "pet_interaction_learning"
+    private const val LEARNING_ENABLED = "enabled"
+    private const val LEARNING_PET = "petScore"
+    private const val LEARNING_PLAY = "playScore"
+    private const val LEARNING_FEED = "feedScore"
     private const val IMAGE_FILE = "pet_custom.png"
     private const val DEFAULT_SIZE = 80
     private const val MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
     private val lock = Any()
+    private var learningWriteFailed = false
 
     fun state(context: Context, enabled: Boolean): Map<String, Any?> = synchronized(lock) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -24,6 +31,7 @@ object PetAppearanceStore {
                 (prefs.getBoolean("useDefaultImage", false) || !customImageFile(context).isFile)),
             "imageBytes" to loadImageBytes(context),
             "petPack" to PetPackStore.active(context)?.metadata(),
+            "builtinMotion" to BuiltinPetStore.hasMotion(context),
             "size" to prefs.getInt("size", DEFAULT_SIZE).coerceIn(48, 128),
             "fit" to normalizeFit(prefs.getString("fit", "contain")),
             "longPressMenu" to prefs.getBoolean("longPressMenu", false),
@@ -87,6 +95,22 @@ object PetAppearanceStore {
             .apply()
     }
 
+    internal fun learning(context: Context): PetInteractionLearning = synchronized(lock) {
+        readLearning(learningPrefs(context))
+    }
+
+    fun learningState(context: Context): Map<String, Any> = learning(context).state()
+
+    fun setLearningEnabled(context: Context, enabled: Boolean): Map<String, Any> = synchronized(lock) {
+        val prefs = learningPrefs(context)
+        saveLearningControl(prefs, readLearning(prefs).withEnabled(enabled))
+    }
+
+    fun resetLearning(context: Context): Map<String, Any> = synchronized(lock) {
+        val prefs = learningPrefs(context)
+        saveLearningControl(prefs, readLearning(prefs).reset())
+    }
+
     fun interact(context: Context, action: String): Map<String, Any?> = synchronized(lock) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val editor = prefs.edit()
@@ -103,7 +127,52 @@ object PetAppearanceStore {
             else -> throw IllegalArgumentException("Unknown pet action")
         }
         editor.putString("message", message).apply()
+        val learningPrefs = learningPrefs(context)
+        val previous = readLearning(learningPrefs)
+        val next = previous.record(action)
+        if (next !== previous) learningPrefs.edit().writeScores(next).apply()
         state(context, FloatingPetService.isRunning)
+    }
+
+    private fun learningPrefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(LEARNING_PREFS, Context.MODE_PRIVATE)
+
+    private fun readLearning(prefs: SharedPreferences): PetInteractionLearning {
+        val enabled = !learningWriteFailed && try {
+            prefs.getBoolean(LEARNING_ENABLED, false)
+        } catch (_: ClassCastException) {
+            false
+        }
+        if (!enabled) return PetInteractionLearning.restore(false)
+        return try {
+            PetInteractionLearning.restore(true, prefs.getInt(LEARNING_PET, 0),
+                prefs.getInt(LEARNING_PLAY, 0), prefs.getInt(LEARNING_FEED, 0))
+        } catch (_: ClassCastException) {
+            PetInteractionLearning.restore(true)
+        }
+    }
+
+    private fun saveLearningControl(prefs: SharedPreferences, learning: PetInteractionLearning): Map<String, Any> {
+        val editor = prefs.edit().writeScores(learning)
+        if (learning.enabled) editor.putBoolean(LEARNING_ENABLED, true) else editor.remove(LEARNING_ENABLED)
+        // commit() orders this after prior score writes and only acknowledges durable changes.
+        // A failed commit can still have changed Android's in-memory preferences; fail closed.
+        learningWriteFailed = true
+        check(editor.commit()) { "Could not save pet learning settings" }
+        learningWriteFailed = false
+        return learning.state()
+    }
+
+    private fun SharedPreferences.Editor.writeScores(learning: PetInteractionLearning): SharedPreferences.Editor = apply {
+        if (learning.hasLearned) {
+            putInt(LEARNING_PET, learning.petScore)
+            putInt(LEARNING_PLAY, learning.playScore)
+            putInt(LEARNING_FEED, learning.feedScore)
+        } else {
+            remove(LEARNING_PET)
+            remove(LEARNING_PLAY)
+            remove(LEARNING_FEED)
+        }
     }
 
     private fun normalizeFit(fit: String?): String = if (fit == "cover") "cover" else "contain"

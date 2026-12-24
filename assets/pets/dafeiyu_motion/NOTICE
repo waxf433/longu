@@ -1,0 +1,65 @@
+大肥鱼 / Whale maid — Dragonbone local motion test artwork
+
+Source animation: PC2005-cloud / dsh-pet — https://github.com/PC2005-cloud/dsh-pet
+Pinned source commit: 41adc398ee51c7cd966e01f8d97a906c7a363199
+Preview directory: https://github.com/PC2005-cloud/dsh-pet/tree/41adc398ee51c7cd966e01f8d97a906c7a363199/dsh-pet/assets/preview
+Upstream license and credits: https://github.com/PC2005-cloud/dsh-pet/blob/41adc398ee51c7cd966e01f8d97a906c7a363199/README.md#许可
+
+Original character 溟月 by @上善无形 — https://space.bilibili.com/4456176
+DeepSeek whale maid design by @ZipZipPipe — https://space.bilibili.com/4168597
+Original character license statement: https://www.bilibili.com/opus/1247156596114456581
+This is community fan art, not an official DeepSeek character or product. No
+affiliation with or endorsement by DeepSeek or the upstream creators is implied.
+
+The art in this folder, including modified frames, is CC BY-NC-SA 4.0
+(Attribution–NonCommercial–ShareAlike 4.0 International), not the project's or
+the upstream code's software license. Retain attribution and the source link,
+credit modifications and share adaptations under the same terms for
+noncommercial use. License text and warranty disclaimer:
+https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+
+Dragonbone includes these assets in a public open-source application repository
+and its CI test builds with attribution. The art is not relicensed as MIT and
+must not be used commercially. The repository and derivative asset files remain
+subject to CC BY-NC-SA 4.0; this permission does not grant commercial rights.
+Only silent GIF previews were used; no audio, video, or upstream code is included.
+
+Modifications by Dragonbone: composite GIF frames with Pillow, retain the sampled
+frame indices below, crop all 220×124 originals to XYXY (44, -5, 176, 127) with
+transparent padding, mirror walk only from left- to right-facing, then Lanczos
+resize the shared square to 144×144. This preserves consistent size and floor
+position, including the source's real jumps. Save optimized lossless RGBA WebP
+frames (quality=100, method=6, exact=true). Assign skipped frame hold times to
+the preceding retained frame, proportionally scale the complete elapsed
+timeline as below and round frame boundaries to milliseconds. poster.webp is
+a byte-for-byte copy of the first idle frame. No new poses were generated.
+
+Actions — source names and SHA-256, source indices [start, end), stride,
+time scale and resulting total milliseconds:
+- idle: daiji-huxi-xiuxian.gif
+  ab23562dafea476fd136909e4405b90150c7e9434a9e9d2ed4cb73d9f33ddce9
+  [0, 120), stride 4, 100%, 10000 ms
+- walk: pangxie-zoulu.gif
+  224fdf6076f8aec14fdaab894d2d179d91bdda2ac5d78af5ae86d438d085e096
+  [62, 81), stride 1, 100%, 1580 ms
+- wave: dianji-huiying-yuanqi-huishou.gif
+  36daf6048b3038504d7dbe413545ad08f518cd723d2e1a7e828861818694975b
+  [24, 106), stride 4, 34%, 2322 ms
+- feed: chi-baifan.gif
+  bb0a0f528c2e86d40c1260342dd4f780bfdd1612c56d2092852813b078b16bd4
+  [16, 120), stride 4, 35%, 3035 ms
+- play: yuandi-zhuanxin-wan-mofang.gif
+  4c4c22c191dc9a0e4f32d99c8d6a54a11d9a0457650d4ab09b8a0ebfaf709abc
+  [0, 115), stride 5, 30%, 2874 ms
+- stretch: chaoda-shenlanyao.gif
+  8b051919ba7edf4cfda7a0e8160c2a17fc5061e91f65d74e8f236b336e70f784
+  [12, 112), stride 4, 32%, 2666 ms
+- drag: beishubiao-tuozhuai-xuankong-fankui.gif
+  0bb3db0356490ae264d5278b977c432099b8d5e253e59bcd69e1fee313230caf
+  [19, 49), stride 2, 100%, 2500 ms
+- working: gongzuozhuangtai-manglu-dianan.gif
+  bab6cb7eff739bac96e8e593b34b842270a5252ae631c0912bb23ab47ebb9a47
+  [53, 86), stride 2, 100%, 2750 ms
+- celebrate: gongzuozhuangtai-queyue-qingzhu.gif
+  59232775c660091beb5cbe8d8d3381ac04515291caf25ce93313c0fe85989173
+  [14, 95), stride 3, 30%, 2025 ms

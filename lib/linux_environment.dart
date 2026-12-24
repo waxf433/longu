@@ -58,12 +58,13 @@ const linuxRootfsInstallMarginBytes = 256 * 1024 * 1024;
 /// ChrootRules.SUPPORT_DISPLAY string.
 const linuxChrootSupportCommand =
     "su -c 'id -u; uname -m; echo \"CHROOT=\$(command -v chroot || true)\"; "
-    "echo \"MOUNT=\$(command -v mount || true)\"; echo \"UMOUNT=\$(command -v umount || true)\"'";
+    "echo \"MOUNT=\$(command -v mount || true)\"; echo \"UMOUNT=\$(command -v umount || true)\"; "
+    "echo \"MKNOD=\$(command -v mknod || true)\"'";
 
 const linuxChrootMounts = [
   '/proc（procfs，进程信息）',
   '/tmp（tmpfs，临时文件）',
-  '/dev/null、/dev/zero、/dev/random、/dev/urandom（单设备绑定）',
+  '/dev（临时 tmpfs，仅创建 null、zero、random、urandom 四个字符设备）',
   '/home/dragon/projects（绑定应用内部项目目录）',
 ];
 
@@ -203,6 +204,7 @@ class ChrootSupportResult {
     this.chrootPath,
     this.mountPath,
     this.umountPath,
+    this.mknodPath,
     this.exitCode,
     this.output = '',
   });
@@ -215,13 +217,18 @@ class ChrootSupportResult {
   final String? chrootPath;
   final String? mountPath;
   final String? umountPath;
+  final String? mknodPath;
   final int? exitCode;
   final String output;
 
   bool get granted => status == ChrootSupportStatus.granted;
   bool get arm64 => machine == 'aarch64' || machine == 'arm64';
-  bool get commandsAvailable =>
-      chrootPath != null && mountPath != null && umountPath != null;
+  bool get commandsAvailable => [
+    chrootPath,
+    mountPath,
+    umountPath,
+    mknodPath,
+  ].every((path) => path != null && path.trim().isNotEmpty);
   bool get ready => granted && arm64 && commandsAvailable;
 
   factory ChrootSupportResult.fromMap(Map<dynamic, dynamic> map) =>
@@ -234,6 +241,7 @@ class ChrootSupportResult {
         chrootPath: map['chrootPath'] as String?,
         mountPath: map['mountPath'] as String?,
         umountPath: map['umountPath'] as String?,
+        mknodPath: map['mknodPath'] as String?,
         exitCode: (map['exitCode'] as num?)?.toInt(),
         output: map['output'] as String? ?? '',
       );

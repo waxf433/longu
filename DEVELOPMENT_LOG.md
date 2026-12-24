@@ -1,7 +1,53 @@
 # Dragonbone 长期开发日志
 
+## 2026-12-24 — 灵动大肥鱼公开移植与 CI 测试包
+
+- 按用户明确确认，将 `PC2005-cloud/dsh-pet` 固定提交 `41adc398ee51c7cd966e01f8d97a906c7a363199` 的无声 GIF 预览派生为 9 类、203 帧无损 RGBA WebP，共 2,958,013 字节。素材置于 `assets/pets/dafeiyu_motion/` 并随 Flutter assets 资源清单打包；动作接到内置原生宠物的呼吸、走路、摸摸、进食、玩耍、伸懒腰、拖拽、工作与庆祝流程。原三视图回退、用户导入角色和授权不变。未引入上游代码、WebM/音频或新权限。
+- 随附上游与角色来源、CC BY-NC-SA 4.0 非商业/相同方式共享许可、逐动作源 GIF/哈希/抽帧信息与转换方法；更新 `README.md`、D-014 与用户可见许可入口，删除“仅本地”旧措辞。用户授权公开提交这些派生素材并推送 GitHub CI 测试构建。
+- Flutter 定向测试 46 项通过；随后全量分析与 Flutter 测试 360 项通过；纯 JVM 桌宠 168 项及 SDK35 全量 Kotlin 直接类型检查通过。`git diff --check` 通过。本地隔离 APK 因 SDK35/36 许可与 build-tools 检测失败，未生成 APK；改用 `.github/workflows/android.yml` 既有同签名 CI，须等推送后实查 run 和 artifact。没有提交其他签名 APK、没有安装或改动用户手机。
+
+## 2026-12-24 — 宠物小窝与桌宠任务演出
+
+- 按用户要求优先桌宠。保留 `main` / `427925d` 上全部既有本机改动。宠物设置改为「宠物小窝」，提供原角色预览、悬浮开关与常用互动、快捷滚动分组；原导入、角色库、外观与学习逻辑保留。未导入上游插件代码、WebM 或音频，无安装、提交或推送。
+- 指定 Flutter SDK：宠物设置与学习定向 42 项通过；格式、`flutter analyze --no-pub`、`flutter test --no-pub -r expanded`（358 项）及差异检查通过。首轮 5 项失败源于测试点击旧位置与导航命中，按新布局修正。深色预览由 Flutter 测试渲染，加载系统中文字库、原图和 Material 图标后检查；互动样本不是真机数据。
+- 桌宠任务演出只改角色形变，保留真实状态光环、固定触摸区域和既有物理。运行时待自然停稳后专注，不为稳态持续绘帧；成功轻跳，失败轻缩，取消与未知只显示原光环。`bash android/app/src/test/run-pet-pack-tests.sh .artifacts/dragonbone-sprout-directional.zip` 最终 168 项通过；`K2JVMCompiler -jvm-target 17` 配合 Android 35、Flutter embedding、Lifecycle 与 Shizuku 类型检查全量原生 Kotlin 通过，首轮 SDK 路径错误已修正。仍待真机确认动画手感、触摸与悬浮窗生命周期。
+
+## 2026-12-24 — 可撤销的本机项目书签
+
+- 复核 `main` / `427925d`，保留已有 Git、桌宠、ACP 与 chroot 修改。固定 Git 检查以退出码 0 完成后，展开历史可按需「记住项目」；最多 8 个相对路径，重查仍预览并确认，移除不改项目及历史。书签独立存储，不复制输出或授权，不自动运行或外发。见 D-012。
+- `flutter test --no-pub -r expanded test/project_check_bookmarks_test.dart test/task_activity_test.dart` 18 项通过；最终 `flutter analyze --no-pub` 无问题，`flutter test --no-pub -r expanded` 357 项通过，`flutter build web --no-pub` 和 `git diff --check` 通过。首轮测试发现两处书签加载/保存未到达，修正队列屏障；首轮静态检查两处花括号提示已修。未打 Android 新包、未运行真机、未提交或推送。
+
+## 2026-12-24 — 本机任务与大肥鱼联动首版
+
+- `main` / `427925d`，保留原有 chroot、ACP 与工作区缓存。完善固定 Git 项目检查与确认、缺 Git 提示、停止和历史复用；不运行原始插件程序、不自动安装。归档目录检查确认 Ubuntu Base 不含 Git；本机尚未实际运行手机 chroot 或执行 Git 工作流。
+- 新增桌宠状态通道与只读悬浮光环、成功时有条件跳动，以及 opt-in 三项衰减动作偏好（可清除或关闭）。采用已有大肥鱼三视图并更新首页标识、任务入口图标和 Android 8.0+ 独立形状的自适应启动图标。不用上游另有授权的动画或标志，不读聊天、不训练模型或启用自主命令。
+- `flutter analyze --no-pub` 无问题，定向命令覆盖任务入口、学习卡与反馈桥 16 项，`flutter test --no-pub -r expanded` 全量 351 项通过；`bash android/app/src/test/run-pet-pack-tests.sh .artifacts/dragonbone-sprout-directional.zip` 通过 162 项。`K2JVMCompiler -jvm-target 17` 用 Android 35、SDK 对应 Flutter embedding、Lifecycle 与 Shizuku 类库直接类型检查通过；SDK35 AAPT2 资源编译/链接、`git diff --check` 通过。未跑完整 Android 构建或真机、未提交推送安装。首轮 Dart 缺桥模拟、空返回警告与 Android 类型检查缺依赖已在批次记录留档。
+
+## 2026-12-24 — 本机 Git 项目检查首版
+
+- 保留 `427925d` 之后的 chroot 修复及 ACP 草稿。从「任务与工具记录」可输入项目相对路径，确认完整命令、目录及挂载说明后，通过同一 Linux 任务控制器检查 Git 状态、显示退出码/历史与停止入口。只接受含真实 `.git` 目录的普通仓库根，略过子模块；不自动构建、推送或发送结果。外部工具、Android Root 和真机均未调用。
+- 指定 Flutter SDK 执行格式检查、`flutter analyze --no-pub`、`flutter test --no-pub -r expanded`（344 项）与 `flutter build web --no-pub`，均通过；`git diff --check` 通过。面板定向 9 项；首轮测试在 `Finder.single` 处编译失败，修正后复验。未打包、安装、提交或推送。工作区后续并行的桌宠反馈和图标草稿不是本次 Git 检查的完成凭据。
+
+## 2026-12-24 — 产品方向与候选引擎调研
+
+- `git rev-parse --short HEAD` 为 `427925d`。用 Runtime 版本查询及安装包解析核对 DSH 0.3.0-rc.2；读 ACP profile、stdio 协议与更新源码和 base 工具默认配置。证实 ACP 原生支持及其边界；建议先做桌宠和本机 Git 检查闭环，Harness 只作为可选后端，详见 D-010。
+- 只更新开发交接；未启动或连接真实引擎，未执行 Root 或真机操作，未改变代码、运行配置或发布状态。
+
+## 2026-12-24 — ACP v1 离线会话验证（本地）
+
+- 依根目录规则和 `docs/dev/` 交接复核 Git 与源码：`main` 和本地 `origin/main` 引用均为 `427925d`，保留原有 chroot 修复及 `.artifacts/`。确认 `LinuxBridge.kt` 的单次命令启动后关闭 stdin，不能当作双向协议通道。
+- 新增 `lib/acp_session.dart` 与 `test/acp_session_test.dart`：使用注入的内存通道验证 ACP v1 文本会话、权限拒绝、停止回执前的文本、断线和超时不重放、销毁及错误归类。未启动或认证引擎，不连接产品聊天、不开放工具。协议拒绝不能取代引擎隔离。记录 D-009 及传输层验证的下一步。
+- 指定 Flutter SDK 的 `dart format --output=none --set-exit-if-changed` 通过；`flutter test --no-pub -r expanded test/acp_session_test.dart` 17 项通过；`flutter analyze --no-pub` 无问题；`flutter test --no-pub -r expanded` 341 项通过；`git diff --check` 通过。未运行 Android 构建或真机测试，未提交、推送或安装。
+
+## 2026-12-23 21:41 — 修复 #54 后反馈的 chroot 启动错误（本地）
+
+- `ChrootRules.kt` 不再绑定宿主字符设备至普通文件，改用独立临时 `/dev` 和四个固定字符设备。检查 mknod，保留项目绑定和降权，启动、退出和手动清理兼容旧版。`LinuxBridge.kt` 不再把准备失败描述为用户命令失败。更新 Flutter 支持检查、挂载与清理确认、说明与回归。
+- `ChrootRulesTest` 新断言在旧版上 12 项中 5 项失败；改造后 12 项通过，再补工具缺失和命令失败不重放。缓存 `K2JVMCompiler -jvm-target 17` 搭配 Android 35 平台库编译规则、安装器，`JUnitCore` 运行 chroot、root、归档、硬链接和主机测试共 40 项通过，两处既有形参命名警告。`flutter analyze --no-pub` 无问题，定向 34 项及 `flutter test --no-pub -r expanded` 全量 324 项通过。
+- 模拟使用 shell 函数，不代表真机允许 tmpfs、mknod 或实际降权。未执行用户手机 Root 操作，未提交本次修复、未构建新包；需另获推送授权后实测。
+
 ## 2026-12-23 19:37 — 用户授权推送构建
 
+- `git push origin HEAD:refs/heads/main` 推送 `427925d`，`gh run watch` 确认 Android #54 首次构建成功。`gh run download`、`apksigner verify`、`aapt dump`、`unzip -t` 及归档哈希复核通过，`com.longu.ll` / `1.0.0-test.54.1` (54001)，APK SHA-256 `824f235d8f7b6169c6026a4bd79acba4215aeda0e334ee4f07e9d183ae0a893f`；下载目录副本复核一致。未自动安装。后续收到运行时挂载失败截图，构建成功不代表真机 chroot 成功。
 - 核对 `git status -sb`、`git ls-remote origin refs/heads/main` 与最近 Android CI，基线 `main` / `5850657`，#53 成功。本次将上一批已验证代码、测试、交接记录一并提交，排除 `.artifacts/`。按现有 push 工作流生成固定签名测试版；不触发第二次手动构建，不自动安装。实际验收结果待 CI 返回。
 
 ## 最新进度 — 2026-12-23 19:32（接手复核、Ubuntu 失败交接、Harness 第一批）

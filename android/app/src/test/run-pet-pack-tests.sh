@@ -24,12 +24,15 @@ java -cp "$KOTLIN_COMPILER_LIB/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
   "$sources/PetPackRules.kt" "$sources/PetPackArchive.kt" "$sources/PetPackShimeji.kt" "$sources/PetPackPreviewPlan.kt" "$sources/PetPackLibrary.kt" \
   "$sources/PetPackDafeiyu.kt" "$sources/PetPackCodex.kt" "$sources/PetSpriteTransform.kt" \
   "$sources/PetAnimationClock.kt" "$sources/PetMotionEngine.kt" "$sources/PetFramePacer.kt" "$sources/PetFrameLayout.kt" "$sources/PetDirectionalFrames.kt" \
+  "$sources/PetInteractionLearning.kt" "$sources/PetTaskReaction.kt" \
   "$tests/PetPackArchiveTest.kt" "$tests/PetPackShimejiTest.kt" "$tests/PetPackPreviewPlanTest.kt" "$tests/PetPackLibraryTest.kt" \
   "$tests/PetPackDafeiyuTest.kt" "$tests/PetPackCodexTest.kt" "$tests/PetPackCodexArchiveTest.kt" "$tests/PetSpriteTransformTest.kt" \
-  "$tests/PetAnimationClockTest.kt" "$tests/PetMotionEngineTest.kt" "$tests/PetFramePacerTest.kt" "$tests/PetFrameLayoutTest.kt" "$tests/PetDirectionalFramesTest.kt"
+  "$tests/PetAnimationClockTest.kt" "$tests/PetMotionEngineTest.kt" "$tests/PetFramePacerTest.kt" "$tests/PetFrameLayoutTest.kt" "$tests/PetDirectionalFramesTest.kt" \
+  "$tests/PetInteractionLearningTest.kt" "$tests/PetTaskReactionTest.kt"
 properties=()
 if [[ -n "${1:-}" ]]; then properties+=("-Dpet.shimeji.sample=$1"); fi
 java "${properties[@]}" -cp "$output:android/app/src/test/resources:$classpath" org.junit.runner.JUnitCore \
   com.longu.ll.PetPackArchiveTest com.longu.ll.PetPackShimejiTest com.longu.ll.PetPackPreviewPlanTest com.longu.ll.PetPackLibraryTest \
   com.longu.ll.PetPackDafeiyuTest com.longu.ll.PetPackCodexTest com.longu.ll.PetPackCodexArchiveTest com.longu.ll.PetSpriteTransformTest \
-  com.longu.ll.PetAnimationClockTest com.longu.ll.PetMotionEngineTest com.longu.ll.PetFramePacerTest com.longu.ll.PetFrameLayoutTest com.longu.ll.PetDirectionalFramesTest
+  com.longu.ll.PetAnimationClockTest com.longu.ll.PetMotionEngineTest com.longu.ll.PetFramePacerTest com.longu.ll.PetFrameLayoutTest com.longu.ll.PetDirectionalFramesTest \
+  com.longu.ll.PetInteractionLearningTest com.longu.ll.PetTaskReactionTest

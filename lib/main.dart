@@ -54,6 +54,9 @@ void main() {
     yield LicenseEntryWithLineBreaks([
       '大肥鱼桌宠 · 1190fasheqi/dafeiyu-pet',
     ], await rootBundle.loadString('assets/pets/dafeiyu/LICENSE'));
+    yield LicenseEntryWithLineBreaks([
+      '大肥鱼灵动动作 · PC2005-cloud/dsh-pet',
+    ], await rootBundle.loadString('assets/pets/dafeiyu/MOTION_NOTICE.txt'));
   });
   runApp(const DragonboneApp());
 }
@@ -1953,10 +1956,21 @@ class _ChatScreenState extends State<ChatScreen>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.auto_awesome_outlined,
-              color: theme.colorScheme.primary,
-              size: 36,
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: theme.colorScheme.primaryContainer,
+                borderRadius: BorderRadius.circular(23),
+                border: Border.all(color: theme.colorScheme.outlineVariant),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(5),
+                child: Image.asset(
+                  'assets/pets/dafeiyu/front.png',
+                  width: 56,
+                  height: 56,
+                  excludeFromSemantics: true,
+                ),
+              ),
             ),
             const SizedBox(height: 12),
             Text(
@@ -1976,7 +1990,7 @@ class _ChatScreenState extends State<ChatScreen>
                   onPressed: () => widget.homePanel!(true),
                 ),
                 ActionChip(
-                  avatar: const Icon(Icons.checklist_rounded),
+                  avatar: const Icon(Icons.terminal_rounded),
                   label: const Text('查看任务'),
                   onPressed: _openTasks,
                 ),

@@ -14,6 +14,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -30,6 +31,7 @@ import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.WindowInsets
 import android.util.DisplayMetrics
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -39,6 +41,7 @@ import android.widget.Toast
 class FloatingPetService : Service() {
     private lateinit var windowManager: WindowManager
     private val handler = Handler(Looper.getMainLooper())
+    private var petWindow: FrameLayout? = null
     private var petView: ImageView? = null
     private var petParams: WindowManager.LayoutParams? = null
     private var menuView: View? = null
@@ -68,6 +71,15 @@ class FloatingPetService : Service() {
     private var draggingPet = false
     private var interactionAction = ""
     private var interactionUntil = 0L
+    private var activeAnimations: Map<String, List<PetPackStore.Frame>> = emptyMap()
+    private var taskAction = ""
+    private var taskActionUntil = 0L
+    private var interactionPulseAt = -1L
+    private var interactionScale = 1f
+    private var taskStatus: String? = null
+    private val taskReaction = PetTaskReaction()
+    private val clearTaskStatus = Runnable { onTaskStatus(null) }
+    private var baseTransform = PetSpriteTransform.of(0, 0, 1f, 0f)
     private var displayArea = 0 to 0
     private var displayLeft = 0
 
@@ -83,7 +95,7 @@ class FloatingPetService : Service() {
             if (destroyed || petView == null) return
             val now = SystemClock.uptimeMillis()
             if (!overlayAllowed()) { stopSafely(); return }
-            if (canMove() && motion.resting) {
+            if (canWakeResting()) {
                 if (idleSince != 0L) motion.wakeResting((now - idleSince) / 1000.0)
                 idleSince = now
             } else idleSince = 0L
@@ -95,16 +107,23 @@ class FloatingPetService : Service() {
 
     private val frame = Choreographer.FrameCallback { time ->
         framePosted = false
-        if (!destroyed && canMove() && !motion.resting) {
+        val moving = canMove() && !motion.resting
+        if (!destroyed && (moving || taskReaction.animating || interactionPulseAt >= 0L)) {
             pacer.configure(frameRate, displayHz())
             pacer.frame(time)?.let { dt ->
-                motion.advance(dt)
-                copyMotion()
-                renderMotion()
-                updateAnimation(SystemClock.uptimeMillis())
+                val now = SystemClock.uptimeMillis()
+                if (moving) {
+                    motion.advance(dt)
+                    copyMotion()
+                }
+                val changed = updateSpritePose(now)
+                if (moving) {
+                    renderMotion()
+                    updateAnimation(now)
+                } else if (changed) renderSprite()
             }
         }
-        syncFrames()
+        scheduleFrames()
     }
 
     override fun onCreate() {
@@ -179,7 +198,10 @@ class FloatingPetService : Service() {
         val size = dp(state["size"] as? Int ?: 80)
         val view = ImageView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
-            contentDescription = "龙骨宠物：单击摸摸，双击玩耍"
+        }
+        // Keep the real status ring and touch target still while the artwork reacts inside it.
+        val window = FrameLayout(this).apply {
+            addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         }
         applyTransform(view, size, size)
         applyImage(view, state)
@@ -199,10 +221,13 @@ class FloatingPetService : Service() {
         }
         positionX = params.x.toFloat()
         positionY = params.y.toFloat()
-        installTouchHandler(view, params)
-        windowManager.addView(view, params)
+        installTouchHandler(window, params)
+        windowManager.addView(window, params)
+        petWindow = window
         petView = view
         petParams = params
+        refreshLearning()
+        renderTaskStatus(if (taskRunning) "running" else null)
         updateBounds()
         motion.place((positionX - displayLeft) / density(), positionY / density())
     }
@@ -218,6 +243,7 @@ class FloatingPetService : Service() {
         val bytes = if (pack == null) state["imageBytes"] as? ByteArray else null
         val changed = !imageInitialized || pack?.token != imageToken ||
             (pack == null && !(bytes?.contentEquals(imageBytes) ?: (imageBytes == null)))
+        activeAnimations = pack?.animations.orEmpty()
         if (changed) {
             if (view.drawable == null && pack != null) {
                 // A visible baseline while the first asynchronous frame is loading.
@@ -235,7 +261,7 @@ class FloatingPetService : Service() {
         view.clipToOutline = true
     }
 
-    private fun installTouchHandler(view: ImageView, params: WindowManager.LayoutParams) {
+    private fun installTouchHandler(view: View, params: WindowManager.LayoutParams) {
         var downRawX = 0f
         var downRawY = 0f
         var downX = 0
@@ -342,21 +368,33 @@ class FloatingPetService : Service() {
 
     private fun canMove() = !destroyed && screenOn && freeMovement && !touching && menuView == null
 
+    // Let any walk, fall or wall attachment finish normally; hold only a natural ground rest.
+    private fun canWakeResting() = canMove() && motion.resting && taskStatus != "running" && !taskReaction.animating
+
+    private fun canReactToTask(now: Long) = canMove() && motion.resting &&
+        pendingTap == null && now >= interactionUntil
+
     private fun syncFrames() {
         // Sprite playback is independent of movement, touch, menus and the free-movement setting.
         packPlayer?.setPaused(destroyed || !screenOn)
         if (destroyed) return
-        val active = canMove() && !motion.resting && petView != null
+        if (updateSpritePose(SystemClock.uptimeMillis())) renderSprite()
+        scheduleFrames()
+    }
+
+    private fun scheduleFrames() {
+        if (destroyed) return
+        val moving = canMove() && !motion.resting
+        if (!moving) motion.pause()
+        if (canWakeResting()) {
+            if (idleSince == 0L) idleSince = SystemClock.uptimeMillis()
+        } else idleSince = 0L
+        val active = screenOn && petWindow != null && (moving || taskReaction.animating || interactionPulseAt >= 0L)
         if (!active) {
             if (framePosted) choreographer.removeFrameCallback(frame)
             framePosted = false
             pacer.reset()
-            motion.pause()
-            if (canMove() && motion.resting) {
-                if (idleSince == 0L) idleSince = SystemClock.uptimeMillis()
-            } else idleSince = 0L
         } else if (!framePosted) {
-            idleSince = 0L
             framePosted = true
             choreographer.postFrameCallback(frame)
         }
@@ -383,25 +421,53 @@ class FloatingPetService : Service() {
 
     private fun renderMotion() {
         packPlayer?.setFacing(facing)
-        petView?.let { view ->
-            petParams?.let { applyTransform(view, it.width, it.height) }
-        }
+        renderSprite()
         updatePosition()
     }
 
+    private fun renderSprite() {
+        petView?.let { view ->
+            petParams?.let { applyTransform(view, it.width, it.height) }
+        }
+    }
+
     private fun applyTransform(view: ImageView, width: Int, height: Int) {
-        val transform = PetSpriteTransform.of(width, height, facing, motion.squash)
+        // Only size or facing changes allocate a base transform, not animation frames.
+        if (baseTransform.pivotX != width / 2f || baseTransform.pivotY != height.toFloat() || baseTransform.scaleX != facing) {
+            baseTransform = PetSpriteTransform.of(width, height, facing, 0f)
+        }
+        val scaleX = baseTransform.scaleX * interactionScale
+        val scaleY = (1f - motion.squash) * interactionScale * taskReaction.scaleY
+        val lift = -height * taskReaction.lift
         // Setting pivotY alone locks Android's default pivotX at zero before first layout.
         // A left turn would then reflect every pixel outside this separately clipped window.
         // Avoid rewriting unchanged render properties on every Choreographer tick.
-        if (view.pivotX != transform.pivotX) view.pivotX = transform.pivotX
-        if (view.pivotY != transform.pivotY) view.pivotY = transform.pivotY
-        if (view.scaleX != transform.scaleX) view.scaleX = transform.scaleX
-        if (view.scaleY != transform.scaleY) view.scaleY = transform.scaleY
+        if (view.pivotX != baseTransform.pivotX) view.pivotX = baseTransform.pivotX
+        if (view.pivotY != baseTransform.pivotY) view.pivotY = baseTransform.pivotY
+        if (view.scaleX != scaleX) view.scaleX = scaleX
+        if (view.scaleY != scaleY) view.scaleY = scaleY
+        if (view.translationY != lift) view.translationY = lift
+    }
+
+    private fun updateSpritePose(now: Long): Boolean {
+        val taskChanged = taskReaction.update(now, taskStatus == "running", canReactToTask(now))
+        val elapsed = now - interactionPulseAt
+        val nextScale = when {
+            interactionPulseAt < 0L -> 1f
+            !screenOn || touching || menuView != null || elapsed >= 230L -> {
+                interactionPulseAt = -1L
+                1f
+            }
+            elapsed < 90L -> 1f - 0.14f * (elapsed / 90f)
+            else -> 0.86f + 0.14f * ((elapsed - 90L) / 140f)
+        }
+        val changed = taskChanged || interactionScale != nextScale
+        interactionScale = nextScale
+        return changed
     }
 
     private fun updatePosition() {
-        val view = petView ?: return
+        val view = petWindow ?: return
         val params = petParams ?: return
         positionX = positionX.coerceIn(displayLeft.toFloat(), maxX(params.width).toFloat())
         positionY = positionY.coerceIn(0f, maxY(params.height).toFloat())
@@ -482,8 +548,9 @@ class FloatingPetService : Service() {
     private fun refreshAppearance() {
         if (destroyed) return
         val view = petView ?: return
+        val window = petWindow ?: return
         val state = PetAppearanceStore.state(this, true)
-        view.animate().cancel()
+        interactionPulseAt = -1L
         freeMovement = state["freeMovement"] == true
         longPressMenu = state["longPressMenu"] == true
         frameRate = (state["frameRate"] as? Int ?: 60).coerceIn(15, 120)
@@ -495,7 +562,7 @@ class FloatingPetService : Service() {
             it.height = size
             it.preferredRefreshRate = frameRate.toFloat()
             applyTransform(view, size, size)
-            try { windowManager.updateViewLayout(view, it) } catch (_: RuntimeException) { stopSafely() }
+            try { windowManager.updateViewLayout(window, it) } catch (_: RuntimeException) { stopSafely() }
         }
         updateBounds()
         copyMotion()
@@ -507,34 +574,98 @@ class FloatingPetService : Service() {
 
     private fun animateInteraction(action: String, message: String) {
         if (destroyed) return
+        refreshLearning()
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
-        val view = petView ?: return
+        if (petView == null) return
+        val now = SystemClock.uptimeMillis()
+        taskAction = ""
+        taskActionUntil = 0L
         interactionAction = action
-        interactionUntil = SystemClock.uptimeMillis() + 1600L
+        interactionUntil = now + richDuration(action, 1600L)
         if (action == "play" && freeMovement) {
             motion.play()
             copyMotion()
         }
-        updateAnimation(SystemClock.uptimeMillis())
-        view.animate().cancel()
-        if (!canMove() || motion.resting) {
-            view.animate().scaleX(facing * 0.86f).scaleY(0.86f).setDuration(90L).withEndAction {
-                if (!destroyed) view.animate().scaleX(facing).scaleY(1f).setDuration(140L).start()
-            }.start()
-        }
+        updateAnimation(now)
+        // Existing tap/feed pulse rendered alongside squash rather than competing for scale.
+        interactionPulseAt = if (!canMove() || motion.resting) now else -1L
         syncFrames()
     }
 
+    private fun refreshLearning() {
+        motion.setPlayAffinity(PetAppearanceStore.learning(this).playAffinity)
+    }
+
+    private fun onTaskStatus(status: String?) {
+        if (destroyed || taskStatus == status) return
+        handler.removeCallbacks(clearTaskStatus)
+        val visibleStatus = if (screenOn || status == "running") status else null
+        renderTaskStatus(visibleStatus)
+        if (visibleStatus != null && visibleStatus != "running") {
+            handler.postDelayed(clearTaskStatus, 2400L)
+        }
+        val now = SystemClock.uptimeMillis()
+        taskReaction.onStatus(visibleStatus, now, canReactToTask(now))
+        if (visibleStatus == "succeeded" && canReactToTask(now)) {
+            val celebrateDuration = richDuration("celebrate", 0L)
+            if (celebrateDuration > 0L) {
+                taskAction = "celebrate"
+                taskActionUntil = now + celebrateDuration
+            }
+        } else if (visibleStatus != "succeeded") {
+            taskAction = ""
+            taskActionUntil = 0L
+        }
+        updateAnimation(now)
+        syncFrames()
+    }
+
+    private fun renderTaskStatus(status: String?) {
+        val view = petWindow ?: return
+        taskStatus = status
+        val (label, color) = when (status) {
+            "running" -> "任务进行中" to 0xFF3F6BE0.toInt()
+            "succeeded" -> "任务成功" to 0xFF228262.toInt()
+            "failed" -> "任务失败" to 0xFFB85040.toInt()
+            "cancelled" -> "任务已取消" to 0xFF666E82.toInt()
+            "unknown" -> "任务结果未知" to 0xFF975917.toInt()
+            else -> "" to Color.TRANSPARENT
+        }
+        // Keep the ring in the foreground: assigning it as the background
+        // would change the outline and clip the existing sprite.
+        view.foreground = if (status == null) null else GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.TRANSPARENT)
+            setStroke(dp(2), color)
+        }
+        view.contentDescription = if (label.isEmpty()) "龙骨宠物：单击摸摸，双击玩耍"
+            else "龙骨宠物：$label，单击摸摸，双击玩耍"
+    }
+
     private fun updateAnimation(now: Long) {
+        if (draggingPet || touching || !freeMovement) {
+            taskAction = ""
+            taskActionUntil = 0L
+        }
         val action = when {
             draggingPet -> "drag"
             now < interactionUntil -> interactionAction
             (mode == "climb" || mode == "ceiling") && !touching && freeMovement -> "climb"
             mode != "fly" && velocityY > 1f && positionY < (petParams?.let { maxY(it.height) } ?: 0) -> "fall"
             touching || !freeMovement -> "idle"
+            now < taskActionUntil && taskAction.isNotEmpty() -> taskAction
+            taskStatus == "running" && canMove() && motion.resting && pendingTap == null &&
+                now >= interactionUntil && now >= taskActionUntil -> "working"
             else -> mode
         }
         packPlayer?.select(action)
+    }
+
+    private fun richDuration(action: String, fallback: Long): Long {
+        val frames = activeAnimations[action] ?: return fallback
+        if (frames.size < 2) return fallback
+        val total = frames.sumOf { it.durationMs.toLong() }
+        return total.coerceIn(fallback, 6000L)
     }
 
     private fun savePosition() { PetAppearanceStore.savePosition(this, positionX.toInt(), positionY.toInt()) }
@@ -580,12 +711,12 @@ class FloatingPetService : Service() {
         handler.removeCallbacksAndMessages(null)
         velocityTracker?.recycle()
         velocityTracker = null
-        petView?.animate()?.cancel()
         packPlayer?.close()
         packPlayer = null
         if (petParams != null) savePosition()
         removeMenu()
-        petView?.let { try { windowManager.removeViewImmediate(it) } catch (_: RuntimeException) {} }
+        petWindow?.let { try { windowManager.removeViewImmediate(it) } catch (_: RuntimeException) {} }
+        petWindow = null
         petView = null
         petParams = null
         if (instance === this) instance = null
@@ -611,9 +742,15 @@ class FloatingPetService : Service() {
         private const val ACTION_STOP = "com.longu.ll.STOP_FLOATING_PET"
         @Volatile private var running = false
         private var instance: FloatingPetService? = null
+        private var taskRunning = false
         val isRunning: Boolean get() = running && instance?.overlayAllowed() == true
 
         fun refreshAppearanceIfRunning() { instance?.refreshAppearance() }
+        fun refreshLearningIfRunning() { instance?.refreshLearning() }
+        fun showTaskStatus(status: String?) {
+            taskRunning = status == "running"
+            instance?.onTaskStatus(status)
+        }
         // Channel interactions have already persisted the counter/message before this visual feedback.
         fun showInteraction(action: String) {
             instance?.let { service ->

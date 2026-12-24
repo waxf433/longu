@@ -353,6 +353,36 @@ void main() {
     },
   );
 
+  test(
+    'builtin motion metadata roundtrips and stays tied to the built-in pet',
+    () {
+      final motion = PetState.fromMap({
+        'usingDefaultImage': true,
+        'builtinMotion': true,
+      });
+      expect(motion.builtinMotion, isTrue);
+      expect(PetState.fromMap(motion.toMap()).builtinMotion, isTrue);
+      expect(motion.copyWith(size: 100).builtinMotion, isTrue);
+      final custom = motion.copyWith(
+        usingDefaultImage: false,
+        imageBytes: Uint8List(1),
+      );
+      expect(custom.copyWith(clearImage: true).builtinMotion, isTrue);
+      expect(const PetState().builtinMotion, isFalse);
+    },
+  );
+
+  testWidgets('builtin motion is named and credited in the pet room', (
+    tester,
+  ) async {
+    final pet = _FakeController(state: const PetState(builtinMotion: true));
+    await tester.pumpWidget(_screen(controller: pet));
+    await tester.pumpAndSettle();
+    expect(find.text('DeepSeek 大肥鱼 · 灵动版'), findsOneWidget);
+    expect(find.text('灵动逐帧'), findsOneWidget);
+    expect(find.textContaining('CC BY-NC-SA 4.0'), findsOneWidget);
+  });
+
   testWidgets('fresh pet settings show the bundled fat-fish identity', (
     tester,
   ) async {
@@ -598,22 +628,48 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('宠物小窝'), findsOneWidget);
     for (final text in [
       '角色预览',
+      '玩耍',
       '动画角色包',
       '填满裁切',
       '自由活动',
       '长按菜单',
       '保存外观设置',
-      '玩耍',
     ]) {
       await _scrollTo(tester, find.text(text), 200);
       expect(find.text(text).hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
     }
+    await _scrollTo(tester, find.text('玩耍'), -200);
     await tester.tap(find.text('玩耍'));
     await tester.pumpAndSettle();
     expect(pet.interactions, ['play']);
+  });
+
+  testWidgets('room shortcuts reach library and preserve appearance drafts', (
+    tester,
+  ) async {
+    final pet = _FakeController();
+    await tester.pumpWidget(_screen(controller: pet));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ActionChip, '陪伴'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ActionChip, '角色库'));
+    await tester.pumpAndSettle();
+    expect(find.text('动画角色包').hitTestable(), findsOneWidget);
+    await _scrollTo(tester, find.text('填满裁切'), 200);
+    await tester.tap(find.text('填满裁切'));
+    await tester.pumpAndSettle();
+    await _scrollTo(tester, find.text('动作偏好'), -200);
+    await tester.tap(find.widgetWithText(ActionChip, '动作偏好'));
+    await tester.pumpAndSettle();
+    expect(find.text('本机动作学习').hitTestable(), findsOneWidget);
+    expect(pet.lastSave, isNull);
+    await _scrollTo(tester, find.text('保存外观设置'), -200);
+    await tester.tap(find.text('保存外观设置'));
+    await tester.pumpAndSettle();
+    expect(pet.lastSave?['fit'], 'cover');
   });
 
   test('frame rate defaults, clamps, copies and roundtrips', () {
@@ -1239,10 +1295,14 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text(reset ? '恢复默认' : '导入图片'));
+        final action = find.text(reset ? '恢复默认' : '导入图片');
+        await _scrollTo(tester, action, 160);
+        await tester.tap(action);
         await tester.pumpAndSettle();
         if (!reset) {
           expect(pet.state.petPack, isNotNull);
+          await tester.ensureVisible(find.text('确认导入'));
+          await tester.pumpAndSettle();
           await tester.tap(find.text('确认导入'));
           await tester.pumpAndSettle();
         }
@@ -1273,6 +1333,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await _scrollTo(tester, find.text('导入图片'), 160);
     await tester.tap(find.text('导入图片'));
     await tester.pumpAndSettle();
 
@@ -1326,7 +1387,7 @@ void main() {
       expect(controller.lastSave!['freeMovement'], false);
       expect(controller.lastSave!['frameRate'], 120);
 
-      await _scrollTo(tester, find.text('喂食'), 160);
+      await _scrollTo(tester, find.text('喂食'), -160);
       await tester.tap(find.text('喂食'));
       await tester.pumpAndSettle();
       expect(controller.interactions, ['feed']);
@@ -1348,11 +1409,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await _scrollTo(tester, find.text('导入图片'), 160);
     await tester.tap(find.text('导入图片'));
     await tester.pumpAndSettle();
     expect(find.text('确认导入'), findsOneWidget);
     expect(controller.lastSave, isNull);
 
+    await tester.ensureVisible(find.text('确认导入'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('确认导入'));
     await tester.pumpAndSettle();
     expect(controller.lastSave!['imageBytes'], isA<Uint8List>());
@@ -1375,7 +1439,10 @@ void main() {
         _screen(controller: controller, picker: _FakePicker(file)),
       );
       await tester.pumpAndSettle();
+      await _scrollTo(tester, find.text('导入图片'), 160);
       await tester.tap(find.text('导入图片'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('确认导入'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('确认导入'));
       await tester.pumpAndSettle();

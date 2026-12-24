@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'pet_learning_card.dart';
 import 'pet_pack_animation.dart';
 import 'settings_ui.dart';
 
@@ -25,6 +26,7 @@ class PetState {
     this.message = '',
     this.petPack,
     this.usingDefaultImage = true,
+    this.builtinMotion = false,
   }) : frameRate = frameRate < 15 ? 15 : (frameRate > 120 ? 120 : frameRate);
 
   final bool enabled;
@@ -39,6 +41,7 @@ class PetState {
   final String message;
   final Map<String, Object?>? petPack;
   final bool usingDefaultImage;
+  final bool builtinMotion;
 
   PetState copyWith({
     bool? enabled,
@@ -55,6 +58,7 @@ class PetState {
     Map<String, Object?>? petPack,
     bool clearPetPack = false,
     bool? usingDefaultImage,
+    bool? builtinMotion,
   }) {
     return PetState(
       enabled: enabled ?? this.enabled,
@@ -69,6 +73,7 @@ class PetState {
       message: message ?? this.message,
       petPack: clearPetPack ? null : (petPack ?? this.petPack),
       usingDefaultImage: usingDefaultImage ?? this.usingDefaultImage,
+      builtinMotion: builtinMotion ?? this.builtinMotion,
     );
   }
 
@@ -85,6 +90,7 @@ class PetState {
     'message': message,
     'petPack': petPack,
     'usingDefaultImage': usingDefaultImage,
+    'builtinMotion': builtinMotion,
   };
 
   factory PetState.fromMap(Object? value) {
@@ -123,6 +129,7 @@ class PetState {
       petPack: value['petPack'] is Map
           ? _packMetadata(value['petPack'] as Map)
           : null,
+      builtinMotion: value['builtinMotion'] == true,
     );
   }
 
@@ -156,6 +163,9 @@ const _petActionLabels = <String, String>{
   'pet': '摸摸',
   'feed': '喂食',
   'play': '玩耍',
+  'working': '工作',
+  'celebrate': '庆祝',
+  'stretch': '伸懒腰',
 };
 
 String _packFormatLabel(Object? format) => switch (format) {
@@ -490,6 +500,10 @@ class PetSettingsScreen extends StatefulWidget {
 }
 
 class _PetSettingsScreenState extends State<PetSettingsScreen> {
+  final _roomKey = GlobalKey();
+  final _libraryKey = GlobalKey();
+  final _activityKey = GlobalKey();
+  final _learningKey = GlobalKey();
   late final PetController _controller;
   late final PetImagePicker _imagePicker;
   late final PetPackController _packController;
@@ -1077,9 +1091,8 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
       data: settingsTheme(Theme.of(context)),
       child: Builder(
         builder: (pageContext) {
-          final previewBytes = _pendingImage ?? _state.imageBytes;
           return Scaffold(
-            appBar: AppBar(title: const Text('桌宠设置')),
+            appBar: AppBar(title: const Text('宠物小窝')),
             bottomNavigationBar: _notice == null
                 ? null
                 : SafeArea(
@@ -1091,371 +1104,18 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                   ),
             body: _loading
                 ? const Center(child: CircularProgressIndicator())
-                : ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                    children: [
-                      _group(
-                        pageContext,
-                        title: '角色预览',
-                        icon: Icons.pets_outlined,
-                        children: [
-                          _buildPreview(pageContext, previewBytes),
-                          const SizedBox(height: 12),
-                          Text(
-                            _pendingImage != null
-                                ? '待确认的新外观'
-                                : _state.petPack?['name'] as String? ??
-                                      (_state.usingDefaultImage
-                                          ? 'DeepSeek 大肥鱼'
-                                          : '自定义图片'),
-                            textAlign: TextAlign.center,
-                            style: Theme.of(pageContext).textTheme.titleLarge
-                                ?.copyWith(fontWeight: FontWeight.w700),
-                          ),
-                          const SizedBox(height: 4),
-                          Wrap(
-                            alignment: WrapAlignment.center,
-                            spacing: 8,
-                            runSpacing: 4,
-                            children: [
-                              Chip(
-                                visualDensity: VisualDensity.compact,
-                                label: Text(
-                                  _state.petPack == null
-                                      ? (_state.usingDefaultImage
-                                            ? '内置三视图'
-                                            : '静态外观')
-                                      : _packFormatLabel(
-                                          _state.petPack?['format'],
-                                        ),
-                                ),
-                              ),
-                              Chip(
-                                visualDensity: VisualDensity.compact,
-                                label: Text(_state.enabled ? '桌宠已开启' : '桌宠未开启'),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('显示悬浮桌宠'),
-                            subtitle: const Text('使用当前角色在其他应用上方活动'),
-                            value: _state.enabled,
-                            onChanged: _busy ? null : _toggleFloatingPet,
-                          ),
-                          Text(
-                            '桌面上拖动移动 · 单击互动 · 双击玩耍',
-                            textAlign: TextAlign.center,
-                            style: Theme.of(pageContext).textTheme.bodySmall,
-                          ),
-                          const SizedBox(height: 16),
-                          _responsiveActions(
-                            pageContext,
-                            _pendingImage != null
-                                ? [
-                                    OutlinedButton(
-                                      onPressed: _busy
-                                          ? null
-                                          : () => setState(
-                                              () => _pendingImage = null,
-                                            ),
-                                      child: const Text('取消导入'),
-                                    ),
-                                    FilledButton(
-                                      onPressed: _busy ? null : _confirmImage,
-                                      child: const Text('确认导入'),
-                                    ),
-                                  ]
-                                : [
-                                    OutlinedButton.icon(
-                                      onPressed: _busy ? null : _chooseImage,
-                                      icon: const Icon(
-                                        Icons.photo_library_outlined,
-                                      ),
-                                      label: const Text('导入图片'),
-                                    ),
-                                    OutlinedButton(
-                                      onPressed: _busy ? null : _resetImage,
-                                      child: const Text('恢复默认'),
-                                    ),
-                                  ],
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            '单张图片不超过 10 MB，GIF 仅取第一帧。想使用完整动作，请在下方导入角色包。',
-                            style: Theme.of(pageContext).textTheme.bodySmall,
-                          ),
-                        ],
+                : Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 720),
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: _roomContents(pageContext),
+                        ),
                       ),
-                      const SizedBox(height: 16),
-                      _group(
-                        pageContext,
-                        title: '动画角色包',
-                        icon: Icons.animation_outlined,
-                        children: [
-                          Text(
-                            _state.petPack == null
-                                ? (_state.usingDefaultImage
-                                      ? '当前使用内置 DeepSeek 大肥鱼'
-                                      : '当前使用静态外观')
-                                : '当前角色包：${_state.petPack!['name']}',
-                          ),
-                          const SizedBox(height: 8),
-                          const Text(
-                            '支持 Shimeji、Dragonbone、大肥鱼三视图和 Codex v2 精灵图 ZIP。选取素材 → 检查动作 → 确认使用，素材保留到角色库。',
-                          ),
-                          if (_state.petPack != null) ...[
-                            const SizedBox(height: 10),
-                            _buildActionSummary(pageContext),
-                          ],
-                          const SizedBox(height: 12),
-                          _responsiveActions(pageContext, [
-                            FilledButton.icon(
-                              onPressed: _busy ? null : _choosePack,
-                              icon: const Icon(Icons.folder_zip_outlined),
-                              label: const Text('导入 ZIP 角色包'),
-                            ),
-                            if (_state.petPack != null)
-                              TextButton(
-                                onPressed: _busy ? null : _removePack,
-                                child: const Text('停用当前角色，保留素材'),
-                              ),
-                          ]),
-                          const SizedBox(height: 8),
-                          const Text(
-                            'Shimeji 导入静态动作与帧时长；动态表达式和桌面窗口行为暂不兼容。切换素材保留人格、记忆和互动计数。',
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            '已保存的角色（${_library.length}/12）',
-                            style: Theme.of(pageContext).textTheme.titleSmall,
-                          ),
-                          const SizedBox(height: 6),
-                          const Text(
-                            '导入的图片和角色包会保存在此，随时切换。最多 12 个素材，累计 128 MiB，每包 24 MiB；满后请单独删除。',
-                          ),
-                          if (_libraryError != null) ...[
-                            Text(_libraryError!),
-                            TextButton(
-                              onPressed: _busy
-                                  ? null
-                                  : () async {
-                                      setState(() => _busy = true);
-                                      try {
-                                        await _refreshLibrary();
-                                      } finally {
-                                        if (mounted) {
-                                          setState(() => _busy = false);
-                                        }
-                                      }
-                                    },
-                              child: const Text('重新读取角色库'),
-                            ),
-                          ],
-                          if (_library.isEmpty && _libraryError == null)
-                            const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 12),
-                              child: Text('尚未保存素材，导入确认后会出现在这里'),
-                            ),
-                          for (final entry in _library) ...[
-                            const Divider(),
-                            Text(
-                              entry.name,
-                              key: ValueKey('library-name-${entry.token}'),
-                              style: Theme.of(pageContext).textTheme.titleSmall,
-                            ),
-                            Text(
-                              '来源：${_packFormatLabel(entry.format)}${entry.author.trim().isEmpty ? '' : ' · ${entry.author}'}',
-                            ),
-                            if (entry.active)
-                              const Text(
-                                '当前使用',
-                                style: TextStyle(fontWeight: FontWeight.bold),
-                              ),
-                            Wrap(
-                              spacing: 8,
-                              children: [
-                                OutlinedButton(
-                                  key: ValueKey('library-use-${entry.token}'),
-                                  onPressed: _busy || entry.active
-                                      ? null
-                                      : () => _activateLibraryEntry(entry),
-                                  child: const Text('切换到此角色'),
-                                ),
-                                TextButton(
-                                  key: ValueKey(
-                                    'library-delete-${entry.token}',
-                                  ),
-                                  onPressed: _busy
-                                      ? null
-                                      : () => _deleteLibraryEntry(entry),
-                                  child: const Text('删除'),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      _group(
-                        pageContext,
-                        title: '大小与显示',
-                        icon: Icons.photo_size_select_large_outlined,
-                        children: [
-                          _valueHeading(
-                            pageContext,
-                            '大小：${_state.size}',
-                            '${_state.size}',
-                          ),
-                          Slider(
-                            min: 48,
-                            max: 128,
-                            divisions: 80,
-                            value: _state.size.toDouble(),
-                            label: '${_state.size}',
-                            onChanged: _busy
-                                ? null
-                                : (value) => setState(() {
-                                    _state = _state.copyWith(
-                                      size: value.round(),
-                                    );
-                                  }),
-                          ),
-                          const SizedBox(height: 4),
-                          _buildFitControl(pageContext),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      _group(
-                        pageContext,
-                        title: '自由活动与刷新率',
-                        icon: Icons.speed_outlined,
-                        children: [
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('自由活动'),
-                            subtitle: const Text(
-                              'Shimeji 模式：在屏幕内走动、跳跃、贴边攀爬和短暂飞行；关闭后仍可拖动互动',
-                            ),
-                            value: _state.freeMovement,
-                            onChanged: _busy
-                                ? null
-                                : (value) => setState(() {
-                                    _state = _state.copyWith(
-                                      freeMovement: value,
-                                    );
-                                  }),
-                          ),
-                          _valueHeading(
-                            pageContext,
-                            '运动刷新率：${_state.frameRate} Hz',
-                            '${_state.frameRate}',
-                          ),
-                          Slider(
-                            key: const ValueKey('pet-frame-rate'),
-                            min: 15,
-                            max: 120,
-                            divisions: 105,
-                            value: _state.frameRate.toDouble(),
-                            label: '${_state.frameRate} Hz',
-                            onChanged: _busy
-                                ? null
-                                : (value) => setState(() {
-                                    _state = _state.copyWith(
-                                      frameRate: value.round(),
-                                    );
-                                  }),
-                            onChangeEnd: _busy
-                                ? null
-                                : (value) => _saveFrameRate(value.round()),
-                          ),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              for (final rate in const [30, 60, 90, 120])
-                                ChoiceChip(
-                                  label: Text('$rate Hz'),
-                                  selected: _state.frameRate == rate,
-                                  onSelected: _busy
-                                      ? null
-                                      : (_) => _saveFrameRate(rate),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            '可自定义 15–120 Hz，松手或点选后自动保存。目标帧率受屏幕刷新率和系统性能限制，高 Hz 会增加耗电。'
-                            '这是运动刷新率；角色包仍按每帧时长播放，不会加速。',
-                            style: Theme.of(pageContext).textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      _group(
-                        pageContext,
-                        title: '长按菜单设置',
-                        icon: Icons.touch_app_outlined,
-                        children: [
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('长按菜单'),
-                            subtitle: const Text('默认关闭，开启后长按桌宠显示菜单'),
-                            value: _state.longPressMenu,
-                            onChanged: _busy
-                                ? null
-                                : (value) => setState(() {
-                                    _state = _state.copyWith(
-                                      longPressMenu: value,
-                                    );
-                                  }),
-                          ),
-                          const SizedBox(height: 4),
-                          SizedBox(
-                            width: double.infinity,
-                            child: FilledButton.icon(
-                              onPressed: _busy ? null : _save,
-                              icon: const Icon(Icons.save_outlined),
-                              label: const Text('保存外观设置'),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      _group(
-                        pageContext,
-                        title: '互动',
-                        icon: Icons.favorite_border,
-                        children: [
-                          _responsiveActions(pageContext, [
-                            OutlinedButton(
-                              onPressed: _busy ? null : () => _interact('pet'),
-                              child: const Text('摸摸'),
-                            ),
-                            OutlinedButton(
-                              onPressed: _busy ? null : () => _interact('feed'),
-                              child: const Text('喂食'),
-                            ),
-                            OutlinedButton(
-                              onPressed: _busy ? null : () => _interact('play'),
-                              child: const Text('玩耍'),
-                            ),
-                          ]),
-                          const SizedBox(height: 8),
-                          Text(
-                            '摸摸 ${_state.petCount} 次 · 喂食 ${_state.feedCount} 次',
-                          ),
-                          if (_state.message.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            Text(
-                              _state.message,
-                              style: Theme.of(pageContext).textTheme.bodyLarge,
-                            ),
-                          ],
-                        ],
-                      ),
-                    ],
+                    ),
                   ),
           );
         },
@@ -1463,14 +1123,440 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
     );
   }
 
+  List<Widget> _roomContents(BuildContext pageContext) {
+    final previewBytes = _pendingImage ?? _state.imageBytes;
+    return [
+      Text(
+        '陪它玩一会儿，让它在桌面陪你。',
+        style: Theme.of(pageContext).textTheme.bodyMedium?.copyWith(
+          color: Theme.of(pageContext).colorScheme.onSurfaceVariant,
+        ),
+      ),
+      const SizedBox(height: 8),
+      _sectionLinks(pageContext),
+      const SizedBox(height: 12),
+      _group(
+        pageContext,
+        key: _roomKey,
+        title: '角色预览',
+        icon: Icons.pets_outlined,
+        children: [
+          _buildPreview(pageContext, previewBytes),
+          const SizedBox(height: 12),
+          Text(
+            _pendingImage != null
+                ? '待确认的新外观'
+                : _state.petPack?['name'] as String? ??
+                      (_state.usingDefaultImage
+                          ? (_state.builtinMotion
+                                ? 'DeepSeek 大肥鱼 · 灵动版'
+                                : 'DeepSeek 大肥鱼')
+                          : '自定义图片'),
+            textAlign: TextAlign.center,
+            style: Theme.of(pageContext).textTheme.titleLarge
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              Chip(
+                visualDensity: VisualDensity.compact,
+                label: Text(
+                  _state.petPack == null
+                      ? (_state.usingDefaultImage
+                            ? (_state.builtinMotion ? '灵动逐帧' : '内置三视图')
+                            : '静态外观')
+                      : _packFormatLabel(_state.petPack?['format']),
+                ),
+              ),
+              Chip(
+                visualDensity: VisualDensity.compact,
+                label: Text(_state.enabled ? '桌宠已开启' : '桌宠未开启'),
+              ),
+            ],
+          ),
+          if (_state.builtinMotion &&
+              _state.usingDefaultImage &&
+              _state.petPack == null) ...[
+            const SizedBox(height: 4),
+            Text(
+              '社区二创动作素材：PC2005-cloud/dsh-pet · CC BY-NC-SA 4.0（非商业使用）',
+              textAlign: TextAlign.center,
+              style: Theme.of(pageContext).textTheme.bodySmall?.copyWith(
+                color: Theme.of(pageContext).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('显示悬浮桌宠'),
+            subtitle: const Text('使用当前角色在其他应用上方活动'),
+            value: _state.enabled,
+            onChanged: _busy ? null : _toggleFloatingPet,
+          ),
+          Text(
+            '桌面上拖动移动 · 单击互动 · 双击玩耍',
+            textAlign: TextAlign.center,
+            style: Theme.of(pageContext).textTheme.bodySmall,
+          ),
+          if (_pendingImage == null) ...[
+            const SizedBox(height: 12),
+            _companionActions(pageContext),
+          ],
+          const SizedBox(height: 16),
+          _responsiveActions(
+            pageContext,
+            _pendingImage != null
+                ? [
+                    OutlinedButton(
+                      onPressed: _busy
+                          ? null
+                          : () => setState(() => _pendingImage = null),
+                      child: const Text('取消导入'),
+                    ),
+                    FilledButton(
+                      onPressed: _busy ? null : _confirmImage,
+                      child: const Text('确认导入'),
+                    ),
+                  ]
+                : [
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : _chooseImage,
+                      icon: const Icon(Icons.photo_library_outlined),
+                      label: const Text('导入图片'),
+                    ),
+                    OutlinedButton(
+                      onPressed: _busy ? null : _resetImage,
+                      child: const Text('恢复默认'),
+                    ),
+                  ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '单张图片不超过 10 MB，GIF 仅取第一帧。想使用完整动作，请在下方导入角色包。',
+            style: Theme.of(pageContext).textTheme.bodySmall,
+          ),
+        ],
+      ),
+      const SizedBox(height: 16),
+      _group(
+        pageContext,
+        key: _libraryKey,
+        title: '动画角色包',
+        icon: Icons.animation_outlined,
+        children: [
+          Text(
+            _state.petPack == null
+                ? (_state.usingDefaultImage
+                      ? (_state.builtinMotion
+                            ? '当前使用内置 DeepSeek 大肥鱼 · 灵动版'
+                            : '当前使用内置 DeepSeek 大肥鱼')
+                      : '当前使用静态外观')
+                : '当前角色包：${_state.petPack!['name']}',
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            '支持 Shimeji、Dragonbone、大肥鱼三视图和 Codex v2 精灵图 ZIP。选取素材 → 检查动作 → 确认使用，素材保留到角色库。',
+          ),
+          if (_state.petPack != null) ...[
+            const SizedBox(height: 10),
+            _buildActionSummary(pageContext),
+          ],
+          const SizedBox(height: 12),
+          _responsiveActions(pageContext, [
+            FilledButton.icon(
+              onPressed: _busy ? null : _choosePack,
+              icon: const Icon(Icons.folder_zip_outlined),
+              label: const Text('导入 ZIP 角色包'),
+            ),
+            if (_state.petPack != null)
+              TextButton(
+                onPressed: _busy ? null : _removePack,
+                child: const Text('停用当前角色，保留素材'),
+              ),
+          ]),
+          const SizedBox(height: 8),
+          const Text('Shimeji 导入静态动作与帧时长；动态表达式和桌面窗口行为暂不兼容。切换素材保留人格、记忆和互动计数。'),
+          const SizedBox(height: 16),
+          Text(
+            '已保存的角色（${_library.length}/12）',
+            style: Theme.of(pageContext).textTheme.titleSmall,
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '导入的图片和角色包会保存在此，随时切换。最多 12 个素材，累计 128 MiB，每包 24 MiB；满后请单独删除。',
+          ),
+          if (_libraryError != null) ...[
+            Text(_libraryError!),
+            TextButton(
+              onPressed: _busy
+                  ? null
+                  : () async {
+                      setState(() => _busy = true);
+                      try {
+                        await _refreshLibrary();
+                      } finally {
+                        if (mounted) {
+                          setState(() => _busy = false);
+                        }
+                      }
+                    },
+              child: const Text('重新读取角色库'),
+            ),
+          ],
+          if (_library.isEmpty && _libraryError == null)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Text('尚未保存素材，导入确认后会出现在这里'),
+            ),
+          for (final entry in _library) ...[
+            const Divider(),
+            Text(
+              entry.name,
+              key: ValueKey('library-name-${entry.token}'),
+              style: Theme.of(pageContext).textTheme.titleSmall,
+            ),
+            Text(
+              '来源：${_packFormatLabel(entry.format)}${entry.author.trim().isEmpty ? '' : ' · ${entry.author}'}',
+            ),
+            if (entry.active)
+              const Text('当前使用', style: TextStyle(fontWeight: FontWeight.bold)),
+            Wrap(
+              spacing: 8,
+              children: [
+                OutlinedButton(
+                  key: ValueKey('library-use-${entry.token}'),
+                  onPressed: _busy || entry.active
+                      ? null
+                      : () => _activateLibraryEntry(entry),
+                  child: const Text('切换到此角色'),
+                ),
+                TextButton(
+                  key: ValueKey('library-delete-${entry.token}'),
+                  onPressed: _busy ? null : () => _deleteLibraryEntry(entry),
+                  child: const Text('删除'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+      const SizedBox(height: 16),
+      _group(
+        pageContext,
+        key: _activityKey,
+        title: '大小与显示',
+        icon: Icons.photo_size_select_large_outlined,
+        children: [
+          _valueHeading(pageContext, '大小：${_state.size}', '${_state.size}'),
+          Slider(
+            min: 48,
+            max: 128,
+            divisions: 80,
+            value: _state.size.toDouble(),
+            label: '${_state.size}',
+            onChanged: _busy
+                ? null
+                : (value) => setState(() {
+                    _state = _state.copyWith(size: value.round());
+                  }),
+          ),
+          const SizedBox(height: 4),
+          _buildFitControl(pageContext),
+        ],
+      ),
+      const SizedBox(height: 16),
+      _group(
+        pageContext,
+        title: '自由活动与刷新率',
+        icon: Icons.speed_outlined,
+        children: [
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('自由活动'),
+            subtitle: const Text('Shimeji 模式：在屏幕内走动、跳跃、贴边攀爬和短暂飞行；关闭后仍可拖动互动'),
+            value: _state.freeMovement,
+            onChanged: _busy
+                ? null
+                : (value) => setState(() {
+                    _state = _state.copyWith(freeMovement: value);
+                  }),
+          ),
+          _valueHeading(
+            pageContext,
+            '运动刷新率：${_state.frameRate} Hz',
+            '${_state.frameRate}',
+          ),
+          Slider(
+            key: const ValueKey('pet-frame-rate'),
+            min: 15,
+            max: 120,
+            divisions: 105,
+            value: _state.frameRate.toDouble(),
+            label: '${_state.frameRate} Hz',
+            onChanged: _busy
+                ? null
+                : (value) => setState(() {
+                    _state = _state.copyWith(frameRate: value.round());
+                  }),
+            onChangeEnd: _busy
+                ? null
+                : (value) => _saveFrameRate(value.round()),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final rate in const [30, 60, 90, 120])
+                ChoiceChip(
+                  label: Text('$rate Hz'),
+                  selected: _state.frameRate == rate,
+                  onSelected: _busy ? null : (_) => _saveFrameRate(rate),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '可自定义 15–120 Hz，松手或点选后自动保存。目标帧率受屏幕刷新率和系统性能限制，高 Hz 会增加耗电。'
+            '这是运动刷新率；角色包仍按每帧时长播放，不会加速。',
+            style: Theme.of(pageContext).textTheme.bodySmall,
+          ),
+        ],
+      ),
+      const SizedBox(height: 16),
+      _group(
+        pageContext,
+        title: '长按菜单设置',
+        icon: Icons.touch_app_outlined,
+        children: [
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('长按菜单'),
+            subtitle: const Text('默认关闭，开启后长按桌宠显示菜单'),
+            value: _state.longPressMenu,
+            onChanged: _busy
+                ? null
+                : (value) => setState(() {
+                    _state = _state.copyWith(longPressMenu: value);
+                  }),
+          ),
+          const SizedBox(height: 4),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _busy ? null : _save,
+              icon: const Icon(Icons.save_outlined),
+              label: const Text('保存外观设置'),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 16),
+      PetLearningCard(key: _learningKey, refreshToken: _savedState),
+    ];
+  }
+
+  Widget _sectionLinks(BuildContext context) => Wrap(
+    spacing: 8,
+    runSpacing: 4,
+    children: [
+      for (final (key, icon, label) in [
+        (_roomKey, Icons.pets_outlined, '陪伴'),
+        (_libraryKey, Icons.collections_outlined, '角色库'),
+        (_activityKey, Icons.tune_rounded, '活动设置'),
+        (_learningKey, Icons.psychology_outlined, '动作偏好'),
+      ])
+        ActionChip(
+          avatar: Icon(icon, size: 18),
+          label: Text(label),
+          onPressed: () {
+            final section = key.currentContext;
+            if (section == null) return;
+            unawaited(
+              Scrollable.ensureVisible(
+                section,
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
+              ),
+            );
+          },
+        ),
+    ],
+  );
+
+  Widget _companionActions(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.secondaryContainer,
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final (action, icon, label) in const [
+                  ('pet', Icons.favorite_outline, '摸摸'),
+                  ('feed', Icons.restaurant_outlined, '喂食'),
+                  ('play', Icons.toys_outlined, '玩耍'),
+                ])
+                  FilledButton.tonalIcon(
+                    onPressed: _busy ? null : () => _interact(action),
+                    icon: Icon(icon, size: 18),
+                    label: Text(label),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '摸摸 ${_state.petCount} 次 · 喂食 ${_state.feedCount} 次',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSecondaryContainer,
+              ),
+            ),
+            if (_state.message.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _state.message,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: colors.onSecondaryContainer,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _group(
     BuildContext context, {
+    Key? key,
     required String title,
     required IconData icon,
     required List<Widget> children,
   }) {
     final colors = Theme.of(context).colorScheme;
-    return Card(
+    return Card.outlined(
+      key: key,
       margin: EdgeInsets.zero,
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -1484,9 +1570,9 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                   height: 34,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    border: Border.all(color: colors.outlineVariant),
+                    color: colors.primaryContainer,
                   ),
-                  child: Icon(icon, size: 19, color: colors.primary),
+                  child: Icon(icon, size: 19, color: colors.onPrimaryContainer),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -1617,6 +1703,7 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
   }
 
   Widget _buildPreview(BuildContext context, Uint8List? bytes) {
+    final colors = Theme.of(context).colorScheme;
     final image = bytes == null
         ? Image.asset(
             _defaultPetAsset,
@@ -1633,27 +1720,36 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
             errorBuilder: _fallbackImage,
           );
     return GestureDetector(
-      onTap: _busy ? null : () => _interact('pet'),
-      onDoubleTap: _busy ? null : () => _interact('play'),
-      child: Container(
-        height: 180,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              Theme.of(context).colorScheme.primaryContainer,
-              Theme.of(context).colorScheme.surfaceContainerLow,
-            ],
+      excludeFromSemantics: true,
+      onTap: _busy || _pendingImage != null ? null : () => _interact('pet'),
+      onDoubleTap: _busy || _pendingImage != null
+          ? null
+          : () => _interact('play'),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(22),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [colors.primaryContainer, colors.surfaceContainerLow],
+            ),
           ),
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(16),
-          child: SizedBox.square(
-            dimension: _state.size.toDouble() + 32,
-            child: image,
+          child: CustomPaint(
+            painter: _PetRoomBackdrop(colors.onPrimaryContainer),
+            child: SizedBox(
+              height: 176,
+              width: double.infinity,
+              child: Center(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(16),
+                  child: SizedBox.square(
+                    dimension: _state.size.toDouble() + 32,
+                    child: image,
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
       ),
@@ -1667,4 +1763,35 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
     Object error,
     StackTrace? stack,
   ) => const Center(child: Icon(Icons.pets, size: 56));
+}
+
+class _PetRoomBackdrop extends CustomPainter {
+  const _PetRoomBackdrop(this.accent);
+
+  final Color accent;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final middle = Offset(size.width / 2, size.height * .49);
+    final radius = size.shortestSide * .38;
+    final paint = Paint()..color = accent.withValues(alpha: .06);
+    canvas.drawCircle(middle, radius, paint);
+    paint
+      ..color = accent.withValues(alpha: .14)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    canvas.drawCircle(middle, radius + 10, paint);
+    for (final (x, y, r) in const [
+      (.15, .70, 5.0),
+      (.22, .36, 8.0),
+      (.78, .25, 5.0),
+      (.85, .57, 10.0),
+    ]) {
+      canvas.drawCircle(Offset(size.width * x, size.height * y), r, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_PetRoomBackdrop oldDelegate) =>
+      accent != oldDelegate.accent;
 }

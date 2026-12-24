@@ -54,11 +54,18 @@ internal class PetMotionEngine(
     private var ceilingSpeed = 28f
     private var attachedLeft = true
     private var attachmentPaused = false
+    private var playAffinity = 0
     // A climbing intention is represented by ordinary walking until the wall is reached.
     private var approachingWall = false
 
     val resting: Boolean get() = grounded && mode == "idle" && abs(vx) < 0.5f && squash < 0.001f
     val secondsUntilDecision: Double get() = (decisionAt - elapsed).coerceAtLeast(0.0)
+
+    /** Set a small bias for future autonomous ground choices, without changing current motion. */
+    fun setPlayAffinity(affinity: Int) {
+        val max = PetInteractionLearning.MAX_PLAY_AFFINITY
+        playAffinity = affinity.coerceIn(-max, max)
+    }
 
     fun setBounds(maxX: Float, maxY: Float) {
         val oldRight = right
@@ -203,11 +210,18 @@ internal class PetMotionEngine(
         approachingWall = false
         direction = if (random.nextBoolean()) 1f else -1f
         val pick = random.nextInt(config.idleWeight + config.walkWeight + config.jumpWeight + config.climbWeight + config.flyWeight)
-        val walkEnd = config.idleWeight + config.walkWeight
-        val jumpEnd = walkEnd + config.jumpWeight
+        // Exchange just one ticket between idle and jump; never enable or suppress a behavior.
+        val adjustment = when {
+            playAffinity > 0 && config.idleWeight > 1 && config.jumpWeight > 0 -> playAffinity
+            playAffinity < 0 && config.jumpWeight > 1 && config.idleWeight > 0 -> playAffinity
+            else -> 0
+        }
+        val idleEnd = config.idleWeight - adjustment
+        val walkEnd = idleEnd + config.walkWeight
+        val jumpEnd = walkEnd + (config.jumpWeight + adjustment)
         val climbEnd = jumpEnd + config.climbWeight
         mode = when {
-            pick < config.idleWeight -> "idle"
+            pick < idleEnd -> "idle"
             pick < walkEnd -> "walk"
             pick < jumpEnd -> "jump"
             pick < climbEnd -> "climb"

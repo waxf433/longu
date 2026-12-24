@@ -34,7 +34,7 @@
 
 - 拒绝绝对路径、`..`、NUL、过长路径、超过 20,000 个条目、超过 512 MiB 总量或 256 MiB 单文件；归档最大 128 MiB。
 - 拒绝经由已创建 symlink 的后续路径写入，拒绝覆盖已存在的 symlink，拒绝指向不存在/越界目标的 hardlink。
-- 归档中的设备节点/FIFO 不创建；运行时只绑定 `/dev/null`、`/dev/zero`、`/dev/random`、`/dev/urandom`。
+- 归档中的设备节点/FIFO 不创建；运行时在临时 `/dev` 中只创建 `null`、`zero`、`random`、`urandom`。
 - 仅应用 tar 的权限位（`0777`），不设置 setuid/setgid/sticky（Ubuntu 的 `/usr/bin/su`、`/usr/bin/passwd` 等 setuid 位会被去掉）；目录保留属主读写执行以便解压。
 - 只接受 Ubuntu Base（要求 `bin/bash` 与 `etc/os-release` 含 Ubuntu）；`bin -> usr/bin` 等符号链接按相对目标解析。
 - 安装时写入 `dragon` 用户（UID/GID 为应用 UID，shell `/bin/bash`）、`/etc/group` 与 `/etc/resolv.conf`（若原文件是符号链接先删除再写普通文件）；不会修改 Android 系统文件。
@@ -42,7 +42,7 @@
 
 ## chroot 启动与降权
 
-启动前通过 `su` 运行固定支持检查（UID、架构、`command -v chroot/mount/umount`），需要用户确认。每次任务运行前再次显示完整命令、工作目录、挂载与风险并确认。
+可通过 `su` 运行固定只读检查（UID、架构、`chroot/mount/umount/mknod` 路径），需要用户确认。找到工具不代表系统允许挂载或创建设备。每次任务运行前再次显示完整命令、工作目录、挂载与风险并确认。
 
 Root 仅用于：
 
@@ -68,10 +68,12 @@ chroot "$ROOTFS" /usr/bin/setpriv --reuid <应用UID> --regid <应用GID> \
 | --- | --- | --- |
 | `<rootfs>/proc` | procfs | 进程/系统信息，许多开发工具需要 |
 | `<rootfs>/tmp` | tmpfs（64 MiB，1777） | 临时文件 |
-| `<rootfs>/dev/null` 等 4 项 | 单设备 bind | 最小设备节点；不挂载整个 Android `/dev` |
+| `<rootfs>/dev` | tmpfs（1 MiB，0755，nosuid、noexec、dev） | 仅创建字符设备 null (1:3)、zero (1:5)、random (1:8)、urandom (1:9)，不挂载整个 Android `/dev` |
 | `<rootfs>/home/dragon/projects` | bind，读写 | 绑定应用私有项目目录，rootfs 更新时保留 |
 
 不挂载 Android 用户目录、`/data`、`/storage`、系统目录或设备全量节点。阶段 E 才提供用户逐项手动添加的 Android 路径挂载。
+
+#54 的单设备绑定在部分 Android 上可能触发 `losetup`。新版不走该路径，退出和手动清理仍会尝试卸载旧版残留绑定，再卸载临时 `/dev`。准备失败时请查看标准错误中的具体步骤；不会切换为 Root 执行用户命令，也不会自动重试。无需为此重新解压 Ubuntu。
 
 命令在 chroot 内以应用 UID 运行，不保留 Root 身份。包装脚本在退出时卸载上述挂载点；取消/异常后可用“清理挂载”固定脚本清理。chroot 不是安全沙箱：`/proc` 仍可能暴露进程信息，应用 UID 可访问本应用私有数据；配置错误或内核漏洞可能影响主机。无法确认降权或挂载能力时应报告限制，而不是宣称已隔离。
 

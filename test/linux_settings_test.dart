@@ -113,6 +113,7 @@ class _FakeBridge extends LinuxBridge {
       chrootPath: '/system/bin/chroot',
       mountPath: '/system/bin/mount',
       umountPath: '/system/bin/umount',
+      mknodPath: '/system/bin/mknod',
     );
   }
 
@@ -434,10 +435,12 @@ void main() {
     await tester.pumpAndSettle();
     await _tapVisible(tester, find.text('检查 chroot 支持'));
     expect(find.text(linuxChrootSupportCommand), findsOneWidget);
+    expect(linuxChrootSupportCommand, contains('command -v mknod'));
     await _tapVisible(tester, find.widgetWithText(FilledButton, '继续检查'));
     expect(bridge.supportCalls, 1);
     expect(find.text('Root 可用'), findsOneWidget);
     expect(find.text('/system/bin/chroot'), findsOneWidget);
+    expect(find.text('/system/bin/mknod'), findsOneWidget);
     expect(find.text('aarch64'), findsOneWidget);
   });
 
@@ -462,6 +465,7 @@ void main() {
     await _tapVisible(tester, find.widgetWithText(FilledButton, '运行'));
     expect(find.text('运行 Linux 命令'), findsOneWidget);
     expect(find.text('ls -la'), findsWidgets);
+    expect(find.textContaining('挂载：/dev（临时 tmpfs'), findsOneWidget);
     expect(find.textContaining('命令在 chroot 内以应用 UID 运行'), findsWidgets);
     await _tapVisible(tester, find.widgetWithText(FilledButton, '继续运行'));
     expect(executor.starts.single['command'], 'ls -la');

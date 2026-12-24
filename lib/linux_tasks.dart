@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'linux_environment.dart';
+import 'pet_task_feedback.dart';
 
 enum LinuxTaskStatus { running, succeeded, failed, cancelled, unknown }
 
@@ -594,11 +595,16 @@ String validateProjectName(String raw) {
 /// home drawer terminal card and model tool calls all observe the same task
 /// controller and the same native event stream.
 class LinuxTaskHub {
-  LinuxTaskHub._();
+  LinuxTaskHub._() {
+    controller.addListener(
+      () => _feedback.update(controller.current?.status.name),
+    );
+  }
 
   static final LinuxTaskHub instance = LinuxTaskHub._();
 
   final LinuxBridge bridge = const LinuxBridge();
+  final _feedback = PetTaskFeedback();
   late final LinuxTaskController controller = LinuxTaskController(
     executor: NativeLinuxExecutor(bridge),
   );

@@ -246,7 +246,7 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
       title: '检查 chroot 支持',
       command: linuxChrootSupportCommand,
       impacts: [
-        '将通过 su 请求 Root 授权；只运行上述固定只读检查命令（UID、架构、chroot/mount/umount 是否存在）。',
+        '将通过 su 请求 Root 授权；只检查 UID、架构及 chroot、mount、umount、mknod 命令是否存在。',
         '不会挂载、修改文件或启动 chroot；超时或结果未知时不会自动重试。',
       ],
       confirmLabel: '继续检查',
@@ -279,7 +279,7 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
       command:
           'su -c <固定清理脚本>\n'
           '将卸载：$rootfs/home/dragon/projects、$rootfs/dev/null、$rootfs/dev/zero、'
-          '$rootfs/dev/random、$rootfs/dev/urandom、$rootfs/tmp、$rootfs/proc',
+          '$rootfs/dev/random、$rootfs/dev/urandom（兼容旧版）、$rootfs/dev、$rootfs/tmp、$rootfs/proc',
       impacts: [
         '将通过 su 请求 Root 授权；只卸载本项目 chroot 的上述挂载点，不会卸载其他挂载。',
         '清理用于卸载 rootfs 前或取消任务后残留的挂载；不会修改项目文件。',
@@ -763,7 +763,7 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
           icon: Icons.shield_outlined,
           children: [
             Text(
-              '先检查 Root、ARM64 与 chroot/mount/umount 是否可用；不会挂载或修改文件。',
+              '检查 Root、ARM64 与 chroot、mount、umount、mknod 是否可用；不会挂载或修改文件。',
               style: theme.textTheme.bodyMedium,
             ),
             const SizedBox(height: 12),
@@ -819,6 +819,10 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
                 _LinuxInfoRow(
                   label: 'umount',
                   value: _support!.umountPath ?? '未找到',
+                ),
+                _LinuxInfoRow(
+                  label: 'mknod',
+                  value: _support!.mknodPath ?? '未找到',
                 ),
               ],
               if (_support!.output.isNotEmpty) ...[
@@ -925,11 +929,11 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
               _LinuxInfoRow(
                 label: 'Root',
                 value: task.rootUsed
-                    ? '启动 chroot 经过 Root；命令以应用 UID 运行'
+                    ? '启动 chroot 需要 Root；仅在准备成功并降权后才执行命令'
                     : '未经过 Root',
               ),
               if (task.mounts.isNotEmpty)
-                _LinuxInfoRow(label: '挂载', value: task.mounts.join('；')),
+                _LinuxInfoRow(label: '计划挂载', value: task.mounts.join('；')),
               if (task.message.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(task.message),
@@ -1120,7 +1124,7 @@ class _LinuxSettingsScreenState extends State<LinuxSettingsScreen> {
             Text(
               '• /proc（进程信息）\n'
               '• /tmp（tmpfs 临时文件）\n'
-              '• /dev/null、/dev/zero、/dev/random、/dev/urandom（单设备绑定）\n'
+              '• /dev（临时 tmpfs，仅创建 null、zero、random、urandom 四个字符设备）\n'
               '• /home/dragon/projects（绑定应用内部项目目录）',
             ),
             SizedBox(height: 8),

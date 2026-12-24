@@ -1,0 +1,15 @@
+大肥鱼灵动动作来源与许可
+
+上游动画预览：https://github.com/PC2005-cloud/dsh-pet
+固定版本：41adc398ee51c7cd966e01f8d97a906c7a363199
+角色原型：溟月（@上善无形）；DeepSeek 大肥鱼女仆造型（@ZipZipPipe）。
+这是社区二创角色，与 DeepSeek 官方无隶属或背书关系。
+
+动画素材及改编帧：CC BY-NC-SA 4.0（署名—非商业—相同方式共享）。
+已按署名公开纳入龙骨开源仓库和 CI 测试构建；素材不按 MIT 许可，
+不得用于商业目的，改编帧继续遵守 CC BY-NC-SA 4.0。
+许可证：https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+
+龙骨处理：仅取无声 GIF 预览抽帧、透明边距裁切、走路水镜像、
+统一缩放为 144×144，重编码为无损 RGBA WebP；未执行上游代码。
+完整署名与修改说明见 assets/pets/dafeiyu_motion/NOTICE。

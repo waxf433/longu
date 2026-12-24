@@ -62,6 +62,7 @@ class MainActivity : FlutterActivity() {
         rootBridge?.destroy()
         rootBridge = RootBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         linuxBridge?.destroy()
+        FloatingPetService.showTaskStatus(null)
         linuxBridge = LinuxBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         suiBridge?.destroy()
         suiBridge = SuiBridge(this, flutterEngine.dartExecutor.binaryMessenger)
@@ -318,6 +319,34 @@ class MainActivity : FlutterActivity() {
                             result.error("interaction_failed", error.message, null)
                         }
                     }
+                    "showPetTaskStatus" -> {
+                        val status = call.arguments as? String
+                        if (status !in setOf("running", "succeeded", "failed", "cancelled", "unknown")) {
+                            result.error("invalid_task_status", "Unknown task status", null)
+                        } else {
+                            FloatingPetService.showTaskStatus(status)
+                            result.success(null)
+                        }
+                    }
+                    "petLearningState", "setPetLearningEnabled", "resetPetLearning" -> {
+                        val enabled = call.arguments as? Boolean
+                        if (call.method == "setPetLearningEnabled" && enabled == null) {
+                            result.error("invalid_learning_setting", "Expected a boolean", null)
+                        } else {
+                            try {
+                                val state = when (call.method) {
+                                    "setPetLearningEnabled" -> PetAppearanceStore.setLearningEnabled(this, enabled!!)
+                                    "resetPetLearning" -> PetAppearanceStore.resetLearning(this)
+                                    else -> PetAppearanceStore.learningState(this)
+                                }
+                                result.success(state)
+                            } catch (_: RuntimeException) {
+                                result.error("learning_unavailable", "Pet learning is unavailable", null)
+                            } finally {
+                                if (call.method != "petLearningState") FloatingPetService.refreshLearningIfRunning()
+                            }
+                        }
+                    }
                     "consumePendingPetAction" -> {
                         val action = synchronized(MainActivity::class.java) {
                             val pending = pendingPetAction
@@ -414,6 +443,7 @@ class MainActivity : FlutterActivity() {
         rootBridge?.destroy()
         rootBridge = null
         linuxBridge?.destroy()
+        FloatingPetService.showTaskStatus(null)
         linuxBridge = null
         suiBridge?.destroy()
         suiBridge = null
