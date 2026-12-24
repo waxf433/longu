@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'chat_client.dart';
 import 'chat_call_ui.dart';
+import 'builtin_island.dart';
 import 'call_options.dart';
 import 'chat_history_store.dart';
 import 'chat_session_store.dart';
@@ -39,6 +40,7 @@ import 'voice_controller.dart';
 import 'voice_call.dart';
 
 final _voiceRouteObserver = RouteObserver<PageRoute<void>>();
+const _dragonboneBrandImage = 'assets/images/dragonbone_icon.jpg';
 
 const _appVersion = String.fromEnvironment(
   'DRAGONBONE_VERSION_NAME',
@@ -57,6 +59,9 @@ void main() {
     yield LicenseEntryWithLineBreaks([
       '大肥鱼灵动动作 · PC2005-cloud/dsh-pet',
     ], await rootBundle.loadString('assets/pets/dafeiyu/MOTION_NOTICE.txt'));
+    yield LicenseEntryWithLineBreaks([
+      '灵动岛 · dsh-island-go',
+    ], await rootBundle.loadString('docs/licenses/dsh-island-go.txt'));
   });
   runApp(const DragonboneApp());
 }
@@ -168,7 +173,7 @@ class _DragonboneAppState extends State<DragonboneApp> {
     theme: _buildTheme(Brightness.light),
     darkTheme: _buildTheme(Brightness.dark),
     home: !_ready
-        ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+        ? const Scaffold(body: Center(child: _DragonboneBrandMark(size: 84)))
         : _onboardingComplete
         ? HomeScreen(themeMode: _themeMode, onThemeModeChanged: _setThemeMode)
         : OnboardingScreen(onComplete: _completeOnboarding),
@@ -252,6 +257,7 @@ class _ChatScreenState extends State<ChatScreen>
   String? _sessionId;
   ChatPreferences _options = defaultChatPreferences;
   CallTrace? _trace;
+  CallTrace? _latestIslandTrace;
   _FailedAttempt? _failedAttempt;
 
   void _setChatModel(ModelProfile? profile) {
@@ -927,6 +933,7 @@ class _ChatScreenState extends State<ChatScreen>
       _pendingStreamText.clear();
       setState(() {
         _trace = trace;
+        _latestIslandTrace = trace;
         _failedAttempt = null;
         _outgoing = outgoing;
         _partial = null;
@@ -955,6 +962,11 @@ class _ChatScreenState extends State<ChatScreen>
                 if (!_isCurrent(epoch)) return;
                 setState(() => trace.add(text));
               },
+              onUsage: (usage) {
+                if (!_isCurrent(epoch)) return;
+                trace.recordUsage(usage);
+                original.onUsage?.call(usage);
+              },
             )
           : original;
       const maxToolRounds = 4;
@@ -971,6 +983,7 @@ class _ChatScreenState extends State<ChatScreen>
           'protocol': protocol,
         };
         final roundText = StringBuffer();
+        trace.beginRequest();
         if (client is StreamingChatClient) {
           await for (final delta in client.stream(
             requestUri,
@@ -980,6 +993,7 @@ class _ChatScreenState extends State<ChatScreen>
           )) {
             if (!_isCurrent(epoch)) return;
             if (delta.isEmpty) continue;
+            if (!trace.isReplying) trace.markReplying();
             roundText.write(delta);
             _pendingStreamText.write(delta);
             _scheduleStreamFlush(epoch, trace);
@@ -990,6 +1004,7 @@ class _ChatScreenState extends State<ChatScreen>
           if (!_isCurrent(epoch)) return;
           roundText.write(answer);
           if (answer.trim().isNotEmpty) {
+            trace.markReplying();
             setState(() {
               _partial = _ChatMessage(answer, false, trace: trace);
               _messages.add(_partial!);
@@ -998,6 +1013,7 @@ class _ChatScreenState extends State<ChatScreen>
         }
         if (!_isCurrent(epoch)) return;
         if (cancellation.isCancelled) throw const ChatRequestCancelled();
+        trace.endRequest();
         final raw = roundText.toString();
         LinuxToolRequest? request;
         try {
@@ -1058,7 +1074,7 @@ class _ChatScreenState extends State<ChatScreen>
       if (_partial == null) {
         throw const ChatRequestException('模型服务没有返回文字内容');
       }
-      trace.clock.stop();
+      trace.finish();
       onReply?.call(_partial!.text);
       _trace = null;
       _outgoing = null;
@@ -1276,7 +1292,7 @@ class _ChatScreenState extends State<ChatScreen>
     // An error, stop or dispose can precede the next display frame.
     _cancelStreamFrame();
     _mergePendingStreamText(trace: activeTrace);
-    activeTrace?.clock.stop();
+    activeTrace?.finish();
     _trace = null;
     final partial = _partial;
     final activeOutgoing = outgoing ?? _outgoing;
@@ -1383,6 +1399,7 @@ class _ChatScreenState extends State<ChatScreen>
       setState(() {
         _sessionSnapshot = snapshot;
         _sessionId = created.id;
+        _latestIslandTrace = null;
         _setChatModel(newSessionModel);
         _messages.clear();
         _restoreDraft(created.id);
@@ -1442,6 +1459,7 @@ class _ChatScreenState extends State<ChatScreen>
       setState(() {
         _failedAttempt = null;
         _sessionId = target.id;
+        _latestIslandTrace = null;
         _messages
           ..clear()
           ..addAll(target.messages.map(_fromHistoryMessage));
@@ -1629,8 +1647,9 @@ class _ChatScreenState extends State<ChatScreen>
       _cancelStreamFrame();
       _pendingStreamText.clear();
       if (_partial == null && _outgoing != null) _restoreFailedTurn(_outgoing!);
-      _trace?.clock.stop();
+      _trace?.finish();
       _trace = null;
+      _latestIslandTrace = null;
       _outgoing = null;
       _partial = null;
       _failedAttempt = null;
@@ -1962,14 +1981,9 @@ class _ChatScreenState extends State<ChatScreen>
                 borderRadius: BorderRadius.circular(23),
                 border: Border.all(color: theme.colorScheme.outlineVariant),
               ),
-              child: Padding(
-                padding: const EdgeInsets.all(5),
-                child: Image.asset(
-                  'assets/pets/dafeiyu/front.png',
-                  width: 56,
-                  height: 56,
-                  excludeFromSemantics: true,
-                ),
+              child: const Padding(
+                padding: EdgeInsets.all(5),
+                child: _DragonboneBrandMark(size: 56),
               ),
             ),
             const SizedBox(height: 12),
@@ -2258,6 +2272,7 @@ class _ChatScreenState extends State<ChatScreen>
             padding: EdgeInsets.only(top: 4),
             child: Text('正在等待系统语音识别，可继续编辑草稿或取消'),
           ),
+        BuiltinIslandStrip(trace: _latestIslandTrace),
         SafeArea(
           top: false,
           child: Container(
@@ -2558,11 +2573,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       color: colors.primaryContainer,
                       borderRadius: BorderRadius.circular(22),
                     ),
-                    child: Icon(
-                      item.$1,
-                      color: colors.onPrimaryContainer,
-                      size: 31,
-                    ),
+                    child: _page == 0
+                        ? const _DragonboneBrandMark(size: 66)
+                        : Icon(
+                            item.$1,
+                            color: colors.onPrimaryContainer,
+                            size: 31,
+                          ),
                   ),
                   const SizedBox(height: 28),
                   Text(
@@ -3573,13 +3590,44 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
     }
   }
 
-  void _openNewProfile() {
+  Future<void> _openMagpieSetup() async {
+    if (_busy) return;
+    final usePreset = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('接入已有 Magpie 网关'),
+        content: const Text(
+          '此入口只预填 OpenAI 兼容渠道。需要你先自行运行 Magpie 并配置模型。'
+          '龙骨不会安装或启动网关、读取其他应用的订阅凭据，也不会替你发送请求。'
+          '在下一页核对地址、填写模型及网关要求的 API Key 后再保存。'
+          '默认地址指本机；访问其他设备时请填写你信任的 HTTPS 地址。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('预填渠道'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && usePreset == true) _openNewProfile(magpie: true);
+  }
+
+  void _openNewProfile({bool magpie = false}) {
     if (_busy) return;
     setState(() {
       _editingProfileId = 'channel-${DateTime.now().microsecondsSinceEpoch}';
       _provider.clear();
       _protocol = 'openai';
       _endpoint.clear();
+      if (magpie) {
+        _provider.text = 'Magpie 网关';
+        _endpoint.text = 'http://127.0.0.1:3425/v1';
+      }
       _model.clear();
       _selectedModels = [];
       _expandModels = false;
@@ -4075,6 +4123,12 @@ class _ModelSettingsScreenState extends State<ModelSettingsScreen> {
           onPressed: _busy ? null : _openNewProfile,
           icon: const Icon(Icons.add_rounded),
           label: const Text('添加渠道'),
+        ),
+        TextButton.icon(
+          key: const ValueKey('magpie-channel'),
+          onPressed: _busy ? null : _openMagpieSetup,
+          icon: const Icon(Icons.route_outlined),
+          label: const Text('接入已有 Magpie 网关'),
         ),
       ],
     );
@@ -4722,6 +4776,23 @@ class _FormIntro extends StatelessWidget {
           ),
         ),
       ],
+    ),
+  );
+}
+
+class _DragonboneBrandMark extends StatelessWidget {
+  const _DragonboneBrandMark({required this.size});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(size / 4),
+    child: Image.asset(
+      _dragonboneBrandImage,
+      width: size,
+      height: size,
+      excludeFromSemantics: true,
     ),
   );
 }

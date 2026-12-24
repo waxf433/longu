@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dragonbone/call_options.dart';
+import 'package:dragonbone/chat_call_ui.dart' show CallDetails;
 import 'package:dragonbone/chat_history_store.dart';
 import 'package:dragonbone/chat_session_store.dart';
 import 'package:dragonbone/main.dart';
@@ -150,9 +151,23 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('思考中'), findsOneWidget);
+      final island = find.byKey(const ValueKey('builtin-island-strip'));
+      expect(
+        find.descendant(of: island, matching: find.textContaining('思考中')),
+        findsOneWidget,
+      );
+      final thinkingDetail = find.ancestor(
+        of: find.textContaining('思考中'),
+        matching: find.byType(CallDetails),
+      );
+      expect(thinkingDetail, findsOneWidget);
       expect(find.text('服务返回的摘要'), findsNothing);
-      await tester.tap(find.textContaining('思考中'));
+      await tester.tap(
+        find.descendant(
+          of: thinkingDetail,
+          matching: find.textContaining('思考中'),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(find.text('服务返回的摘要'), findsNothing);
       expect(find.textContaining('为避免展示隐藏的内部推理内容'), findsOneWidget);
@@ -164,7 +179,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       unawaited(transport.input.close());
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.text('正文回复'), findsOneWidget);
       expect(find.text('服务返回的摘要'), findsNothing);
       await tester.tap(find.textContaining('思考详情'));

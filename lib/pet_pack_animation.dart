@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import 'pet_preview_stage.dart';
+
 const _actionLabels = <String, String>{
   'idle': '待机',
   'walk': '走路',
@@ -249,6 +251,21 @@ class _PetPackAnimationPreviewState extends State<PetPackAnimationPreview>
     );
   }
 
+  void _playFromStage(String requested) {
+    final action = _actions.contains(requested) ? requested : _action;
+    if (action == null) return;
+    setState(() {
+      _wantPlaying = !MediaQuery.disableAnimationsOf(context);
+      if (action != _action) {
+        _action = action;
+        _request();
+      } else {
+        _frame = 0;
+      }
+    });
+    _scheduleFrame();
+  }
+
   @override
   void deactivate() {
     _wantPlaying = false;
@@ -275,19 +292,22 @@ class _PetPackAnimationPreviewState extends State<PetPackAnimationPreview>
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Image(
-            image: ResizeImage(
-              MemoryImage(bytes),
-              width: 96,
-              height: 96,
-              policy: ResizeImagePolicy.fit,
-            ),
+          PetPreviewStage(
             height: 120,
-            fit: BoxFit.contain,
-            gaplessPlayback: true,
-            errorBuilder: (context, error, stackTrace) => const SizedBox(
-              height: 120,
-              child: Center(child: Icon(Icons.pets, size: 64)),
+            spriteSize: 104,
+            onAction: _action == null ? null : _playFromStage,
+            sprite: (context, _) => Image(
+              image: ResizeImage(
+                MemoryImage(bytes),
+                width: 96,
+                height: 96,
+                policy: ResizeImagePolicy.fit,
+              ),
+              fit: BoxFit.contain,
+              gaplessPlayback: true,
+              excludeFromSemantics: true,
+              errorBuilder: (context, error, stackTrace) =>
+                  const Center(child: Icon(Icons.pets, size: 64)),
             ),
           ),
           const SizedBox(height: 8),
@@ -342,6 +362,12 @@ class _PetPackAnimationPreviewState extends State<PetPackAnimationPreview>
                 icon: Icon(_wantPlaying ? Icons.pause : Icons.play_arrow),
                 label: Text(_wantPlaying ? '暂停' : '播放'),
               ),
+              if (actions.contains('feed'))
+                TextButton.icon(
+                  onPressed: () => _playFromStage('feed'),
+                  icon: const Icon(Icons.restaurant_outlined),
+                  label: const Text('试试喂食'),
+                ),
             ],
           ),
           if (_loading) const Text('正在加载动画…'),

@@ -2,7 +2,7 @@
 
 Run with SOURCE_DIR (the pinned preview GIFs) and a new OUTPUT_DIR under
 .artifacts/. Requires Pillow with lossless WebP support. No network or upstream
-code execution. The output is for local, noncommercial test snapshots only.
+code execution. The derived motion frames retain their CC BY-NC-SA 4.0 license.
 """
 
 import argparse
@@ -10,20 +10,30 @@ from dataclasses import dataclass
 import hashlib
 from io import BytesIO
 import json
+import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PIL import Image, ImageOps, ImageSequence
+from PIL import Image, ImageDraw, ImageOps, ImageSequence
 
 
 REPOSITORY = "https://github.com/PC2005-cloud/dsh-pet"
 REVISION = "41adc398ee51c7cd966e01f8d97a906c7a363199"
 PREVIEW = f"{REPOSITORY}/tree/{REVISION}/dsh-pet/assets/preview"
 INPUT_SIZE = (220, 124)
-# Every clip shares the same subject placement; never center or scale a frame
-# individually. Preserve airborne offsets and hand/prop movement on this crop.
-CROP = (44, -5, 176, 127)  # Right/bottom exclusive, extends to transparent padding.
-SIZE = (144, 144)
+# One native-pixel crop with transparent margin for the entire alpha union.
+# Never center or scale frames individually: that would flatten real jumps, props and gestures.
+CROP = (52, 2, 168, 118)  # Right/bottom exclusive.
+SIZE = (116, 116)
+# Original 306px tall art matches the 92/116 idle silhouette height and 112/116 foot line.
+STILL_SIZE = (386, 386)
+STILL_FOOT = 373
+STILL_ASSETS = Path(__file__).resolve().parent.parent / "assets/pets/dafeiyu"
+STILL_HASHES = {
+    "front": "662e1e5b31500604d0f30ca18e8eeea8f9713b11f73a1f5a14c3da34f21ef92d",
+    "side": "b4d1189b2f24496e17606ff9137b1b6de56f2398a3a8f147f013a6b26a963848",
+    "back": "ac54b5be1a589f840f9f4996590a083a6f32f2f3cb0cdbf653ec579f53b63007",
+}
 MAX_BYTES = 5 * 1024 * 1024
 
 
@@ -99,7 +109,7 @@ def extract(source: Path, clip: Clip) -> list[tuple[Image.Image, int]]:
                 rgba = rgba.crop(CROP)
                 if clip.mirror:
                     rgba = ImageOps.mirror(rgba)
-                frames.append(rgba.resize(SIZE, Image.Resampling.LANCZOS))
+                frames.append(rgba)
 
     # Charge skipped frames' hold times to the retained predecessor. Scale the
     # cumulative timeline before rounding so frame rounding cannot cause drift.
@@ -116,10 +126,94 @@ def extract(source: Path, clip: Clip) -> list[tuple[Image.Image, int]]:
     return manifest
 
 
-def write_frame(path: Path, frame: Image.Image) -> str:
+def still_source(name: str) -> Image.Image:
+    raw = (STILL_ASSETS / f"{name}.png").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != STILL_HASHES[name]:
+        raise ValueError(f"Invalid pinned still PNG checksum: {name}")
+    with Image.open(BytesIO(raw)) as image:
+        rgba = image.convert("RGBA")
+    if rgba.height != 306 or rgba.getbbox() != (0, 0, *rgba.size):
+        raise ValueError(f"Unexpected still silhouette: {name}")
+    return rgba
+
+
+def display_stills(output: Path) -> None:
+    for name in STILL_HASHES:
+        rgba = still_source(name)
+        if name == "side":
+            rgba = ImageOps.mirror(rgba)
+        canvas = Image.new("RGBA", STILL_SIZE)
+        canvas.paste(rgba, ((STILL_SIZE[0] - rgba.width) // 2, STILL_FOOT - rgba.height))
+        write_frame(output / f"shown-{name}.webp", canvas, STILL_SIZE)
+
+
+def draw_arm(image: Image.Image, points: list[tuple[float, float]], near: bool) -> None:
+    """Draw one sleeve, cuff and reaching hand at the illustration's native scale."""
+    draw = ImageDraw.Draw(image)
+    shoulder, elbow, wrist = points
+    edge = "#231e30" if near else "#302b45"
+    sleeve = "#303864" if near else "#40486f"
+    skin = "#ffebe6" if near else "#dcc4cb"
+    cuff = "#f5eef3" if near else "#d2cade"
+    hand_x, hand_y = wrist[0] - 4, wrist[1] - 9
+    draw.ellipse((hand_x - 11, hand_y - 13, hand_x + 10, hand_y + 12), fill=skin,
+                 outline=edge, width=2)
+    draw.ellipse((hand_x + 1, hand_y - 5, hand_x + 12, hand_y + 8), fill=skin,
+                 outline=edge, width=2)
+    draw.ellipse((hand_x - 9, hand_y - 10, hand_x + 7, hand_y + 8), fill=skin)
+    draw.arc((hand_x - 6, hand_y - 11, hand_x + 10, hand_y + 8), 270, 345,
+             fill="#b894a0", width=1)
+    draw.line(points, fill=edge, width=21, joint="curve")
+    draw.line(points, fill=sleeve, width=17, joint="curve")
+    sx, sy = shoulder
+    draw.ellipse((sx - 10, sy - 10, sx + 10, sy + 10), fill=sleeve, outline=edge, width=2)
+    wx, wy = wrist
+    ex, ey = elbow
+    dx, dy = ex - wx, ey - wy
+    length = math.hypot(dx, dy)
+    dx, dy = dx / length, dy / length
+    cuff_start = (wx - dy * 9, wy + dx * 9)
+    cuff_end = (wx + dy * 9, wy - dx * 9)
+    draw.line((cuff_start, cuff_end), fill=edge, width=8)
+    draw.line((cuff_start, cuff_end), fill=cuff, width=5)
+
+
+def climb_frames() -> list[tuple[Image.Image, int]]:
+    """A Dragonbone 2D cutout/paint-over, not an upstream animation or skeleton."""
+    source = still_source("side")
+    # The side illustration is left-facing, with its near arm lowered. Remove the
+    # visible old hand/arm from the surface using nearby dress texture and cover
+    # the shoulder joint with the articulated near sleeve in every pose.
+    patch = source.crop((61, 219, 87, 247))
+    texture = source.crop((87, 218, 113, 246))
+    mask = Image.new("L", patch.size)
+    ImageDraw.Draw(mask).polygon([(3, 0), (22, 0), (25, 14), (24, 24),
+                                  (20, 27), (1, 27), (0, 18)], fill=255)
+    source.paste(texture, (61, 219), mask)
+
+    # One controlled alternating six-pose loop: both hands stay above the
+    # shoulders; opposite reaches and body bob sell each pull.
+    frames = []
+    for index in range(6):
+        phase = index * math.tau / 6
+        reach = math.cos(phase)
+        bob = round(3 * math.sin(phase))
+        canvas = Image.new("RGBA", STILL_SIZE)
+        x, y = 55, 67 + bob
+        draw_arm(canvas, [(x + 50, y + 197), (x + 15, y + 154 + 4 * reach),
+                          (19 + 3 * (1 + reach), y + 110 + 12 * reach)], near=False)
+        canvas.alpha_composite(source, (x, y))
+        draw_arm(canvas, [(x + 73, y + 219), (x + 29, y + 166 - 7 * reach),
+                          (37 + 4 * (1 - reach), y + 94 - 15 * reach)], near=True)
+        # Match the player-facing baseline; the service turns it toward either wall.
+        frames.append((ImageOps.mirror(canvas), 115))
+    return frames
+
+
+def write_frame(path: Path, frame: Image.Image, size: tuple[int, int]) -> str:
     frame.save(path, "WEBP", lossless=True, quality=100, method=6, exact=True)
     with Image.open(path) as stored:
-        if stored.format != "WEBP" or stored.mode != "RGBA" or stored.size != SIZE or stored.n_frames != 1:
+        if stored.format != "WEBP" or stored.mode != "RGBA" or stored.size != size or stored.n_frames != 1:
             raise ValueError(f"Unexpected output format: {path.name}")
         alpha = stored.getchannel("A")
         width, height = stored.size
@@ -134,7 +228,7 @@ def write_frame(path: Path, frame: Image.Image) -> str:
 
 
 def notice(manifest: dict) -> str:
-    intro = f"""大肥鱼 / Whale maid — Dragonbone local motion test artwork
+    intro = f"""大肥鱼 / Whale maid — Dragonbone motion artwork
 
 Source animation: PC2005-cloud / dsh-pet — {REPOSITORY}
 Pinned source commit: {REVISION}
@@ -154,19 +248,25 @@ credit modifications and share adaptations under the same terms for
 noncommercial use. License text and warranty disclaimer:
 https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
 
-Dragonbone only prepares these assets for a local noncommercial test snapshot;
-these files do not belong in the tracked application assets or a public build.
-Only silent GIF previews were used; no audio, video, or upstream code is included.
+Dragonbone includes these assets in its public repository and noncommercial CI
+test builds with attribution. No audio, video, or upstream code is included.
 
 Modifications by Dragonbone: composite GIF frames with Pillow, retain the sampled
-frame indices below, crop all 220×124 originals to XYXY ({', '.join(map(str, CROP))}) with
-transparent padding, mirror walk only from left- to right-facing, then Lanczos
-resize the shared square to 144×144. This preserves consistent size and floor
-position, including the source's real jumps. Save optimized lossless RGBA WebP
+frame indices below, and crop the original 220×124 frames to XYXY ({', '.join(map(str, CROP))}).
+Keep 116×116 native source pixels, no upscaling, sharpening or frame-by-frame
+centering. Mirror walk from left- to right-facing. The shared crop preserves
+the character scale, floor placement, gestures, props and real jumps.
+Save optimized lossless RGBA WebP
 frames (quality=100, method=6, exact=true). Assign skipped frame hold times to
 the preceding retained frame, proportionally scale the complete elapsed
 timeline as below and round frame boundaries to milliseconds. poster.webp is
-a byte-for-byte copy of the first idle frame. No new poses were generated.
+a byte-for-byte copy of the first idle frame.
+
+wallclimb: Dragonbone's six-frame 2D paint-over of the side.png line art from
+1190fasheqi/dafeiyu-pet (pinned 5b0e01856116bd2bae82df1f43c32faa5f056196, MIT;
+see ../dafeiyu/LICENSE), with newly drawn alternating raised hands and sleeves,
+body bob and a mirrorable side profile. Not a dsh-pet preview clip or 3D motion.
+The wallclimb adaptations in this directory are CC BY-NC-SA 4.0.
 
 Actions — source names and SHA-256, source indices [start, end), stride,
 time scale and resulting total milliseconds:
@@ -184,16 +284,21 @@ def convert(source: Path, output: Path) -> None:
     if output.exists():
         raise ValueError(f"Refusing to overwrite existing output: {output}")
     normalized = {action: extract(source, clip) for action, clip in CLIPS.items()}
+    normalized["wallclimb"] = climb_frames()
     with TemporaryDirectory(prefix=".dafeiyu-motion-", dir=output.parent) as staging:
         directory = Path(staging) / "frames"
         directory.mkdir()
+        stills = directory / "stills"
+        stills.mkdir()
+        display_stills(stills)
         manifest = {}
         for action, frames in normalized.items():
             entries = []
             unique = set()
             for index, (frame, duration) in enumerate(frames):
                 filename = f"{action}-{index:02d}.webp"
-                unique.add(write_frame(directory / filename, frame))
+                unique.add(write_frame(directory / filename, frame,
+                                       STILL_SIZE if action == "wallclimb" else SIZE))
                 entries.append({"file": filename, "durationMs": duration})
             if len(unique) < 2:
                 raise ValueError(f"No actual motion: {action}")
@@ -201,7 +306,7 @@ def convert(source: Path, output: Path) -> None:
         (directory / "poster.webp").write_bytes((directory / manifest["idle"][0]["file"]).read_bytes())
         (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         (directory / "NOTICE").write_text(notice(manifest), encoding="utf-8")
-        size = sum(path.stat().st_size for path in directory.iterdir())
+        size = sum(path.stat().st_size for path in directory.iterdir() if path.is_file())
         if size > MAX_BYTES:
             raise ValueError(f"Motion frames exceed budget: {size} bytes")
         directory.rename(output)

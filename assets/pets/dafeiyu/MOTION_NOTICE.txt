@@ -10,6 +10,8 @@
 不得用于商业目的，改编帧继续遵守 CC BY-NC-SA 4.0。
 许可证：https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
 
-龙骨处理：仅取无声 GIF 预览抽帧、透明边距裁切、走路水镜像、
-统一缩放为 144×144，重编码为无损 RGBA WebP；未执行上游代码。
+龙骨处理：仅取无声 GIF 预览抽帧，保留原始像素裁切成 116×116、
+走路水平方向镜像，重编码为无损 RGBA WebP，不作放大或锐化。
+侧身攀爬是龙骨基于本目录原侧视图绘制双手轮流上探的六帧 2D 改编，
+不是上游现成动作或 3D 骨骼动画；改编帧遵守上述许可证。
 完整署名与修改说明见 assets/pets/dafeiyu_motion/NOTICE。

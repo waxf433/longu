@@ -64,4 +64,23 @@ void main() {
     expect(calls.single.method, 'web');
     expect(calls.single.arguments, 'https://example.org/');
   });
+
+  testWidgets(
+    'built-in market browses locally then hands off a listed source',
+    (tester) async {
+      await open(tester);
+      await tester.tap(find.text('内置插件市场'));
+      await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+      await tester.enterText(find.byType(TextField), 'yetone/magpie');
+      await tester.pumpAndSettle();
+      expect(find.text('Magpie'), findsOneWidget);
+      final source = find.text('查看来源 · GitHub');
+      await tester.ensureVisible(source);
+      await tester.tap(source);
+      await tester.pumpAndSettle();
+      expect(calls.single.method, 'marketLink');
+      expect(calls.single.arguments, 'https://github.com/yetone/magpie');
+    },
+  );
 }

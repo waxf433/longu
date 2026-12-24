@@ -1,5 +1,26 @@
 # 开发批次记录
 
+## 2026-12-25：品牌、角色视觉与扩展入口（本地验证完成）
+
+- `main.dart` 与 Android 启动资源改回原龙骨像素标识；原 launcher PNG 保留，移除覆盖它的矢量版。新增 Magpie 网关预填，需确认，不保存草稿、不请求网络、不取其他应用凭据；Android 仅对 `127.0.0.1` 放行明文请求。
+- 大肥鱼内置动作按源像素取统一画布，静态帧调整透明留白，侧墙新增适配轨道；组内预览复用实际动作，试用不会激活待导入角色。市场目录与灵动岛为龙骨原生实现，原版 Node/Cordis 和 Magpie 守护进程未打包。
+- 分工定向结果：预览 61 项、市场 7 项、灵动岛 46 项、聊天客户端回归通过；桌宠 JVM 170 项、Android 35 全量 Kotlin 直接类型检查通过。
+- 整体验证：`flutter analyze --no-pub` 无问题；完整 `flutter test --no-pub -r expanded` **385 项通过**；`HarnessDestinationsTest` 3 项通过；Android SDK35 `aapt2` 资源编译/链接用测试 manifest 通过。首次全量有 2 项失败（灵动岛状态下旧聊天断言重复命中、市场测试搜索词命中两张卡片），均按新语义修正后全通过。尚无本轮 APK、提交或真机验证。
+
+## 2026-12-24 14:46：本地进度复核
+
+- 重新核对实际分支与 HEAD：`main` / `aff2e2eda1231e9729dfcd018a3eff1e1084f56c`，与 `origin/main` 一致；源码无新改动，仅文档交接记录和本地 `.artifacts/`。
+- 重新运行完整 `flutter analyze --no-pub`：无问题；本次仅询问本地进度，未重跑全量测试、构建、真机操作、安装、提交或推送。
+- 最新 APK 仍为 CI #55 的 `Dragonbone-1.0.0-test.55.1.apk`；不把它误称为本次新构建。
+
+## 2026-12-24：aff2e2e 大肥鱼表现与桌宠任务交付
+
+- 改动：大肥鱼动态帧资产、`BuiltinPetStore` 任务/互动动作、`PetInteractionLearning`、`PetTaskReaction`、Chroot/挂载准备修复、Android launcher 图标、任务活动与项目书签、ACP/Harness 本机入口和聊天工具结果二次确认。
+- 推送：`aff2e2eda1231e9729dfcd018a3eff1e1084f56c` 已在 `origin/main`；CI #55 / `51507541167` 成功。
+- 验证：Flutter 360 项、桌宠 JVM 168 项、`flutter analyze`、Android Kotlin SDK35 直接类型检查、资产核验均通过；未进行真机触摸/窗口/chroot/外部 Harness 互通验收。
+- APK：`/sdcard/Download/DSH-Go/Dragonbone-1.0.0-test.55.1.apk`，195692187 字节，SHA-256 `fc34ee6694b88a88217c5594f548f505af11efdf0b56d45542b0fde06da0b5d1`；ZIP CRC、固定证书和包内 motion/Ubuntu 资产通过。未自动安装。
+- 限制：权限子页截图改版尚未完成；真正 3D 骨骼不在当前版本；`.artifacts/` 仅本地缓存。
+
 ## 2026-12-24：大肥鱼真帧动作与本机测试构建（进行中）
 
 - 用户确认将素材按 CC BY-NC-SA 4.0 公开提交并用于 GitHub CI 测试构建；已更新 README、D-014、双方 NOTICE 与工作状态，移除“仅本地、不进仓库”的旧口径。

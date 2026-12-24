@@ -8,6 +8,7 @@
         android:label="龙骨"
         android:name="${applicationName}"
         android:allowBackup="false"
+        android:networkSecurityConfig="@xml/dragonbone_network_security"
         android:icon="@mipmap/ic_launcher">
         <activity
             android:name=".MainActivity"

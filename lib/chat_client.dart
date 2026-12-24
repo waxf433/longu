@@ -60,15 +60,43 @@ abstract interface class StreamingChatClient implements ChatClient {
   });
 }
 
+/// Token counts reported by the provider for a single HTTP request. Null means
+/// unreported; in particular a missing total is not reconstructed from parts.
+@immutable
+class ChatUsage {
+  const ChatUsage({
+    this.inputTokens,
+    this.outputTokens,
+    this.totalTokens,
+    this.cachedInputTokens,
+  });
+
+  final int? inputTokens;
+  final int? outputTokens;
+  final int? totalTokens;
+  final int? cachedInputTokens;
+
+  bool get hasCounts =>
+      inputTokens != null ||
+      outputTokens != null ||
+      totalTokens != null ||
+      cachedInputTokens != null;
+}
+
 class DefaultChatClient implements StreamingChatClient {
-  const DefaultChatClient({this.clientFactory, this.onThinking});
+  const DefaultChatClient({this.clientFactory, this.onThinking, this.onUsage});
 
   final http.Client Function()? clientFactory;
   final ValueChanged<String>? onThinking;
 
+  /// At most once per attempt, after a valid terminal response frame. No
+  /// estimate is emitted for interruption or when usage fields are absent.
+  final ValueChanged<ChatUsage>? onUsage;
+
   static const _limit = 1024 * 1024;
   static const _wait = Duration(seconds: 45);
   static const _total = Duration(minutes: 5);
+  static const _usageTrailerWait = Duration(milliseconds: 750);
 
   @override
   Future<String> complete(
@@ -117,9 +145,9 @@ class DefaultChatClient implements StreamingChatClient {
 
     void cancel() => interrupt(const ChatRequestCancelled());
 
-    Future<T> race<T>(Future<T> operation) {
+    Future<T> race<T>(Future<T> operation, {Duration wait = _wait}) {
       final result = Completer<T>();
-      final timer = Timer(_wait, () {
+      final timer = Timer(wait, () {
         if (!result.isCompleted) result.completeError(TimeoutException(''));
       });
       void abort(ChatRequestException error) {
@@ -171,7 +199,11 @@ class DefaultChatClient implements StreamingChatClient {
           throw ChatRequestException('模型服务返回 HTTP ${response.statusCode}$hint');
         }
         input = StreamIterator(response.stream);
-        final parser = _ResponseParser(protocol, onThinking);
+        final parser = _ResponseParser(
+          protocol,
+          onThinking,
+          collectUsage: onUsage != null,
+        );
         var outputBytes = 0;
         var hasText = false;
         void publish(Iterable<String> deltas) {
@@ -192,10 +224,35 @@ class DefaultChatClient implements StreamingChatClient {
         }
         if (interrupted != null) throw interrupted!;
         if (!parser.finished) publish(parser.end());
-        if (parser.terminalError != null) throw parser.terminalError!;
         if (!parser.finished) {
+          if (parser.terminalError != null) throw parser.terminalError!;
           throw const ChatRequestException('模型响应意外中断，已保留收到的内容');
         }
+        // Some SSE servers append a separate usage frame after finishing the
+        // text. Never wait for the normal body timeout or accept additional
+        // text from this trailer.
+        deadline.cancel();
+        if (parser.expectsUsageTrailer) {
+          final clock = Stopwatch()..start();
+          while (parser.expectsUsageTrailer) {
+            final wait = _usageTrailerWait - clock.elapsed;
+            if (wait <= Duration.zero) break;
+            try {
+              if (!await race(input!.moveNext(), wait: wait)) break;
+              if (interrupted != null) throw interrupted!;
+              parser.addUsageTrailer(input!.current);
+            } catch (_) {
+              if (interrupted != null) throw interrupted!;
+              // A malformed/missing optional trailer cannot invalidate text
+              // already completed by the provider's finish marker.
+              break;
+            }
+          }
+        }
+        if (interrupted != null) throw interrupted!;
+        final usage = parser.usage;
+        if (usage.hasCounts) onUsage?.call(usage);
+        if (parser.terminalError != null) throw parser.terminalError!;
         if (!hasText) {
           throw const ChatRequestException('模型服务没有返回文字内容');
         }
@@ -344,10 +401,80 @@ class DefaultChatClient implements StreamingChatClient {
 /// Byte-oriented framing keeps split UTF-8 code points intact and bounds memory
 /// before decoding. SSE uses blank lines; Ollama uses individual JSON lines.
 class _ResponseParser {
-  _ResponseParser(this.protocol, this.onThinking);
+  _ResponseParser(this.protocol, this.onThinking, {required this.collectUsage});
 
   final String protocol;
   final ValueChanged<String>? onThinking;
+  final bool collectUsage;
+  ChatUsage usage = const ChatUsage();
+  bool expectsUsageTrailer = false;
+  int _trailerBytes = 0;
+
+  // Use only plain nonnegative integers representable across native and Web
+  // builds. Do not coerce strings or retain arbitrary provider metadata.
+  int? _count(Object? value) =>
+      value is int && value >= 0 && value <= 9007199254740991 ? value : null;
+
+  void _usage(
+    Object? raw, {
+    required String input,
+    required String output,
+    String? total,
+    Object? cached,
+  }) {
+    if (!collectUsage || raw is! Map) return;
+    // Streaming metadata (notably Anthropic) may be cumulative, and may
+    // arrive with only a subset of fields. Replace, never add, per request.
+    usage = ChatUsage(
+      inputTokens: _count(raw[input]) ?? usage.inputTokens,
+      outputTokens: _count(raw[output]) ?? usage.outputTokens,
+      totalTokens:
+          (total == null ? null : _count(raw[total])) ?? usage.totalTokens,
+      cachedInputTokens: _count(cached) ?? usage.cachedInputTokens,
+    );
+  }
+
+  void _openAiUsage(Object? raw) {
+    final details = raw is Map ? raw['prompt_tokens_details'] : null;
+    _usage(
+      raw,
+      input: 'prompt_tokens',
+      output: 'completion_tokens',
+      total: 'total_tokens',
+      cached:
+          _count(details is Map ? details['cached_tokens'] : null) ??
+          (raw is Map ? raw['prompt_cache_hit_tokens'] : null),
+    );
+  }
+
+  void _geminiUsage(Object? raw) {
+    _usage(
+      raw,
+      input: 'promptTokenCount',
+      output: 'candidatesTokenCount',
+      total: 'totalTokenCount',
+      cached: raw is Map ? raw['cachedContentTokenCount'] : null,
+    );
+  }
+
+  void _responsesUsage(Object? response) {
+    final raw = response is Map ? response['usage'] : null;
+    final details = raw is Map ? raw['input_tokens_details'] : null;
+    _usage(
+      raw,
+      input: 'input_tokens',
+      output: 'output_tokens',
+      total: 'total_tokens',
+      cached: details is Map ? details['cached_tokens'] : null,
+    );
+  }
+
+  void addUsageTrailer(List<int> bytes) {
+    // Iterating is required to run the parser's synchronous generator. The
+    // trailer decoder never yields text and cannot clear the finish flag.
+    add(bytes).forEach((_) {});
+  }
+
   void _thought(Object? text) {
     if (text is String && text.isNotEmpty) onThinking?.call(text);
   }
@@ -375,13 +502,28 @@ class _ResponseParser {
 
   Iterable<String> add(List<int> bytes) sync* {
     for (final byte in bytes) {
-      if (finished) break;
+      if (finished &&
+          (!expectsUsageTrailer ||
+              ++_trailerBytes > DefaultChatClient._limit)) {
+        expectsUsageTrailer = false;
+        break;
+      }
       if (_skipLf) {
         _skipLf = false;
         if (byte == 10) continue;
       }
       if (byte == 10 || byte == 13) {
-        yield* _acceptLine();
+        if (finished) {
+          try {
+            _acceptLine();
+          } on FormatException {
+            expectsUsageTrailer = false;
+          } on ChatRequestException {
+            expectsUsageTrailer = false;
+          }
+        } else {
+          yield* _acceptLine();
+        }
         _skipLf = byte == 13;
       } else {
         _line.add(byte);
@@ -458,6 +600,30 @@ class _ResponseParser {
     String event = '',
     bool document = false,
   }) {
+    if (finished && expectsUsageTrailer) {
+      if (data == '[DONE]') {
+        expectsUsageTrailer = false;
+        return [];
+      }
+      final trailer = jsonDecode(data);
+      if (trailer is! Map || trailer.containsKey('error')) {
+        expectsUsageTrailer = false;
+        return [];
+      }
+      if (protocol == 'gemini') {
+        final candidates = trailer['candidates'];
+        if (candidates == null || (candidates is List && candidates.isEmpty)) {
+          _geminiUsage(trailer['usageMetadata']);
+        }
+      } else {
+        final choices = trailer['choices'];
+        if (choices == null || (choices is List && choices.isEmpty)) {
+          _openAiUsage(trailer['usage']);
+        }
+      }
+      if (usage.totalTokens != null) expectsUsageTrailer = false;
+      return [];
+    }
     if (data == '[DONE]' && protocol != 'ollama') {
       if (protocol != 'anthropic' && protocol != 'gemini') {
         finished = true;
@@ -466,11 +632,26 @@ class _ResponseParser {
     }
     final decoded = jsonDecode(data);
     if (decoded is! Map) throw const FormatException();
-    if (decoded.containsKey('error') || decoded['type'] == 'error') {
+    if ((decoded.containsKey('error') &&
+            (protocol != 'responses' || decoded['error'] != null)) ||
+        decoded['type'] == 'error') {
       throw const ChatRequestException('模型服务返回错误，已保留收到的内容');
     }
     switch (protocol) {
       case 'anthropic':
+        final type = decoded['type'] ?? event;
+        final message = decoded['message'];
+        final raw = type == 'message_start' && message is Map
+            ? message['usage']
+            : decoded['usage'];
+        if (document || type == 'message_start' || type == 'message_delta') {
+          _usage(
+            raw,
+            input: 'input_tokens',
+            output: 'output_tokens',
+            cached: raw is Map ? raw['cache_read_input_tokens'] : null,
+          );
+        }
         if (document && decoded['content'] is List) {
           for (final block in (decoded['content'] as List).whereType<Map>()) {
             if (block['type'] == 'thinking') _thought(block['thinking']);
@@ -519,12 +700,14 @@ class _ResponseParser {
         if (feedback is Map && feedback['blockReason'] != null) {
           throw const ChatRequestException('模型服务拒绝了本次请求');
         }
+        _geminiUsage(decoded['usageMetadata']);
         final candidates = decoded['candidates'];
         if (candidates is! List || candidates.isEmpty) return [];
         final candidate = candidates.first;
         if (candidate is! Map) throw const FormatException();
         if (document) finished = true;
         _finish(candidate['finishReason'], successful: const {'STOP'});
+        _expectUsageTrailer(document: document);
         final content = candidate['content'];
         final parts = content is Map ? content['parts'] : null;
         if (parts is! List) return [];
@@ -538,7 +721,10 @@ class _ResponseParser {
             .whereType<String>()
             .toList();
       case 'ollama':
-        if (decoded['done'] == true) finished = true;
+        if (decoded['done'] == true) {
+          finished = true;
+          _usage(decoded, input: 'prompt_eval_count', output: 'eval_count');
+        }
         final message = decoded['message'];
         if (message is Map) _thought(message['thinking']);
         final text = message is Map ? message['content'] : null;
@@ -546,13 +732,17 @@ class _ResponseParser {
       case 'responses':
         final type = decoded['type'] ?? event;
         if (document) {
+          finished = true;
+          _responsesUsage(decoded);
           if (decoded['status'] is String && decoded['status'] != 'completed') {
-            throw const ChatRequestException('模型回复未完整完成，请检查输出长度和模型状态');
+            terminalError = const ChatRequestException(
+              '模型回复未完整完成，请检查输出长度和模型状态',
+            );
+            return [];
           }
           if (decoded['error'] != null) {
             throw const ChatRequestException('模型服务未能完成本次回复');
           }
-          finished = true;
           final direct = decoded['output_text'];
           if (direct is String) return [direct];
           final output = decoded['output'];
@@ -575,11 +765,14 @@ class _ResponseParser {
         }
         if (type == 'response.completed' || type == 'response.done') {
           finished = true;
+          _responsesUsage(decoded['response']);
           return [];
         }
         if (type == 'response.incomplete' || type == 'response.failed') {
           finished = true;
-          throw const ChatRequestException('模型回复未完整完成，请检查输出长度和模型状态');
+          _responsesUsage(decoded['response']);
+          terminalError = const ChatRequestException('模型回复未完整完成，请检查输出长度和模型状态');
+          return [];
         }
         if (type == 'response.output_text.delta' ||
             type == 'response.refusal.delta') {
@@ -588,6 +781,7 @@ class _ResponseParser {
         }
         return [];
       default:
+        _openAiUsage(decoded['usage']);
         final choices = decoded['choices'];
         if (choices is! List || choices.isEmpty) return [];
         final choice = choices.first;
@@ -596,6 +790,7 @@ class _ResponseParser {
           choice['finish_reason'],
           successful: const {'stop', 'tool_calls', 'function_call'},
         );
+        _expectUsageTrailer(document: document);
         final message = choice['message'];
         final update = choice['delta'] ?? message;
         if (update is Map) {
@@ -618,5 +813,14 @@ class _ResponseParser {
         final text = delta is Map ? delta['content'] : null;
         return text is String ? [text] : [];
     }
+  }
+
+  void _expectUsageTrailer({required bool document}) {
+    expectsUsageTrailer =
+        collectUsage &&
+        finished &&
+        !document &&
+        terminalError == null &&
+        usage.totalTokens == null;
   }
 }

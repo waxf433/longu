@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'call_options.dart';
+import 'chat_client.dart';
 import 'model_profile_store.dart';
 import 'settings_ui.dart';
 
@@ -225,12 +227,91 @@ class CallTrace {
   final String model;
   final ChatPreferences options;
   final clock = Stopwatch()..start();
+  final _summaryChanges = ValueNotifier<int>(0);
+  ValueListenable<int> get summaryChanges => _summaryChanges;
   bool hasReasoningData = false;
+  bool _requestInFlight = false;
+  bool get requestInFlight => _requestInFlight;
+  bool _isThinking = false;
+  bool get isThinking => _isThinking;
+  bool _isReplying = false;
+  bool get isReplying => _isReplying;
+
+  // Completed rounds are folded into fixed-size counters. The current round
+  // gets its own slot so repeated updates can never double-count a request.
+  int _requestCount = 0;
+  int get requestCount => _requestCount;
+  int _previousReports = 0;
+  ChatUsage? _previousTotals;
+  ChatUsage? _currentUsage;
+
+  int get reportedRequests =>
+      _previousReports + (_currentUsage != null ? 1 : 0);
+  ChatUsage get usage => _previousTotals == null
+      ? (_currentUsage ?? const ChatUsage())
+      : _sum(_previousTotals!, _currentUsage ?? const ChatUsage());
+
+  static ChatUsage _sum(ChatUsage previous, ChatUsage current) {
+    // A subtotal with missing requests is not the total. Keep each field
+    // unknown independently; never add cached input to provider totals.
+    int? add(int? a, int? b) =>
+        a == null || b == null || a > 9007199254740991 - b ? null : a + b;
+    return ChatUsage(
+      inputTokens: add(previous.inputTokens, current.inputTokens),
+      outputTokens: add(previous.outputTokens, current.outputTokens),
+      totalTokens: add(previous.totalTokens, current.totalTokens),
+      cachedInputTokens: add(
+        previous.cachedInputTokens,
+        current.cachedInputTokens,
+      ),
+    );
+  }
+
+  void beginRequest() {
+    if (_requestCount > 0) {
+      _previousTotals = usage;
+      if (_currentUsage != null) _previousReports++;
+    }
+    _currentUsage = null;
+    _requestInFlight = true;
+    _isThinking = false;
+    _isReplying = false;
+    _requestCount++;
+    _summaryChanges.value++;
+  }
+
+  void recordUsage(ChatUsage usage) {
+    if (requestCount == 0 || !usage.hasCounts) return;
+    _currentUsage = usage;
+    _summaryChanges.value++;
+  }
+
+  void markReplying() {
+    if (!_requestInFlight || _isReplying) return;
+    _isReplying = true;
+    _summaryChanges.value++;
+  }
+
+  void endRequest() {
+    if (!_requestInFlight) return;
+    _requestInFlight = false;
+    _summaryChanges.value++;
+  }
+
+  void finish() {
+    if (!clock.isRunning) return;
+    _requestInFlight = false;
+    clock.stop();
+    _summaryChanges.value++;
+  }
 
   /// Keep the fact that a provider reasoning event arrived, never its payload.
   /// The payload may contain hidden chain-of-thought rather than a summary.
   void add(String text) {
-    if (text.isNotEmpty) hasReasoningData = true;
+    if (text.isEmpty || _isThinking) return;
+    hasReasoningData = true;
+    _isThinking = true;
+    _summaryChanges.value++;
   }
 }
 

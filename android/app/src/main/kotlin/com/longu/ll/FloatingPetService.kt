@@ -54,6 +54,7 @@ class FloatingPetService : Service() {
     private var positionY = 0f
     private var velocityY = 0f
     private var facing = 1f
+    private var spriteFacing = 1f
     private val motion = PetMotionEngine()
     private val pacer = PetFramePacer()
     private lateinit var choreographer: Choreographer
@@ -72,6 +73,7 @@ class FloatingPetService : Service() {
     private var interactionAction = ""
     private var interactionUntil = 0L
     private var activeAnimations: Map<String, List<PetPackStore.Frame>> = emptyMap()
+    private var hasBuiltinWallClimb = false
     private var taskAction = ""
     private var taskActionUntil = 0L
     private var interactionPulseAt = -1L
@@ -118,8 +120,8 @@ class FloatingPetService : Service() {
                 }
                 val changed = updateSpritePose(now)
                 if (moving) {
-                    renderMotion()
                     updateAnimation(now)
+                    renderMotion()
                 } else if (changed) renderSprite()
             }
         }
@@ -236,19 +238,29 @@ class FloatingPetService : Service() {
         val player = packPlayer ?: PetPackPlayer(view).also { packPlayer = it }
         // Initialize pause before load: a service created while screen-off must not start decoding.
         player.setPaused(destroyed || !screenOn)
-        player.setFacing(facing)
-        val pack = PetPackStore.active(this) ?: if (state["usingDefaultImage"] == true) {
+        player.setFacing(spriteFacing)
+        val imported = PetPackStore.active(this)
+        val pack = imported ?: if (state["usingDefaultImage"] == true) {
             try { BuiltinPetStore.pack(this) } catch (_: Exception) { null }
         } else null
         val bytes = if (pack == null) state["imageBytes"] as? ByteArray else null
         val changed = !imageInitialized || pack?.token != imageToken ||
             (pack == null && !(bytes?.contentEquals(imageBytes) ?: (imageBytes == null)))
         activeAnimations = pack?.animations.orEmpty()
+        hasBuiltinWallClimb = imported == null && activeAnimations.containsKey("wallclimb")
         if (changed) {
             if (view.drawable == null && pack != null) {
                 // A visible baseline while the first asynchronous frame is loading.
                 try {
-                    assets.open("flutter_assets/assets/pets/dafeiyu/front.png").use { view.setImageBitmap(BitmapFactory.decodeStream(it)) }
+                    if (imported == null) {
+                        pack.animations.getValue("idle").first().file.let {
+                            view.setImageBitmap(BitmapFactory.decodeFile(it.absolutePath))
+                        }
+                    } else {
+                        assets.open("flutter_assets/assets/pets/dafeiyu/front.png").use {
+                            view.setImageBitmap(BitmapFactory.decodeStream(it))
+                        }
+                    }
                 } catch (_: Exception) { view.setImageResource(android.R.drawable.ic_menu_view) }
             }
             player.load(pack)
@@ -282,6 +294,7 @@ class FloatingPetService : Service() {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     touching = true
+                    if (hasBuiltinWallClimb && mode == "climb") updateAnimation(SystemClock.uptimeMillis())
                     syncFrames()
                     downRawX = event.rawX
                     downRawY = event.rawY
@@ -420,7 +433,6 @@ class FloatingPetService : Service() {
     }
 
     private fun renderMotion() {
-        packPlayer?.setFacing(facing)
         renderSprite()
         updatePosition()
     }
@@ -433,8 +445,8 @@ class FloatingPetService : Service() {
 
     private fun applyTransform(view: ImageView, width: Int, height: Int) {
         // Only size or facing changes allocate a base transform, not animation frames.
-        if (baseTransform.pivotX != width / 2f || baseTransform.pivotY != height.toFloat() || baseTransform.scaleX != facing) {
-            baseTransform = PetSpriteTransform.of(width, height, facing, 0f)
+        if (baseTransform.pivotX != width / 2f || baseTransform.pivotY != height.toFloat() || baseTransform.scaleX != spriteFacing) {
+            baseTransform = PetSpriteTransform.of(width, height, spriteFacing, 0f)
         }
         val scaleX = baseTransform.scaleX * interactionScale
         val scaleY = (1f - motion.squash) * interactionScale * taskReaction.scaleY
@@ -647,16 +659,26 @@ class FloatingPetService : Service() {
             taskAction = ""
             taskActionUntil = 0L
         }
+        val attachmentAction = if (!touching && freeMovement) {
+            PetSpriteTransform.attachmentAction(mode, hasBuiltinWallClimb, motion.ascendingWall,
+                motion.pullingUpWall && menuView == null)
+        } else null
         val action = when {
             draggingPet -> "drag"
             now < interactionUntil -> interactionAction
-            (mode == "climb" || mode == "ceiling") && !touching && freeMovement -> "climb"
+            attachmentAction != null -> attachmentAction
             mode != "fly" && velocityY > 1f && positionY < (petParams?.let { maxY(it.height) } ?: 0) -> "fall"
             touching || !freeMovement -> "idle"
             now < taskActionUntil && taskAction.isNotEmpty() -> taskAction
             taskStatus == "running" && canMove() && motion.resting && pendingTap == null &&
                 now >= interactionUntil && now >= taskActionUntil -> "working"
             else -> mode
+        }
+        val nextFacing = PetSpriteTransform.facingForAction(facing, action)
+        if (nextFacing != spriteFacing) {
+            spriteFacing = nextFacing
+            packPlayer?.setFacing(spriteFacing)
+            renderSprite()
         }
         packPlayer?.select(action)
     }

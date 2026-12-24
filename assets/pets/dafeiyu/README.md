@@ -13,7 +13,10 @@ license is included alongside these assets. Original PNG bytes are unchanged:
 - back.png: sprites/背面_306.png
 
 Dragonbone independently maps these three views to its Android movement states,
-mirroring the side image to its right-facing baseline at runtime. No PySide6 code,
+placing unscaled original pixels on a 386×386 transparent canvas for the
+`shown-{front,side,back}.webp` display derivatives, and mirroring the display side
+to a right-facing baseline. The still silhouette and foot line match the scale
+of the motion poster. No PySide6 code,
 AI chat credentials, remote services, or source-project executable behavior is included.
 
 SHA-256:

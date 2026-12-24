@@ -1,11 +1,6 @@
 package com.longu.ll
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.RectF
 import android.util.AtomicFile
 import java.io.File
 import java.io.FileNotFoundException
@@ -20,10 +15,13 @@ internal object BuiltinPetStore {
     private const val ASSETS = "flutter_assets/assets/pets/dafeiyu/"
     private const val MOTION_ASSETS = "flutter_assets/assets/pets/dafeiyu_motion/"
     private const val MOTION_MANIFEST = MOTION_ASSETS + "manifest.json"
-    private const val MOTION_DIR = "builtin_dafeiyu_motion_v1"
+    // Revisioned directories prevent a previous same-name/same-length cache from supplying old pixels.
+    private const val MOTION_DIR = "builtin_dafeiyu_motion_v2"
+    private const val STILL_DIR = "builtin_dafeiyu_still_v2"
     private const val MAX_MOTION_FRAMES = 256
     private const val MAX_MOTION_BYTES = 5 * 1024 * 1024
     private const val MAX_FRAME_BYTES = 512 * 1024
+    private val stillNames = listOf("front", "side", "back")
     private val frameName = Regex("[a-z]+-[0-9]{2}\\.webp")
     private val actionName = Regex("[a-z]{1,24}")
     private val lock = Any()
@@ -54,11 +52,7 @@ internal object BuiltinPetStore {
     }
 
     private fun staticPack(context: Context): PetPackStore.Pack {
-        val directory = builtinDirectory(context, "builtin_dafeiyu_v1")
-        // Regenerate once per process, so an interrupted earlier write needs no manifest recovery.
-        val front = normalize(context, directory, "front", false)
-        val side = normalize(context, directory, "side", true)
-        val back = normalize(context, directory, "back", false)
+        val (front, side, back) = loadStills(context)
         val animations = linkedMapOf(
             "idle" to front, "walk" to side, "climb" to back, "drag" to side,
             "jump" to front, "fall" to front, "fly" to side,
@@ -72,6 +66,18 @@ internal object BuiltinPetStore {
             check(isDirectory || mkdir()) { "Could not create bundled pet directory" }
             check(canonicalFile == absoluteFile && canonicalFile.parentFile == context.filesDir.canonicalFile)
         }
+
+    private fun loadStills(context: Context): List<File> {
+        val directory = builtinDirectory(context, STILL_DIR)
+        return stillNames.map { name ->
+            val filename = "shown-$name.webp"
+            val bytes = context.assets.open(ASSETS + filename).use { readBounded(it, MAX_FRAME_BYTES) }
+            require(bytes != null && isWebp(bytes)) { "Invalid bundled still frame" }
+            File(directory, filename).also {
+                check(writeFrame(it, bytes)) { "Could not write bundled still frame" }
+            }
+        }
+    }
 
     private fun loadMotion(context: Context): PetPackStore.Pack? {
         val manifestBytes = try {
@@ -113,12 +119,11 @@ internal object BuiltinPetStore {
         val directory = builtinDirectory(context, MOTION_DIR)
         val ready = File(directory, ".ready")
         val expectedFiles = parsed.values.flatten().map { it.first }.toSet()
-        val expectedStatic = setOf("front.png", "side.png", "back.png")
         val readyNow = try { ready.readText() } catch (_: Exception) { "" }
         val existing = expectedFiles.all {
             val file = File(directory, it)
             file.isFile && file.length() in 1..MAX_FRAME_BYTES.toLong()
-        } && expectedStatic.all { File(directory, it).isFile }
+        }
         if (readyNow != digest || !existing) {
             // Materialize only when the cache marker or a file is missing. Invalid bundled
             // data fails closed to the static copy rather than leaving a half-active pack.
@@ -134,25 +139,15 @@ internal object BuiltinPetStore {
                 if (!isWebp(bytes)) return null
                 bytesWritten += bytes.size
                 if (bytesWritten > MAX_MOTION_BYTES) return null
-                writeIfChanged(File(directory, name), bytes) ?: return null
+                if (!writeFrame(File(directory, name), bytes)) return null
             }
-            val front = try { normalize(context, directory, "front", false) } catch (_: Exception) { null }
-                ?: return null
-            val side = try { normalize(context, directory, "side", true) } catch (_: Exception) { null }
-                ?: return null
-            val back = try { normalize(context, directory, "back", false) } catch (_: Exception) { null }
-                ?: return null
             try {
                 ready.writeText(digest)
             } catch (_: Exception) {
                 return null
             }
-            // The normalized files are reused below; keep local references to avoid extra work.
-            return motionPack(directory, parsed, front, side, back)
         }
-        val front = File(directory, "front.png")
-        val side = File(directory, "side.png")
-        val back = File(directory, "back.png")
+        val (front, side, back) = loadStills(context)
         return motionPack(directory, parsed, front, side, back)
     }
 
@@ -183,6 +178,12 @@ internal object BuiltinPetStore {
             "celebrate" to frames("celebrate"),
             "stretch" to if (parsed.containsKey("stretch")) frames("stretch") else frames("idle"),
         )
+        // An older bundle without this optional track retains its back-view climb.
+        if (parsed.containsKey("wallclimb")) {
+            val wallClimb = frames("wallclimb")
+            animations["wallclimb"] = wallClimb
+            animations["wallgrip"] = wallClimb.take(1)
+        }
         return PetPackStore.Pack(
             MOTION_TOKEN,
             "DeepSeek 大肥鱼 · 灵动版",
@@ -211,8 +212,7 @@ internal object BuiltinPetStore {
             bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
             bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
 
-    private fun writeIfChanged(target: File, bytes: ByteArray): Boolean? {
-        if (target.isFile && target.length() == bytes.size.toLong()) return true
+    private fun writeFrame(target: File, bytes: ByteArray): Boolean {
         return try {
             val atomic = AtomicFile(target)
             val output = atomic.startWrite()
@@ -225,49 +225,7 @@ internal object BuiltinPetStore {
             }
             true
         } catch (_: Exception) {
-            null
+            false
         }
-    }
-
-    private fun normalize(context: Context, directory: File, name: String, mirror: Boolean): File {
-        val asset = "$ASSETS$name.png"
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.assets.open(asset).use { BitmapFactory.decodeStream(it, null, bounds) }
-        require(bounds.outWidth in 1..32768 && bounds.outHeight in 1..32768 && bounds.outMimeType == "image/png") {
-            "Invalid bundled pet image"
-        }
-        var sample = 1
-        while ((bounds.outWidth + sample - 1) / sample > 512 ||
-            (bounds.outHeight + sample - 1) / sample > 512) sample *= 2
-        val decoded = context.assets.open(asset).use {
-            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            })
-        } ?: throw IllegalArgumentException("Could not decode bundled pet image")
-        try {
-            val scale = minOf(1f, 512f / maxOf(decoded.width, decoded.height))
-            val width = (decoded.width * scale).toInt().coerceIn(1, 512)
-            val height = (decoded.height * scale).toInt().coerceIn(1, 512)
-            val normalized = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            try {
-                val canvas = Canvas(normalized)
-                // The source side faces left; the player expects right-facing canonical frames.
-                if (mirror) canvas.scale(-1f, 1f, width / 2f, height / 2f)
-                canvas.drawBitmap(decoded, null, RectF(0f, 0f, width.toFloat(), height.toFloat()),
-                    Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-                val target = File(directory, "$name.png")
-                val atomic = AtomicFile(target)
-                val output = atomic.startWrite()
-                try {
-                    check(normalized.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Could not encode bundled pet frame" }
-                    atomic.finishWrite(output)
-                } catch (error: Throwable) {
-                    atomic.failWrite(output)
-                    throw error
-                }
-                return target
-            } finally { normalized.recycle() }
-        } finally { decoded.recycle() }
     }
 }

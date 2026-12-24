@@ -41,13 +41,16 @@ String _sse(String data) => 'data: $data\n\n';
 
 final _uri = Uri.parse('https://model.example/v1/chat/completions');
 
-DefaultChatClient _textClient(String text, {int status = 200}) =>
-    DefaultChatClient(
-      clientFactory: () => _Client(
-        (_) async =>
-            http.StreamedResponse(Stream.value(utf8.encode(text)), status),
-      ),
-    );
+DefaultChatClient _textClient(
+  String text, {
+  int status = 200,
+  void Function(ChatUsage)? onUsage,
+}) => DefaultChatClient(
+  onUsage: onUsage,
+  clientFactory: () => _Client(
+    (_) async => http.StreamedResponse(Stream.value(utf8.encode(text)), status),
+  ),
+);
 
 Future<List<String>> _read(
   DefaultChatClient client, {
@@ -93,6 +96,204 @@ void main() {
       'done',
     ]);
   });
+
+  test('OpenAI reads a separate usage trailer after finish_reason', () async {
+    final reports = <ChatUsage>[];
+    final client = DefaultChatClient(
+      onUsage: reports.add,
+      clientFactory: () => _Client(
+        (_) async => http.StreamedResponse(
+          Stream.fromIterable([
+            utf8.encode(_sse(_openAi('done', finish: 'stop'))),
+            utf8.encode('data: {"choices":[],"usage":{"prompt_tokens":34,'),
+            utf8.encode(
+              '"completion_tokens":8,"total_tokens":42,'
+              '"prompt_tokens_details":{"cached_tokens":12}}}\n\n'
+              '${_sse('[DONE]')}',
+            ),
+          ]),
+          200,
+        ),
+      ),
+    );
+    expect(await _read(client), ['done']);
+    final usage = reports.single;
+    expect(usage.inputTokens, 34);
+    expect(usage.outputTokens, 8);
+    expect(usage.totalTokens, 42);
+    expect(usage.cachedInputTokens, 12);
+  });
+
+  test('OpenAI malformed trailer cannot alter completed text', () async {
+    final reports = <ChatUsage>[];
+    final client = _textClient(
+      '${_sse(_openAi('done', finish: 'stop'))}'
+      '${_sse(_openAi('discard this trailer text'))}${_sse('bad trailer')}',
+      onUsage: reports.add,
+    );
+    expect(await _read(client), ['done']);
+    expect(reports, isEmpty);
+  });
+
+  testWidgets('missing usage trailer does not wait for the body timeout', (
+    tester,
+  ) async {
+    final source = StreamController<List<int>>();
+    final transport = _Client(
+      (_) async => http.StreamedResponse(source.stream, 200),
+    );
+    final reports = <ChatUsage>[];
+    final values = <String>[];
+    var done = false;
+    DefaultChatClient(clientFactory: () => transport, onUsage: reports.add)
+        .stream(_uri, 'key', _body(), cancellation: ChatCancellation())
+        .listen(values.add, onDone: () => done = true);
+    await tester.pump();
+    source.add(utf8.encode(_sse(_openAi('terminal', finish: 'stop'))));
+    await tester.pump();
+    expect(values, ['terminal']);
+    expect(done, isFalse);
+    await tester.pump(const Duration(seconds: 1));
+    expect(done, isTrue);
+    expect(transport.closed, isTrue);
+    expect(reports, isEmpty);
+    unawaited(source.close());
+    await tester.pump();
+  });
+
+  test(
+    'cancellation during usage trailer does not publish late counts',
+    () async {
+      final source = StreamController<List<int>>();
+      final cancellation = ChatCancellation();
+      final received = Completer<void>();
+      final reports = <ChatUsage>[];
+      final transport = _Client(
+        (_) async => http.StreamedResponse(source.stream, 200),
+      );
+      final result =
+          DefaultChatClient(
+            clientFactory: () => transport,
+            onUsage: reports.add,
+          ).stream(_uri, 'key', _body(), cancellation: cancellation).map((
+            value,
+          ) {
+            received.complete();
+            return value;
+          }).toList();
+      final assertion = expectLater(
+        result,
+        throwsA(isA<ChatRequestCancelled>()),
+      );
+      source.add(utf8.encode(_sse(_openAi('terminal', finish: 'stop'))));
+      await received.future;
+      cancellation.cancel();
+      source.add(
+        utf8.encode(_sse('{"choices":[],"usage":{"total_tokens":42}}')),
+      );
+      await assertion;
+      expect(reports, isEmpty);
+      expect(transport.closed, isTrue);
+      await source.close();
+    },
+  );
+
+  test('Anthropic counts are cumulative per request, not deltas', () async {
+    final reports = <ChatUsage>[];
+    final client = _textClient(
+      'event: message_start\n'
+      'data: {"message":{"usage":{"input_tokens":18,"output_tokens":1,'
+      '"cache_read_input_tokens":0}}}\n\n'
+      '${_sse('{"type":"content_block_delta","delta":'
+      '{"type":"text_delta","text":"reply"}}')}'
+      '${_sse('{"type":"message_delta","usage":{"output_tokens":4}}')}'
+      '${_sse('{"type":"message_delta","usage":{"output_tokens":7},'
+      '"delta":{"stop_reason":"end_turn"}}')}'
+      '${_sse('{"type":"message_stop"}')}',
+      onUsage: reports.add,
+    );
+    expect(await _read(client, protocol: 'anthropic'), ['reply']);
+    final usage = reports.single;
+    expect(usage.inputTokens, 18);
+    expect(usage.outputTokens, 7);
+    expect(usage.cachedInputTokens, 0);
+    expect(usage.totalTokens, isNull);
+  });
+
+  test('Gemini final usage can follow a terminating candidate', () async {
+    final reports = <ChatUsage>[];
+    final client = _textClient(
+      '${_sse('{"candidates":[{"content":{"parts":[{"text":"reply"}]},'
+      '"finishReason":"STOP"}]}')}'
+      '${_sse('{"usageMetadata":{"promptTokenCount":24,'
+      '"cachedContentTokenCount":5,"candidatesTokenCount":3,'
+      '"totalTokenCount":32,"thoughtsTokenCount":5}}')}',
+      onUsage: reports.add,
+    );
+    expect(await _read(client, protocol: 'gemini'), ['reply']);
+    final usage = reports.single;
+    expect(usage.inputTokens, 24);
+    expect(usage.outputTokens, 3);
+    expect(usage.cachedInputTokens, 5);
+    expect(usage.totalTokens, 32);
+  });
+
+  test(
+    'Ollama reports prompt and output counts without invented total',
+    () async {
+      final reports = <ChatUsage>[];
+      final client = _textClient(
+        '{"message":{"content":"reply"},"done":false}\n'
+        '{"done":true,"prompt_eval_count":20,"eval_count":7}',
+        onUsage: reports.add,
+      );
+      expect(await _read(client, protocol: 'ollama'), ['reply']);
+      final usage = reports.single;
+      expect(usage.inputTokens, 20);
+      expect(usage.outputTokens, 7);
+      expect(usage.cachedInputTokens, isNull);
+      expect(usage.totalTokens, isNull);
+    },
+  );
+
+  test('Responses reads usage from a terminal event or JSON document', () async {
+    for (final streaming in [false, true]) {
+      final reports = <ChatUsage>[];
+      const usage =
+          '"usage":{"input_tokens":10,"output_tokens":6,'
+          '"total_tokens":16,"input_tokens_details":{"cached_tokens":4}}';
+      final client = _textClient(
+        streaming
+            ? '${_sse('{"type":"response.output_text.delta","delta":"reply"}')}'
+                  '${_sse('{"type":"response.completed","response":{$usage}}')}'
+            : '{"status":"completed","error":null,"output_text":"reply",$usage}',
+        onUsage: reports.add,
+      );
+      expect(await _read(client, protocol: 'responses'), ['reply']);
+      expect(reports.single.inputTokens, 10);
+      expect(reports.single.outputTokens, 6);
+      expect(reports.single.totalTokens, 16);
+      expect(reports.single.cachedInputTokens, 4);
+    }
+  });
+
+  test(
+    'OpenAI JSON preserves zero and rejects malformed or missing counts',
+    () async {
+      final reports = <ChatUsage>[];
+      final client = _textClient(
+        '{"usage":{"prompt_tokens":0,"completion_tokens":"7",'
+        '"total_tokens":-1,"prompt_cache_hit_tokens":0},'
+        '"choices":[{"message":{"content":"reply"}}]}',
+        onUsage: reports.add,
+      );
+      expect(await _read(client), ['reply']);
+      expect(reports.single.inputTokens, 0);
+      expect(reports.single.outputTokens, isNull);
+      expect(reports.single.totalTokens, isNull);
+      expect(reports.single.cachedInputTokens, 0);
+    },
+  );
 
   test('complete collects text and preserves legacy trim semantics', () async {
     final client = _textClient(

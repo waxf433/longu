@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'pet_builtin_preview.dart';
 import 'pet_learning_card.dart';
 import 'pet_pack_animation.dart';
+import 'pet_preview_stage.dart';
 import 'settings_ui.dart';
 
 const _petChannelName = 'com.longu.ll/pet';
@@ -501,6 +503,7 @@ class PetSettingsScreen extends StatefulWidget {
 
 class _PetSettingsScreenState extends State<PetSettingsScreen> {
   final _roomKey = GlobalKey();
+  final _previewKey = GlobalKey<PetPreviewStageState>();
   final _libraryKey = GlobalKey();
   final _activityKey = GlobalKey();
   final _learningKey = GlobalKey();
@@ -795,6 +798,8 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                         _loadPackAnimation(preview.token, action, facingLeft),
                   ),
                   const SizedBox(height: 12),
+                  const Text('可轻点、双击或拖动角色试试看；确认前不保存互动。'),
+                  const SizedBox(height: 8),
                   Align(
                     alignment: Alignment.centerLeft,
                     child: Chip(label: Text(_packFormatLabel(preview.format))),
@@ -1042,13 +1047,19 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
   }
 
   Future<void> _interact(String action) async {
-    if (_busy) return;
+    if (_busy || _pendingImage != null) return;
     setState(() => _busy = true);
     try {
       final state = await _controller.interactWithPet(action);
       if (!mounted) return;
       setState(() {
-        _state = state;
+        // Recording an interaction is independent of unsaved appearance edits.
+        _state = state.copyWith(
+          size: _state.size,
+          fit: _state.fit,
+          longPressMenu: _state.longPressMenu,
+          freeMovement: _state.freeMovement,
+        );
         _savedState = state;
         _busy = false;
       });
@@ -1165,7 +1176,9 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
               Chip(
                 visualDensity: VisualDensity.compact,
                 label: Text(
-                  _state.petPack == null
+                  _pendingImage != null
+                      ? '待确认图片'
+                      : _state.petPack == null
                       ? (_state.usingDefaultImage
                             ? (_state.builtinMotion ? '灵动逐帧' : '内置三视图')
                             : '静态外观')
@@ -1178,7 +1191,8 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
               ),
             ],
           ),
-          if (_state.builtinMotion &&
+          if (_pendingImage == null &&
+              _state.builtinMotion &&
               _state.usingDefaultImage &&
               _state.petPack == null) ...[
             const SizedBox(height: 4),
@@ -1199,7 +1213,9 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
             onChanged: _busy ? null : _toggleFloatingPet,
           ),
           Text(
-            '桌面上拖动移动 · 单击互动 · 双击玩耍',
+            _pendingImage == null
+                ? '预览里轻点摸摸 · 双击玩耍 · 拖动后会回到中间'
+                : '这是本地试用，确认前不会替换角色或记录互动',
             textAlign: TextAlign.center,
             style: Theme.of(pageContext).textTheme.bodySmall,
           ),
@@ -1514,7 +1530,12 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
                   ('play', Icons.toys_outlined, '玩耍'),
                 ])
                   FilledButton.tonalIcon(
-                    onPressed: _busy ? null : () => _interact(action),
+                    onPressed: _busy
+                        ? null
+                        : () {
+                            _previewKey.currentState?.react(action);
+                            unawaited(_interact(action));
+                          },
                     icon: Icon(icon, size: 18),
                     label: Text(label),
                   ),
@@ -1704,51 +1725,69 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
 
   Widget _buildPreview(BuildContext context, Uint8List? bytes) {
     final colors = Theme.of(context).colorScheme;
-    final image = bytes == null
+    // Android includes fallback bytes even when the selected role is built-in.
+    final defaultRole =
+        _pendingImage == null &&
+        _state.usingDefaultImage &&
+        _state.petPack == null;
+    final builtin = defaultRole && _state.builtinMotion;
+    final image = bytes == null || defaultRole
         ? Image.asset(
-            _defaultPetAsset,
+            defaultRole
+                ? 'assets/pets/dafeiyu/shown-front.webp'
+                : _defaultPetAsset,
             fit: _imageFit,
-            cacheWidth: 512,
-            cacheHeight: 512,
+            excludeFromSemantics: true,
             errorBuilder: _fallbackImage,
           )
-        : Image.memory(
-            bytes,
-            fit: _imageFit,
-            cacheWidth: 512,
-            cacheHeight: 512,
-            errorBuilder: _fallbackImage,
-          );
-    return GestureDetector(
-      excludeFromSemantics: true,
-      onTap: _busy || _pendingImage != null ? null : () => _interact('pet'),
-      onDoubleTap: _busy || _pendingImage != null
-          ? null
-          : () => _interact('play'),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(22),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [colors.primaryContainer, colors.surfaceContainerLow],
-            ),
-          ),
-          child: CustomPaint(
-            painter: _PetRoomBackdrop(colors.onPrimaryContainer),
-            child: SizedBox(
-              height: 176,
-              width: double.infinity,
-              child: Center(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
-                  child: SizedBox.square(
-                    dimension: _state.size.toDouble() + 32,
-                    child: image,
-                  ),
-                ),
+        : TickerMode(
+            // Single-image import uses the first frame, including GIF/WebP.
+            enabled: false,
+            child: Image(
+              image: ResizeImage(
+                MemoryImage(bytes),
+                width: 512,
+                height: 512,
+                policy: ResizeImagePolicy.fit,
+                allowUpscaling: false,
               ),
+              fit: _imageFit,
+              excludeFromSemantics: true,
+              errorBuilder: _fallbackImage,
+            ),
+          );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(22),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [colors.primaryContainer, colors.surfaceContainerLow],
+          ),
+        ),
+        child: CustomPaint(
+          painter: _PetRoomBackdrop(colors.onPrimaryContainer),
+          child: PetPreviewStage(
+            key: _previewKey,
+            character: (
+              _pendingImage,
+              _state.petPack?['token'],
+              _state.usingDefaultImage,
+              _state.builtinMotion,
+            ),
+            height: 176,
+            spriteSize: _state.size.toDouble() + 32,
+            onAction: _busy
+                ? null
+                : (action) {
+                    if (_pendingImage == null) unawaited(_interact(action));
+                  },
+            sprite: (context, cue) => ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: builtin
+                  ? PetBuiltinPreview(cue: cue, fit: _imageFit, fallback: image)
+                  : image,
             ),
           ),
         ),

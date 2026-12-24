@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'builtin_market.dart';
+
 /// A browser handoff is not a signed-in Dragonbone session. Keep credentials,
 /// pairing, plugin installation and build-script approvals on the target host.
 class HarnessHostsScreen extends StatefulWidget {
@@ -71,6 +73,22 @@ class _HarnessHostsScreenState extends State<HarnessHostsScreen> {
         children: [
           const Text('在外部主机使用 Harness。龙骨不会同步对话、密钥或任务，插件也不会安装到龙骨。'),
           const SizedBox(height: 20),
+          Card(
+            margin: EdgeInsets.zero,
+            child: ListTile(
+              leading: const Icon(Icons.storefront_outlined),
+              title: const Text('内置插件市场'),
+              subtitle: const Text('离线查找精选插件、技能和 MCP；不执行代码'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.of(context).push<void>(
+                MaterialPageRoute<void>(
+                  builder: (_) =>
+                      BuiltinMarketPage(openExternal: _openMarketLink),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
           Text('DSH Go', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           Card(
@@ -128,4 +146,15 @@ class _HarnessHostsScreenState extends State<HarnessHostsScreen> {
       ),
     ),
   );
+
+  static Future<bool> _openMarketLink(Uri uri) async {
+    try {
+      await _channel.invokeMethod<void>('marketLink', uri.toString());
+      return true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
 }

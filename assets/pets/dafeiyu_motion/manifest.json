@@ -828,5 +828,31 @@
       "file": "celebrate-26.webp",
       "durationMs": 75
     }
+  ],
+  "wallclimb": [
+    {
+      "file": "wallclimb-00.webp",
+      "durationMs": 115
+    },
+    {
+      "file": "wallclimb-01.webp",
+      "durationMs": 115
+    },
+    {
+      "file": "wallclimb-02.webp",
+      "durationMs": 115
+    },
+    {
+      "file": "wallclimb-03.webp",
+      "durationMs": 115
+    },
+    {
+      "file": "wallclimb-04.webp",
+      "durationMs": 115
+    },
+    {
+      "file": "wallclimb-05.webp",
+      "durationMs": 115
+    }
   ]
 }

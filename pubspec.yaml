@@ -63,6 +63,7 @@ flutter:
 
   assets:
     - assets/images/dragonbone_icon.jpg
+    - docs/licenses/dsh-island-go.txt
     - assets/pets/dafeiyu/
     - assets/pets/dafeiyu_motion/
     - assets/ubuntu/ubuntu-base-24.04.5-base-arm64.tar.gz

@@ -110,6 +110,8 @@ class PetMotionEngineTest {
             }
             assertTrue(pet.attachToNearbyEdge())
             assertEquals("climb", pet.mode)
+            assertTrue(pet.ascendingWall)
+            assertTrue(pet.pullingUpWall)
             assertEquals(if (left) 0f else 300f, pet.x, 0f)
             assertEquals(200f, pet.y, 0f)
             assertEquals(0f, pet.vx, 0f)
@@ -131,6 +133,8 @@ class PetMotionEngineTest {
             }
             assertTrue(pet.attachToNearbyEdge())
             assertEquals("ceiling", pet.mode)
+            assertFalse(pet.ascendingWall)
+            assertFalse(pet.pullingUpWall)
             assertEquals(150f, pet.x, 0f)
             assertEquals(0f, pet.y, 0f)
             assertEquals(0f, pet.vx, 0f)

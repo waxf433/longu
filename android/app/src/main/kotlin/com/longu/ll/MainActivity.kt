@@ -77,7 +77,11 @@ class MainActivity : FlutterActivity() {
                     return@setMethodCallHandler
                 }
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(destination))
-                if (call.method != "web") intent.setPackage(HarnessDestinations.GO_PACKAGE)
+                if (call.method in setOf("plugins", "engine", "remote")) {
+                    intent.setPackage(HarnessDestinations.GO_PACKAGE)
+                } else {
+                    intent.addCategory(Intent.CATEGORY_BROWSABLE)
+                }
                 try {
                     startActivity(intent)
                     result.success(null)

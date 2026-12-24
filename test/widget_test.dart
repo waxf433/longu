@@ -21,6 +21,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('先认识龙骨'), findsOneWidget);
+    final logo = find.byWidgetPredicate(
+      (widget) =>
+          widget is Image &&
+          widget.image is AssetImage &&
+          (widget.image as AssetImage).assetName ==
+              'assets/images/dragonbone_icon.jpg',
+    );
+    expect(logo, findsOneWidget);
     expect(find.text('权限在需要时再开启'), findsNothing);
     await tester.tap(find.text('继续'));
     await tester.pumpAndSettle();
@@ -31,6 +39,7 @@ void main() {
     await tester.tap(find.text('进入龙骨'));
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsOneWidget);
+    expect(logo, findsOneWidget);
     expect(find.text('启用悬浮桌宠'), findsNothing);
   });
 
@@ -49,6 +58,38 @@ void main() {
     expect(find.text('Root / Sui'), findsNothing);
     expect(find.textContaining('原创轻柔卡片风格'), findsNothing);
   });
+
+  testWidgets(
+    'Magpie preset opens an unsaved channel without network calls or a key',
+    (tester) async {
+      final keys = _MemoryApiKeyStore();
+      var probes = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ModelSettingsScreen(
+            keyStore: keys,
+            connectionProbe: (uri, key, {required protocol}) async {
+              probes++;
+              return 200;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final preset = find.byKey(const ValueKey('magpie-channel'));
+      await tester.scrollUntilVisible(preset, 200);
+      await tester.tap(preset);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('不会安装或启动网关'), findsOneWidget);
+      await tester.tap(find.text('预填渠道'));
+      await tester.pumpAndSettle();
+      expect(find.text('http://127.0.0.1:3425/v1'), findsOneWidget);
+      expect(find.text('Magpie 网关'), findsOneWidget);
+      expect(probes, 0);
+      expect(keys.values, isEmpty);
+      expect(await (await ModelProfileStore.open()).loadProfiles(), isEmpty);
+    },
+  );
 
   testWidgets('settings live only in the shortcut drawer', (tester) async {
     await tester.pumpWidget(const DragonboneApp());

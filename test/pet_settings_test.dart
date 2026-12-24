@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:ui' show SemanticsAction;
 
-import 'package:dragonbone/pet_settings.dart';
 import 'package:dragonbone/pet_pack_animation.dart';
+import 'package:dragonbone/pet_preview_stage.dart';
+import 'package:dragonbone/pet_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -329,6 +331,30 @@ Future<void> _openPack(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+final _sprite = find.byKey(const ValueKey('pet-preview-sprite'));
+
+class _PreviewBundle extends CachingAssetBundle {
+  _PreviewBundle(this.manifest);
+
+  final String manifest;
+
+  @override
+  Future<String> loadString(String key, {bool cache = true}) =>
+      key == 'assets/pets/dafeiyu_motion/manifest.json'
+      ? Future.value(manifest)
+      : rootBundle.loadString(key, cache: cache);
+
+  @override
+  Future<ByteData> load(String key) => rootBundle.load(key);
+}
+
+Future<void> _doubleTapSprite(WidgetTester tester, Finder sprite) async {
+  await tester.tap(sprite);
+  await tester.pump(const Duration(milliseconds: 50));
+  await tester.tap(sprite);
+  await tester.pump();
+}
+
 void main() {
   test(
     'native default choice survives state edits without replacing custom pets',
@@ -381,6 +407,109 @@ void main() {
     expect(find.text('DeepSeek 大肥鱼 · 灵动版'), findsOneWidget);
     expect(find.text('灵动逐帧'), findsOneWidget);
     expect(find.textContaining('CC BY-NC-SA 4.0'), findsOneWidget);
+  });
+
+  testWidgets('room previews wave, play and feed with the overlay off', (
+    tester,
+  ) async {
+    final manifest = await tester.runAsync(
+      () => rootBundle.loadString(
+        'assets/pets/dafeiyu_motion/manifest.json',
+        cache: false,
+      ),
+    );
+    final pet = _FakeController(
+      state: PetState.fromMap({
+        'usingDefaultImage': true,
+        'builtinMotion': true,
+        'imageBytes': Uint8List.fromList(_png),
+        'size': 97,
+        'fit': 'cover',
+      }),
+    );
+    await tester.pumpWidget(
+      DefaultAssetBundle(
+        bundle: _PreviewBundle(manifest!),
+        child: _screen(controller: pet),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final semantics = tester.ensureSemantics();
+    try {
+      await tester.pump();
+      final stage = find.bySemanticsLabel('角色预览舞台');
+      expect(stage, findsOneWidget);
+      expect(
+        tester
+            .getSemantics(stage)
+            .getSemanticsData()
+            .hasAction(SemanticsAction.tap),
+        isTrue,
+      );
+    } finally {
+      semantics.dispose();
+    }
+
+    final spriteImage = find.descendant(
+      of: _sprite,
+      matching: find.byType(Image),
+    );
+    String file() {
+      final image = tester.widget<Image>(spriteImage);
+      expect(image.fit, BoxFit.cover);
+      expect(tester.getSize(_sprite), const Size.square(129));
+      return (image.image as AssetImage).assetName.split('/').last;
+    }
+
+    expect(file(), startsWith('idle-'));
+    await tester.tap(_sprite);
+    await tester.pump(const Duration(milliseconds: 300));
+    final wave = file();
+    expect(wave, startsWith('wave-'));
+    await tester.pump(const Duration(milliseconds: 180));
+    expect(file(), allOf(startsWith('wave-'), isNot(wave)));
+    await _doubleTapSprite(tester, _sprite);
+    expect(file(), startsWith('play-'));
+
+    await _scrollTo(tester, find.text('喂食'), 140);
+    await tester.tap(find.text('喂食'));
+    await tester.pump();
+    expect(file(), startsWith('feed-'));
+    expect(pet.interactions, ['pet', 'play', 'feed']);
+    expect(pet.state.petCount, 1);
+    expect(pet.state.feedCount, 1);
+    expect(pet.state.enabled, isFalse);
+    expect(pet.starts, 0);
+    expect(pet.saves, 0);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('dragging stays in the stage and returns without recording', (
+    tester,
+  ) async {
+    final pet = _FakeController();
+    await tester.pumpWidget(_screen(controller: pet));
+    await tester.pumpAndSettle();
+    final stage = tester.getRect(find.byType(PetPreviewStage));
+    final start = tester.getCenter(_sprite);
+    final gesture = await tester.startGesture(start);
+    await gesture.moveBy(const Offset(40, -30));
+    await gesture.moveBy(const Offset(1600, -1600));
+    await tester.pump();
+    final dragged = tester.getRect(_sprite);
+    expect(dragged.center.dx, greaterThan(start.dx));
+    expect(dragged.center.dy, lessThan(start.dy));
+    expect(dragged.top, greaterThanOrEqualTo(stage.top));
+    expect(dragged.right, lessThanOrEqualTo(stage.right));
+    await gesture.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final returning = tester.getCenter(_sprite);
+    expect(returning.dx, inExclusiveRange(start.dx, dragged.center.dx));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(_sprite), start);
+    expect(pet.interactions, isEmpty);
+    expect(pet.saves, 0);
   });
 
   testWidgets('fresh pet settings show the bundled fat-fish identity', (
@@ -1108,6 +1237,54 @@ void main() {
     expect(pet.state.petPack, isNull);
   });
 
+  testWidgets('stage trial actions read only the ZIP token until confirmed', (
+    tester,
+  ) async {
+    const original = PetState(petCount: 5, feedCount: 3);
+    final pet = _FakeController(state: original);
+    final pack = _FakePackController(
+      pet,
+      preview: PetPackPreview(
+        token: 'trial',
+        name: '新角色',
+        animations: const {'idle': 2, 'pet': 2, 'play': 2, 'feed': 2},
+        previewBytes: Uint8List.fromList(_png),
+      ),
+    );
+    await tester.pumpWidget(_screen(controller: pet, packController: pack));
+    await tester.pumpAndSettle();
+    await _openPack(tester);
+    final sprite = find.descendant(
+      of: find.byType(PetPackAnimationPreview),
+      matching: _sprite,
+    );
+    await tester.tap(sprite);
+    await tester.pump(const Duration(milliseconds: 300));
+    await _doubleTapSprite(tester, sprite);
+    expect(find.text('暂停'), findsOneWidget);
+    await tester.ensureVisible(find.text('试试喂食'));
+    await tester.tap(find.text('试试喂食'));
+    await tester.pumpAndSettle();
+    expect(pack.animationRequests, [
+      'trial:idle:false',
+      'trial:pet:false',
+      'trial:play:false',
+      'trial:feed:false',
+    ]);
+    expect(pack.confirmed, isEmpty);
+    expect(pack.activated, isEmpty);
+    expect(pack.library, isEmpty);
+    expect(pet.interactions, isEmpty);
+    expect(pet.saves, 0);
+    expect(pet.starts, 0);
+    expect(pet.state, same(original));
+
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(pack.cancelled, ['trial']);
+    expect(pet.state, same(original));
+  });
+
   testWidgets('back from pack preview cancels the stage', (tester) async {
     final pet = _FakeController();
     final pack = _FakePackController(pet, preview: _packPreview());
@@ -1421,6 +1598,52 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.lastSave!['imageBytes'], isA<Uint8List>());
   });
+
+  testWidgets(
+    'pending image trial reacts locally without changing the old pet',
+    (tester) async {
+      final original = PetState(
+        imageBytes: Uint8List.fromList(_png),
+        usingDefaultImage: false,
+        petCount: 4,
+        feedCount: 2,
+      );
+      final pet = _FakeController(state: original);
+      final file = XFile.fromData(
+        Uint8List.fromList(_png),
+        name: 'pet.png',
+        path: 'pet.png',
+      );
+      await tester.pumpWidget(
+        _screen(controller: pet, picker: _FakePicker(file)),
+      );
+      await tester.pumpAndSettle();
+      await _scrollTo(tester, find.text('导入图片'), 160);
+      await tester.tap(find.text('导入图片'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(_sprite);
+      await tester.pumpAndSettle();
+      final staticImage = find.descendant(
+        of: _sprite,
+        matching: find.byType(Image),
+      );
+      expect(TickerMode.valuesOf(tester.element(staticImage)).enabled, isFalse);
+      await tester.tap(_sprite);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+      await _doubleTapSprite(tester, _sprite);
+      expect(find.byIcon(Icons.auto_awesome_rounded), findsOneWidget);
+      expect(pet.interactions, isEmpty);
+      expect(pet.saves, 0);
+      expect(pet.state, same(original));
+
+      await _scrollTo(tester, find.text('取消导入'), 140);
+      await tester.tap(find.text('取消导入'));
+      await tester.pumpAndSettle();
+      expect(find.text('摸摸 4 次 · 喂食 2 次'), findsOneWidget);
+      expect(pet.state, same(original));
+    },
+  );
 
   testWidgets(
     'failed image import keeps original image and preview for retry',

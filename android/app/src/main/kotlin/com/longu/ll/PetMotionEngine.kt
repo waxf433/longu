@@ -60,6 +60,8 @@ internal class PetMotionEngine(
 
     val resting: Boolean get() = grounded && mode == "idle" && abs(vx) < 0.5f && squash < 0.001f
     val secondsUntilDecision: Double get() = (decisionAt - elapsed).coerceAtLeast(0.0)
+    val ascendingWall: Boolean get() = mode == "climb" && climbDirection < 0f
+    val pullingUpWall: Boolean get() = ascendingWall && !attachmentPaused
 
     /** Set a small bias for future autonomous ground choices, without changing current motion. */
     fun setPlayAffinity(affinity: Int) {

@@ -1,4 +1,4 @@
-大肥鱼 / Whale maid — Dragonbone local motion test artwork
+大肥鱼 / Whale maid — Dragonbone motion artwork
 
 Source animation: PC2005-cloud / dsh-pet — https://github.com/PC2005-cloud/dsh-pet
 Pinned source commit: 41adc398ee51c7cd966e01f8d97a906c7a363199
@@ -18,21 +18,25 @@ credit modifications and share adaptations under the same terms for
 noncommercial use. License text and warranty disclaimer:
 https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
 
-Dragonbone includes these assets in a public open-source application repository
-and its CI test builds with attribution. The art is not relicensed as MIT and
-must not be used commercially. The repository and derivative asset files remain
-subject to CC BY-NC-SA 4.0; this permission does not grant commercial rights.
-Only silent GIF previews were used; no audio, video, or upstream code is included.
+Dragonbone includes these assets in its public repository and noncommercial CI
+test builds with attribution. No audio, video, or upstream code is included.
 
 Modifications by Dragonbone: composite GIF frames with Pillow, retain the sampled
-frame indices below, crop all 220×124 originals to XYXY (44, -5, 176, 127) with
-transparent padding, mirror walk only from left- to right-facing, then Lanczos
-resize the shared square to 144×144. This preserves consistent size and floor
-position, including the source's real jumps. Save optimized lossless RGBA WebP
+frame indices below, and crop the original 220×124 frames to XYXY (52, 2, 168, 118).
+Keep 116×116 native source pixels, no upscaling, sharpening or frame-by-frame
+centering. Mirror walk from left- to right-facing. The shared crop preserves
+the character scale, floor placement, gestures, props and real jumps.
+Save optimized lossless RGBA WebP
 frames (quality=100, method=6, exact=true). Assign skipped frame hold times to
 the preceding retained frame, proportionally scale the complete elapsed
 timeline as below and round frame boundaries to milliseconds. poster.webp is
-a byte-for-byte copy of the first idle frame. No new poses were generated.
+a byte-for-byte copy of the first idle frame.
+
+wallclimb: Dragonbone's six-frame 2D paint-over of the side.png line art from
+1190fasheqi/dafeiyu-pet (pinned 5b0e01856116bd2bae82df1f43c32faa5f056196, MIT;
+see ../dafeiyu/LICENSE), with newly drawn alternating raised hands and sleeves,
+body bob and a mirrorable side profile. Not a dsh-pet preview clip or 3D motion.
+The wallclimb adaptations in this directory are CC BY-NC-SA 4.0.
 
 Actions — source names and SHA-256, source indices [start, end), stride,
 time scale and resulting total milliseconds:

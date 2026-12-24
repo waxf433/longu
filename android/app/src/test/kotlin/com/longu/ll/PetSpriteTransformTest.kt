@@ -59,4 +59,26 @@ class PetSpriteTransformTest {
         val value = PetSpriteTransform.of(-1, 0, Float.NaN, Float.NaN)
         assertEquals(PetSpriteTransform.Value(0f, 0f, 1f, 1f), value)
     }
+
+    @Test fun onlyOptedInAscendingWallUsesAnimatedClimbOrStationaryGrip() {
+        assertEquals("wallclimb", PetSpriteTransform.attachmentAction("climb", true, true, true))
+        assertEquals("wallgrip", PetSpriteTransform.attachmentAction("climb", true, true, false))
+        assertEquals("climb", PetSpriteTransform.attachmentAction("climb", true, false, true))
+        assertEquals("climb", PetSpriteTransform.attachmentAction("climb", false, true, true))
+        assertEquals("climb", PetSpriteTransform.attachmentAction("ceiling", true, false, false))
+        for (mode in listOf("idle", "walk", "jump", "fall", "fly", "drag")) {
+            assertNull(PetSpriteTransform.attachmentAction(mode, true, true, true))
+        }
+    }
+
+    @Test fun onlyDedicatedWallArtFacesItsAttachedEdge() {
+        for (legacyFacing in listOf(-1f, 1f)) {
+            for (action in listOf("wallclimb", "wallgrip")) {
+                assertEquals(-legacyFacing, PetSpriteTransform.facingForAction(legacyFacing, action), 0f)
+            }
+            for (action in listOf("climb", "fall", "idle", "walk", "drag", "play")) {
+                assertEquals(legacyFacing, PetSpriteTransform.facingForAction(legacyFacing, action), 0f)
+            }
+        }
+    }
 }

@@ -23,4 +23,14 @@ class HarnessDestinationsTest {
             assertNull(HarnessDestinations.resolve("web", url))
         }
     }
+
+    @Test fun marketOnlyOpensReviewedHttpsDestinations() {
+        val magpie = "https://github.com/yetone/magpie"
+        assertEquals(magpie, HarnessDestinations.resolve("marketLink", magpie))
+        assertEquals("https://dsh-market-pro.com/", HarnessDestinations.resolve("marketLink", "https://dsh-market-pro.com/"))
+        for (value in listOf(null, "$magpie?token=x", "$magpie#readme", "$magpie/",
+            "https://user@github.com/yetone/magpie", "https://github.com/unreviewed/plugin", "file:///tmp")) {
+            assertNull(HarnessDestinations.resolve("marketLink", value))
+        }
+    }
 }
