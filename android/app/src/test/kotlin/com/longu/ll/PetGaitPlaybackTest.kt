@@ -42,7 +42,7 @@ class PetGaitPlaybackTest {
         val gaps = longArrayOf(8, 8, 9, 25, 8, 33, 16, 8, 50, 9, 17)
         for (seed in 0..5) {
             val pet = walking(120f, 92f, seed)
-            val pacer = PetFramePacer().apply { configure(50, 120f) }
+            val pacer = PetFramePacer().apply { configure(50) }
             val clock = PetAnimationClock().apply { load(tracks, 0L) }
             var now = 0L
             val changes = mutableListOf<String>()
@@ -78,7 +78,7 @@ class PetGaitPlaybackTest {
 
     @Test fun screenOffAndAStallDoNotReplaySkippedFramesOrOldDecodes() {
         val pet = walking(900f, 400f, 3)
-        val pacer = PetFramePacer().apply { configure(60, 120f) }
+        val pacer = PetFramePacer()
         val clock = PetAnimationClock().apply { load(tracks, 0) }
         fun frame(ms: Long) {
             val dt = pacer.frame(ms * 1_000_000) ?: return
@@ -108,6 +108,46 @@ class PetGaitPlaybackTest {
         assertEquals(expected, clock.index)
         assertTrue(clock.select("walk", 45300, PetSpriteTransform.gaitForAction("walk", false, pet)))
         assertEquals(80L, clock.delay(45300))
+    }
+
+    @Test fun disablingMovementDuringDescentShowsIdleWithoutLosingTheFall() {
+        val pet = PetMotionEngine(Random(4)).apply {
+            setBounds(300f, 500f); place(110f, 200f); release(0f, 100f); advance(0.1)
+        }
+        val frames = PetAnimationClock().apply { load(tracks + ("fall" to listOf(85, 95)), 0) }
+        val mesh = PetPoseClock3D(smoothTurns = true)
+        fun show(paused: Boolean, now: Long) {
+            val action = PetSpriteTransform.priorityAction(
+                dragging = false, interaction = null, paused = paused, attachment = null,
+                falling = pet.vy > 1f && pet.y < 500f,
+            ) ?: pet.mode
+            frames.select(action, now)
+            mesh.select(action, PetSpriteTransform.meshYaw(action, pet), -1.0)
+            mesh.sample(now)
+        }
+        show(false, 0)
+        assertEquals("fall", frames.action)
+        val y = pet.y
+        pet.pause()
+        show(true, 100)
+        assertEquals("idle", frames.action)
+        assertEquals("idle", mesh.action)
+        assertEquals(160L, mesh.frameInterval(prompt = false, still = false))
+        show(false, 60000)
+        assertEquals(y, pet.y, 0f)
+        assertEquals("fall", mesh.action)
+        assertEquals(85L, frames.delay(60000))
+    }
+
+    @Test fun pausingAutonomousMovementStillAllowsManualInteractionAndDragging() {
+        fun choose(dragging: Boolean, interaction: String?, paused: Boolean) = PetSpriteTransform.priorityAction(
+            dragging, interaction, paused, attachment = "climb", falling = true,
+        )
+        assertEquals("drag", choose(true, "feed", true))
+        assertEquals("feed", choose(false, "feed", true))
+        assertEquals("climb", choose(false, null, false))
+        assertEquals("idle", choose(false, null, true))
+        assertNull(PetSpriteTransform.priorityAction(false, null, false, null, false))
     }
 
     @Test fun holdingDoesNotDiscardAnOutstandingPullOrStartATimer() {
@@ -180,7 +220,7 @@ class PetGaitPlaybackTest {
             var steps = 0L
             var pulled = 0.0
             val clock = PetAnimationClock().apply { load(tracks, 0) }
-            val pacer = PetFramePacer().apply { configure(60, 90f) }
+            val pacer = PetFramePacer()
             var held = -1.0
             for (frame in 0..1350) {
                 val nanos = frame * 1_000_000_000L / 90

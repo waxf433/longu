@@ -17,6 +17,7 @@ import java.util.concurrent.Executors
 
 /** Shared presentation for the overlay and Flutter preview. All view state lives on the main thread. */
 internal class Pet3DView(context: Context) : ImageView(context) {
+    private companion object { val drawings = PetTextureBank() }
     private val main = Handler(Looper.getMainLooper())
     private var session: Session? = null
     private var paused = false
@@ -128,8 +129,7 @@ internal class Pet3DView(context: Context) : ImageView(context) {
             inFlight = true
             worker.execute {
                 val image = try {
-                    val renderer = mesh ?: PetMesh3D(texture("front"), texture("side"), texture("back"))
-                        .also { mesh = it }
+                    val renderer = mesh ?: drawings.newMesh(::texture).also { mesh = it }
                     val pixels = renderer.render(size, pose, time, gait, angle)
                     // Copy once: Android's render thread can still be using a previous drawable.
                     Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)

@@ -22,6 +22,35 @@ class PetMotionEngineTest {
         release(700f, -300f)
     }
 
+    @Test fun oneDeadlineReplacesPollingAndPausingCannotLaunchAMove() {
+        val pet = PetMotionEngine(Random(9), only("walk", dwell = 5.0)).apply {
+            setBounds(1000f, 700f); place(500f, 700f)
+        }
+        pet.wakeResting(2.0, allowDecision = false)
+        assertTrue(pet.resting)
+        assertEquals(5.0, pet.secondsUntilDecision, 1e-9)
+        pet.pause()
+        pet.wakeResting(5.0, allowDecision = false)
+        assertTrue(pet.resting)
+        assertEquals(0.0, pet.secondsUntilDecision, 0.0)
+        pet.wakeResting(0.001)
+        assertEquals("walk", pet.mode)
+        assertEquals(500f, pet.x, 0f)
+    }
+
+    @Test fun lateWakeChoosesOnlyOnceAndNeverIntegratesMissedMovement() {
+        fun wake(seconds: Double) = PetMotionEngine(Random(2), only("fly", dwell = 3.0)).apply {
+            setBounds(1000f, 700f); place(500f, 700f)
+            wakeResting(seconds)
+            advance(0.05)
+        }
+        val exact = wake(4.2)
+        val stalled = wake(600.0)
+        assertEquals("fly", stalled.mode)
+        assertEquals(exact.secondsUntilDecision, stalled.secondsUntilDecision, 1e-9)
+        assertEquals(exact.y, stalled.y, 0f)
+    }
+
     @Test fun sameSecondAt15Through120HzHasSameTrajectory() {
         val reference = falling().apply { repeat(120) { advance(1.0 / 120) } }
         for (rate in listOf(15, 30, 60, 90, 120)) {

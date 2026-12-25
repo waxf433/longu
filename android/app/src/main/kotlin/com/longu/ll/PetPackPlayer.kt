@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.LruCache
 import android.widget.ImageView
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -13,8 +14,11 @@ import java.util.concurrent.RejectedExecutionException
 internal class PetPackPlayer(private val view: ImageView) {
     private val handler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
-    private val cache = LinkedHashMap<String, Bitmap>(16, 0.75f, true)
-    private var cacheBytes = 0
+    // The old ten-frame cap evicted the start of even the 19-frame walk on
+    // every loop. Keep the byte ceiling regardless of a character's resolution.
+    private val cache = object : LruCache<String, Bitmap>(10 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
     private val playback = PetAnimationClock()
     private var pack: PetPackStore.Pack? = null
     private val frames get() = pack?.animations?.get(playback.action).orEmpty()
@@ -45,12 +49,8 @@ internal class PetPackPlayer(private val view: ImageView) {
     private fun clearImage(clearDrawable: Boolean = true) {
         shownKey = null
         if (clearDrawable) view.setImageDrawable(null)
-        synchronized(cache) {
-            // The render thread can still reference the previous drawable for this frame.
-            // Drop ownership and let GC reclaim it after ImageView releases it.
-            cache.clear()
-            cacheBytes = 0
-        }
+        // No manual recycle: the render thread may still reference an evicted frame.
+        cache.evictAll()
     }
 
     fun select(action: String, now: Long, phase: Double = -1.0) {
@@ -60,7 +60,9 @@ internal class PetPackPlayer(private val view: ImageView) {
     }
 
     fun setPaused(paused: Boolean) {
-        if (playback.setPaused(paused, SystemClock.uptimeMillis())) startClock()
+        if (!playback.setPaused(paused, SystemClock.uptimeMillis())) return
+        if (paused) cache.evictAll()
+        startClock()
     }
 
     fun setFacing(facing: Float) {
@@ -74,7 +76,8 @@ internal class PetPackPlayer(private val view: ImageView) {
         handler.removeCallbacks(clock)
         if (!playback.active) return
         displayFrame()
-        playback.delay(SystemClock.uptimeMillis())?.let { handler.postDelayed(clock, it) }
+        // Single poses still have an authored duration, but never change pixels on a loop.
+        if (frames.size > 1) playback.delay(SystemClock.uptimeMillis())?.let { handler.postDelayed(clock, it) }
     }
 
     private fun displayFrame() {
@@ -82,7 +85,7 @@ internal class PetPackPlayer(private val view: ImageView) {
         val file = currentFile ?: return
         val key = file.absolutePath
         if (key == shownKey) return
-        val cached = synchronized(cache) { cache[key] }
+        val cached = cache.get(key)
         if (cached != null && !cached.isRecycled) {
             view.setImageBitmap(cached)
             shownKey = key
@@ -107,21 +110,9 @@ internal class PetPackPlayer(private val view: ImageView) {
                         displayFrame()
                         return@post
                     }
-                    if (bitmap != null) {
-                        synchronized(cache) {
-                            cache.put(key, bitmap)?.let { cacheBytes -= it.allocationByteCount }
-                            cacheBytes += bitmap.allocationByteCount
-                            while (cache.size > 10 || cacheBytes > 10 * 1024 * 1024) {
-                                val iterator = cache.entries.iterator()
-                                val oldest = iterator.next()
-                                cacheBytes -= oldest.value.allocationByteCount
-                                iterator.remove()
-                                // ImageView may still draw an evicted frame; GC reclaims it after replacement.
-                            }
-                        }
-                    }
                     val wanted = currentFile?.absolutePath
                     if (bitmap != null) {
+                        cache.put(key, bitmap)
                         // This generation still matches the pack/action/facing. Show useful pixels
                         // even if the clock advanced during IO; chasing only the newest frame can
                         // otherwise starve forever when decoding takes longer than a frame.

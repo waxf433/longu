@@ -2,16 +2,20 @@ package com.longu.ll
 
 import kotlin.math.floor
 
-/** Selects display vsyncs without scheduling timers or replaying missed frames. */
+/** Choreographer already caps callbacks at the actual display rate. Only apply
+ * the user's ceiling here; adaptive refresh changes must not reset physics. */
 internal class PetFramePacer {
-    var effectiveHz = 60.0; private set
+    var targetHz = 60; private set
+    private var period = 1_000_000_000.0 / targetHz
     private var deadline = Double.NaN
     private var lastFrame = Long.MIN_VALUE
 
-    fun configure(targetHz: Int, displayHz: Float) {
-        val available = if (displayHz.isFinite() && displayHz >= 1f) displayHz.toDouble() else 60.0
-        val rate = minOf(targetHz.coerceIn(15, 120).toDouble(), available)
-        if (rate != effectiveHz) { effectiveHz = rate; reset() }
+    fun configure(requestedHz: Int) {
+        val rate = requestedHz.coerceIn(15, 120)
+        if (rate == targetHz) return
+        targetHz = rate
+        period = 1_000_000_000.0 / rate
+        reset()
     }
 
     fun reset() { deadline = Double.NaN; lastFrame = Long.MIN_VALUE }
@@ -19,7 +23,6 @@ internal class PetFramePacer {
     /** Null skips this vsync. First frame after resume has zero elapsed time. */
     fun frame(frameTimeNanos: Long): Double? {
         val now = frameTimeNanos.toDouble()
-        val period = 1_000_000_000.0 / effectiveHz
         if (lastFrame == Long.MIN_VALUE || frameTimeNanos < lastFrame) {
             lastFrame = frameTimeNanos
             deadline = now + period

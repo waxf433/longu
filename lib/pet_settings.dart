@@ -400,6 +400,8 @@ abstract class PetController {
 
   Future<PetState> getPetState();
 
+  Future<bool?> isFloatingPetRunning() async => (await getPetState()).enabled;
+
   Future<PetState> savePetAppearance({
     Uint8List? imageBytes,
     bool? resetImage,
@@ -436,6 +438,11 @@ class MethodChannelPetController extends PetController
   Future<PetState> getPetState() async {
     return PetState.fromMap(await channel.invokeMethod<Object?>('getPetState'));
   }
+
+  // Resuming the page does not need the pack metadata or preview bytes.
+  @override
+  Future<bool?> isFloatingPetRunning() =>
+      channel.invokeMethod<bool>('isFloatingPetRunning');
 
   @override
   Future<PetState> setPet3D(bool enabled) async {
@@ -534,7 +541,8 @@ class PetSettingsScreen extends StatefulWidget {
   State<PetSettingsScreen> createState() => _PetSettingsScreenState();
 }
 
-class _PetSettingsScreenState extends State<PetSettingsScreen> {
+class _PetSettingsScreenState extends State<PetSettingsScreen>
+    with WidgetsBindingObserver {
   final _roomKey = GlobalKey();
   final _previewKey = GlobalKey<PetPreviewStageState>();
   final _yaw = ValueNotifier<double>(0);
@@ -553,6 +561,7 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
   Uint8List? _pendingImage;
   bool _loading = true;
   bool _busy = false;
+  int _overlayRevision = 0;
   String? _notice;
   List<PetPackLibraryEntry> _library = const [];
   String? _libraryError;
@@ -564,11 +573,42 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
     _imagePicker = widget.imagePicker ?? const GalleryPetImagePicker();
     _packController =
         widget.packController ?? const MethodChannelPetPackController();
+    WidgetsBinding.instance.addObserver(this);
     _loadState();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final revision = ++_overlayRevision;
+    if (state == AppLifecycleState.resumed && !_loading) {
+      unawaited(_refreshOverlay(revision));
+    }
+  }
+
+  Future<void> _refreshOverlay(int revision) async {
+    // Permission revocation and the notification's stop action happen outside
+    // this page. Only merge the flag if no newer native snapshot has arrived.
+    final saved = _savedState;
+    final bool enabled;
+    try {
+      final running = await _controller.isFloatingPetRunning();
+      if (running == null) return;
+      enabled = running;
+    } catch (_) {
+      return; // An unavailable channel is not evidence that the service stopped.
+    }
+    if (!mounted ||
+        revision != _overlayRevision ||
+        !identical(saved, _savedState) ||
+        enabled == _state.enabled) {
+      return;
+    }
+    setState(() => _setOverlayEnabled(enabled));
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _packDialogOpen = false;
     _yaw.dispose();
     unawaited(_cancelStagedPack());
@@ -908,6 +948,12 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
         _savedState = state;
         _loading = false;
       });
+      // A resume during the first read could not safely merge a flag yet.
+      // Coalesce those resumes, but never query while the page is backgrounded.
+      if (_overlayRevision != 0 &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        unawaited(_refreshOverlay(_overlayRevision));
+      }
       await _refreshLibrary();
     } on MissingPluginException {
       _finishLoading('预览环境暂未接入宠物原生插件');
@@ -1099,6 +1145,9 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
   // Both interactions and renderer changes persist independently of the
   // appearance form. Only a real appearance save may commit those edits.
   void _mergePetState(PetState saved) {
+    if (saved.enabled != _state.enabled && _notice == _overlayFeedback) {
+      _notice = null;
+    }
     _savedState = saved;
     _state = saved.copyWith(
       size: _state.size,
@@ -1147,8 +1196,15 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
     }
   }
 
+  String get _overlayFeedback => _state.enabled ? '桌宠已开启' : '桌宠已关闭';
+
+  void _setOverlayEnabled(bool enabled) {
+    _mergePetState(_savedState.copyWith(enabled: enabled));
+  }
+
   Future<void> _toggleFloatingPet(bool enabled) async {
     if (_busy) return;
+    ++_overlayRevision;
     setState(() => _busy = true);
     try {
       if (enabled) {
@@ -1163,10 +1219,9 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
       }
       if (!mounted) return;
       setState(() {
-        _state = _state.copyWith(enabled: enabled);
-        _savedState = _savedState.copyWith(enabled: enabled);
+        _setOverlayEnabled(enabled);
         _busy = false;
-        _notice = enabled ? '桌宠已开启' : '桌宠已关闭';
+        _notice = _overlayFeedback;
       });
     } catch (error) {
       _saveFailed('切换桌宠失败：$error');

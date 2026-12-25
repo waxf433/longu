@@ -22,17 +22,13 @@ object PetAppearanceStore {
     private val lock = Any()
     private var learningWriteFailed = false
 
-    fun state(context: Context, enabled: Boolean): Map<String, Any?> = synchronized(lock) {
+    // The overlay renders its pack/mesh directly; reading Flutter preview bytes
+    // and enumerating the pack on every settings change would be wasted I/O.
+    internal fun appearance(context: Context, pack: PetPackStore.Pack?): Map<String, Any?> = synchronized(lock) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         mapOf(
-            "enabled" to enabled,
-            "manuallyClosed" to prefs.getBoolean("manuallyClosed", false),
-            "usingDefaultImage" to (PetPackStore.active(context) == null &&
+            "usingDefaultImage" to (pack == null &&
                 (prefs.getBoolean("useDefaultImage", false) || !customImageFile(context).isFile)),
-            "imageBytes" to loadImageBytes(context),
-            "petPack" to PetPackStore.active(context)?.metadata(),
-            "builtinMotion" to BuiltinPetStore.hasMotion(context),
-            "supports3d" to true,
             "builtin3d" to prefs.getBoolean("builtin3d", true),
             "size" to prefs.getInt("size", DEFAULT_SIZE).coerceIn(48, 128),
             "fit" to normalizeFit(prefs.getString("fit", "contain")),
@@ -40,7 +36,20 @@ object PetAppearanceStore {
             "freeMovement" to prefs.getBoolean("freeMovement", true),
             "frameRate" to prefs.getInt("frameRate", 60).coerceIn(15, 120),
             "positionX" to prefs.getInt("positionX", 24),
-            "positionY" to prefs.getInt("positionY", 180),
+            "positionY" to prefs.getInt("positionY", 180)
+        )
+    }
+
+    fun state(context: Context, enabled: Boolean): Map<String, Any?> = synchronized(lock) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val pack = PetPackStore.active(context)
+        appearance(context, pack) + mapOf(
+            "enabled" to enabled,
+            "manuallyClosed" to prefs.getBoolean("manuallyClosed", false),
+            "imageBytes" to (PetPackStore.previewBytes(pack) ?: fallbackImage(context)),
+            "petPack" to pack?.metadata(),
+            "builtinMotion" to BuiltinPetStore.hasMotion(context),
+            "supports3d" to true,
             "petCount" to prefs.getInt("petCount", 0).coerceAtLeast(0),
             "feedCount" to prefs.getInt("feedCount", 0).coerceAtLeast(0),
             "message" to (prefs.getString("message", "") ?: "")
@@ -68,12 +77,13 @@ object PetAppearanceStore {
         resetImage: Boolean,
         size: Int,
         fit: String?,
-        longPressMenu: Boolean,
-        freeMovement: Boolean,
-        frameRate: Int = 60
+        longPressMenu: Boolean?,
+        freeMovement: Boolean?,
+        frameRate: Int?
     ) = synchronized(lock) {
         val normalizedFit = normalizeFitOrThrow(fit)
         val normalizedSize = size.coerceIn(48, 128)
+        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
         if (imageBytes != null) {
             if (imageBytes.size > MAX_IMAGE_BYTES) {
                 throw IllegalArgumentException("Pet image must be at most 10 MB")
@@ -84,16 +94,13 @@ object PetAppearanceStore {
         } else if (resetImage) {
             // Preserve the old fallback even if migration was postponed by library capacity.
             PetPackStore.deactivate(context)
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putBoolean("useDefaultImage", true).apply()
+            editor.putBoolean("useDefaultImage", true)
         }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt("size", normalizedSize)
-            .putString("fit", normalizedFit)
-            .putBoolean("longPressMenu", longPressMenu)
-            .putBoolean("freeMovement", freeMovement)
-            .putInt("frameRate", frameRate.coerceIn(15, 120))
-            .apply()
+        // Omitted options retain their stored values without reading a full image snapshot.
+        if (longPressMenu != null) editor.putBoolean("longPressMenu", longPressMenu)
+        if (freeMovement != null) editor.putBoolean("freeMovement", freeMovement)
+        if (frameRate != null) editor.putInt("frameRate", frameRate.coerceIn(15, 120))
+        editor.putInt("size", normalizedSize).putString("fit", normalizedFit).apply()
     }
 
     fun savePosition(context: Context, x: Int, y: Int) = synchronized(lock) {
@@ -119,7 +126,7 @@ object PetAppearanceStore {
         saveLearningControl(prefs, readLearning(prefs).reset())
     }
 
-    fun interact(context: Context, action: String): Map<String, Any?> = synchronized(lock) {
+    fun interact(context: Context, action: String): String = synchronized(lock) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val editor = prefs.edit()
         val message = when (action) {
@@ -139,7 +146,7 @@ object PetAppearanceStore {
         val previous = readLearning(learningPrefs)
         val next = previous.record(action)
         if (next !== previous) learningPrefs.edit().writeScores(next).apply()
-        state(context, FloatingPetService.isRunning)
+        message
     }
 
     private fun learningPrefs(context: Context): SharedPreferences =
@@ -192,8 +199,7 @@ object PetAppearanceStore {
 
     private fun customImageFile(context: Context): File = File(context.filesDir, IMAGE_FILE)
 
-    private fun loadImageBytes(context: Context): ByteArray? {
-        PetPackStore.previewBytes(context)?.let { return it }
+    internal fun fallbackImage(context: Context): ByteArray? {
         val custom = customImageFile(context)
         val useDefault = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("useDefaultImage", false)
         if (!useDefault && custom.isFile) {

@@ -52,7 +52,7 @@ object PetPackStore {
         current
     }
 
-    fun previewBytes(context: Context): ByteArray? = active(context)?.animations?.get("idle")?.firstOrNull()?.file?.let {
+    fun previewBytes(pack: Pack?): ByteArray? = pack?.animations?.get("idle")?.firstOrNull()?.file?.let {
         try { if (it.length() <= PetPackRules.MAX_FILE_BYTES) it.readBytes() else null } catch (_: Exception) { null }
     }
 

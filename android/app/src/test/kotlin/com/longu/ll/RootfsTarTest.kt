@@ -26,12 +26,12 @@ class RootfsTarTest {
             entries += "f:$path:$size:${bytes.size}:${mode.toString(8)}"
         }
 
-        override fun symlink(path: String, target: String) {
-            entries += "l:$path->$target"
+        override fun symlink(path: String, targetPath: String) {
+            entries += "l:$path->$targetPath"
         }
 
-        override fun hardlink(path: String, target: String) {
-            entries += "h:$path->$target"
+        override fun hardlink(path: String, targetPath: String) {
+            entries += "h:$path->$targetPath"
         }
     }
 

@@ -1,5 +1,6 @@
 package com.longu.ll
 
+import java.lang.ref.WeakReference
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -32,6 +33,19 @@ internal class PetTexture(val width: Int, val height: Int, pixels: IntArray) {
             val fill = if (previous < 0) 0xff52629e.toInt() else data[row + previous]
             for (i in previous + 1 until width) data[row + i] = fill
         }
+    }
+}
+
+/** Share the three read-only drawings, never the mutable pose or raster. The
+ * cache does not pin their pixels once both preview and overlay stop using them. */
+internal class PetTextureBank {
+    private val drawings = mutableMapOf<String, WeakReference<PetTexture>>()
+
+    fun newMesh(load: (String) -> PetTexture): PetMesh3D {
+        fun get(name: String) = synchronized(drawings) {
+            drawings[name]?.get() ?: load(name).also { drawings[name] = WeakReference(it) }
+        }
+        return PetMesh3D(get("front"), get("side"), get("back"))
     }
 }
 

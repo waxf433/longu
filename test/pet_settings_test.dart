@@ -19,6 +19,7 @@ class _FakeController extends PetController {
   PetState state;
   Object? saveError;
   Object? readError;
+  Completer<PetState>? initial;
   Completer<void>? saveGate;
   Map<String, Object?>? lastSave;
   int reads = 0;
@@ -32,6 +33,7 @@ class _FakeController extends PetController {
   Future<PetState> getPetState() async {
     reads++;
     if (readError != null) throw readError!;
+    if (initial != null) return initial!.future;
     return state;
   }
 
@@ -100,6 +102,17 @@ class _FakeController extends PetController {
   @override
   Future<void> stopFloatingPet() async {
     stops++;
+  }
+}
+
+class _DelayedOverlayController extends _FakeController {
+  final probes = <Completer<bool?>>[];
+
+  @override
+  Future<bool?> isFloatingPetRunning() {
+    final probe = Completer<bool?>();
+    probes.add(probe);
+    return probe.future;
   }
 }
 
@@ -1131,6 +1144,160 @@ void main() {
       PetPackPreview.fromMap({...raw, 'format': null}).format,
       'dragonbone',
     );
+  });
+
+  testWidgets('resuming after an external stop updates only the overlay', (
+    tester,
+  ) async {
+    const channel = MethodChannel('test/pet-overlay');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return switch (call.method) {
+        'getPetState' => const PetState().toMap(),
+        'startFloatingPet' => true,
+        'isFloatingPetRunning' => false,
+        _ => throw MissingPluginException(),
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(
+      _screen(controller: const MethodChannelPetController(channel: channel)),
+    );
+    await tester.pumpAndSettle();
+    final toggle = find.widgetWithText(SwitchListTile, '显示悬浮桌宠');
+    await _scrollTo(tester, toggle, 100);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    final size = find.byWidgetPredicate((w) => w is Slider && w.min == 48);
+    tester.widget<Slider>(size).onChanged!(112);
+    await tester.pump();
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(calls, ['getPetState', 'startFloatingPet']);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    expect(find.text('桌宠已开启'), findsNothing);
+    expect(find.text('桌宠未开启'), findsOneWidget);
+    expect(find.text('大小：112'), findsOneWidget);
+    expect(calls, ['getPetState', 'startFloatingPet', 'isFloatingPetRunning']);
+  });
+
+  testWidgets(
+    'overlay resume during initial load checks the latest flag once',
+    (tester) async {
+      final initial = Completer<PetState>();
+      final pet = _DelayedOverlayController()..initial = initial;
+      await tester.pumpWidget(_screen(controller: pet));
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      for (var i = 0; i < 2; i++) {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+      }
+      expect(pet.probes, isEmpty);
+      initial.complete(const PetState(enabled: true, size: 112));
+      await tester.pumpAndSettle();
+      expect(pet.probes, hasLength(1));
+      pet.probes.single.complete(false);
+      await tester.pumpAndSettle();
+      final toggle = find.widgetWithText(SwitchListTile, '显示悬浮桌宠');
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      expect(find.text('大小：112'), findsOneWidget);
+      expect((pet.reads, pet.starts, pet.stops, pet.saves), (1, 0, 0, 0));
+    },
+  );
+
+  testWidgets('a superseded resume does not start a background overlay read', (
+    tester,
+  ) async {
+    final initial = Completer<PetState>();
+    final pet = _DelayedOverlayController()..initial = initial;
+    await tester.pumpWidget(_screen(controller: pet));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    initial.complete(const PetState(enabled: true));
+    await tester.pumpAndSettle();
+    expect(pet.probes, isEmpty);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    pet.probes.single.complete(false);
+    await tester.pumpAndSettle();
+    expect(find.text('桌宠未开启'), findsOneWidget);
+  });
+
+  testWidgets(
+    'interaction reporting an external stop drops stale overlay feedback',
+    (tester) async {
+      final pet = _FakeController();
+      await tester.pumpWidget(_screen(controller: pet));
+      await tester.pumpAndSettle();
+      final toggle = find.widgetWithText(SwitchListTile, '显示悬浮桌宠');
+      await _scrollTo(tester, toggle, 100);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+
+      // The floating menu can close the service without pausing this page.
+      pet.state = pet.state.copyWith(enabled: false);
+      await _scrollTo(tester, find.text('喂食'), -140);
+      await tester.tap(find.text('喂食'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      expect(find.text('桌宠已开启'), findsNothing);
+      expect(find.text('摸摸 0 次 · 喂食 1 次'), findsOneWidget);
+      expect((pet.starts, pet.stops, pet.saves), (1, 0, 0));
+    },
+  );
+
+  testWidgets('late or unknown overlay reads cannot undo a newer decision', (
+    tester,
+  ) async {
+    final pet = _DelayedOverlayController();
+    await tester.pumpWidget(_screen(controller: pet));
+    await tester.pumpAndSettle();
+    final toggle = find.widgetWithText(SwitchListTile, '显示悬浮桌宠');
+    await _scrollTo(tester, toggle, 100);
+    bool enabled() => tester.widget<SwitchListTile>(toggle).value;
+    Completer<bool?> resume() {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      return pet.probes.last;
+    }
+
+    final beforeTap = resume();
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    beforeTap.complete(false);
+    await tester.pumpAndSettle();
+    expect(enabled(), isTrue);
+
+    final older = resume();
+    resume().complete(true);
+    await tester.pumpAndSettle();
+    older.complete(false);
+    await tester.pumpAndSettle();
+    expect(enabled(), isTrue);
+    resume().complete(null);
+    await tester.pumpAndSettle();
+    resume().completeError(PlatformException(code: 'unavailable'));
+    await tester.pumpAndSettle();
+    expect(enabled(), isTrue);
+    expect((pet.reads, pet.starts, pet.stops, pet.saves), (1, 1, 0, 0));
+
+    final afterExit = resume();
+    await tester.pumpWidget(const SizedBox.shrink());
+    afterExit.complete(false);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(pet.probes, hasLength(6));
   });
 
   testWidgets('floating pet toggle reports refusal and preserves the package', (

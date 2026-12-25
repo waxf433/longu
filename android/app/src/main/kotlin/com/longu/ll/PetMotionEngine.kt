@@ -182,11 +182,12 @@ internal class PetMotionEngine(
         }
     }
 
-    /** Idle has no physical work; a low-frequency service timer can advance its decision clock. */
-    fun wakeResting(seconds: Double) {
+    /** One deadline per natural rest. Only credit visible rest, never catch up
+     * multiple decisions after a stalled callback or start a move on pause. */
+    fun wakeResting(seconds: Double, allowDecision: Boolean = true) {
         if (!resting || seconds <= 0.0 || !seconds.isFinite()) return
-        elapsed += seconds.coerceAtMost(1.0)
-        if (elapsed >= decisionAt) decide()
+        elapsed += minOf(seconds, secondsUntilDecision)
+        if (allowDecision && elapsed >= decisionAt) decide()
     }
 
     private fun schedule(min: Double, max: Double) {

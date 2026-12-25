@@ -7,7 +7,7 @@ import kotlin.random.Random
 
 class PetFramePacerTest {
     private fun ticks(display: Int, target: Int, seconds: Int = 4): List<Double> {
-        val pacer = PetFramePacer().apply { configure(target, display.toFloat()) }
+        val pacer = PetFramePacer().apply { configure(target) }
         return (0..display * seconds).mapNotNull {
             pacer.frame((it * 1_000_000_000.0 / display).roundToLong())
         }
@@ -34,13 +34,13 @@ class PetFramePacerTest {
         assertEquals(0.0, pacer.frame(10_000_000L)!!, 0.0)
         pacer.reset()
         assertEquals(0.0, pacer.frame(80_000_000_000L)!!, 0.0)
-        pacer.configure(90, 120f)
+        pacer.configure(90)
         assertEquals(0.0, pacer.frame(90_000_000_000L)!!, 0.0)
         assertNull(pacer.frame(90_000_000_001L))
     }
 
     @Test fun missedVsyncDoesNotCreateCatchUpFrames() {
-        val pacer = PetFramePacer().apply { configure(60, 120f) }
+        val pacer = PetFramePacer()
         pacer.frame(0)
         assertEquals(0.1, pacer.frame(10_000_000_000L)!!, 0.0)
         repeat(100) { assertNull(pacer.frame(10_000_000_000L)) }
@@ -64,13 +64,27 @@ class PetFramePacerTest {
         }
     }
 
-    @Test fun invalidConfigurationFallsBackAndClamps() {
+    @Test fun adaptiveDisplayChangesDoNotDropTimeOrGenerateExtraFrames() {
+        val pacer = PetFramePacer().apply { configure(120) }
+        var start = 0L
+        var elapsed = pacer.frame(start)!!
+        for (hz in listOf(120, 60, 90, 30, 120)) {
+            for (i in 1..hz) {
+                val time = start + i * 1_000_000_000L / hz
+                elapsed += pacer.frame(time)!!
+                assertNull(pacer.frame(time))
+            }
+            start += 1_000_000_000L
+        }
+        assertEquals(5.0, elapsed, 0.000001)
+    }
+
+    @Test fun targetClampsToSupportedRange() {
         val pacer = PetFramePacer()
-        pacer.configure(1000, Float.NaN)
-        assertEquals(60.0, pacer.effectiveHz, 0.0)
-        pacer.configure(1, 120f)
-        assertEquals(15.0, pacer.effectiveHz, 0.0)
-        pacer.configure(120, 90f)
-        assertEquals(90.0, pacer.effectiveHz, 0.0)
+        assertEquals(60, pacer.targetHz)
+        pacer.configure(1)
+        assertEquals(15, pacer.targetHz)
+        pacer.configure(1000)
+        assertEquals(120, pacer.targetHz)
     }
 }

@@ -69,14 +69,14 @@ class RootBridge(private val context: Context, messenger: BinaryMessenger) {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun environment(): Map<String, Any?> {
         val packageManager = context.packageManager
+        val flags = PackageManager.PackageInfoFlags.of(0)
         val managers = RootRules.MANAGERS.map { manager ->
             var installed = false
             var version: String? = null
             try {
-                val info = packageManager.getPackageInfo(manager.packageName, 0)
+                val info = packageManager.getPackageInfo(manager.packageName, flags)
                 installed = true
                 version = info.versionName
             } catch (_: PackageManager.NameNotFoundException) {

@@ -2,7 +2,6 @@ package com.longu.ll
 
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Debug
 import android.os.Handler
@@ -27,7 +26,6 @@ class MainActivity : FlutterActivity() {
     private var rootBridge: RootBridge? = null
     private var linuxBridge: LinuxBridge? = null
     private var suiBridge: SuiBridge? = null
-    private val createdAtMs = SystemClock.elapsedRealtime()
     private val packExecutor = Executors.newSingleThreadExecutor()
     private val packHandler = Handler(Looper.getMainLooper())
     private var pendingPackResult: MethodChannel.Result? = null
@@ -38,14 +36,6 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         rememberPetAction(intent)
         super.onCreate(savedInstanceState)
-        // Ask Android for the smoothest mode available to the app. This is a
-        // hint, not a forced refresh rate: devices without 120 Hz keep their
-        // native mode and the Flutter ticker still follows display vsync.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.attributes = window.attributes.apply {
-                preferredRefreshRate = 120f
-            }
-        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -106,15 +96,12 @@ class MainActivity : FlutterActivity() {
                     val memory = Debug.MemoryInfo()
                     Debug.getMemoryInfo(memory)
                     val now = SystemClock.elapsedRealtime()
-                    val startedAt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        Process.getStartElapsedRealtime()
-                    } else createdAtMs
                     result.success(mapOf(
                         "pssKb" to memory.totalPss,
                         "cpuTimeMs" to Process.getElapsedCpuTime(),
                         "elapsedMs" to now,
                         "processors" to Runtime.getRuntime().availableProcessors(),
-                        "uptimeMs" to (now - startedAt)
+                        "uptimeMs" to (now - Process.getStartElapsedRealtime())
                     ))
                 } catch (_: RuntimeException) {
                     result.error("runtime_unavailable", "暂时无法读取龙骨运行状态", null)
@@ -125,43 +112,33 @@ class MainActivity : FlutterActivity() {
         petChannel!!
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "canDrawOverlays" -> result.success(
-                        Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
-                    )
+                    "canDrawOverlays" -> result.success(Settings.canDrawOverlays(this))
+                    "isFloatingPetRunning" -> result.success(FloatingPetService.isRunning)
                     "openOverlayPermission" -> {
-                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                        try {
+                            startActivity(Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName")
+                            ))
                             result.success(null)
-                        } else {
-                            try {
-                                startActivity(Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:$packageName")
-                                ))
-                                result.success(null)
-                            } catch (_: RuntimeException) {
-                                result.error("settings_unavailable", "无法打开悬浮窗授权页，请在系统应用设置中开启", null)
-                            }
+                        } catch (_: RuntimeException) {
+                            result.error("settings_unavailable", "无法打开悬浮窗授权页，请在系统应用设置中开启", null)
                         }
                     }
                     "startFloatingPet" -> {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                        if (!Settings.canDrawOverlays(this)) {
                             // Permission changes are initiated only by the settings page.
                             result.success(false)
                         } else {
                             try {
+                                PetAppearanceStore.setManuallyClosed(this, false)
                                 if (FloatingPetService.isRunning) {
-                                    PetAppearanceStore.setManuallyClosed(this, false)
                                     result.success(true)
                                 } else {
-                                    PetAppearanceStore.setManuallyClosed(this, false)
-                                    val service = Intent(this, FloatingPetService::class.java)
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service)
-                                    else startService(service)
-                                    Handler(Looper.getMainLooper()).postDelayed({
-                                        if (FloatingPetService.isRunning) {
-                                            PetAppearanceStore.setManuallyClosed(this, false)
-                                            result.success(true)
-                                        } else result.error("start_failed", "Pet overlay could not be displayed", null)
+                                    startForegroundService(Intent(this, FloatingPetService::class.java))
+                                    packHandler.postDelayed({
+                                        if (FloatingPetService.isRunning) result.success(true)
+                                        else result.error("start_failed", "Pet overlay could not be displayed", null)
                                     }, 120L)
                                 }
                             } catch (error: SecurityException) {
@@ -281,44 +258,18 @@ class MainActivity : FlutterActivity() {
                             result.error("pack_busy", "Finish the pet pack operation first", null)
                             return@setMethodCallHandler
                         }
-                        val appearanceArgs = call.arguments as? Map<*, *>
-                        if (appearanceArgs?.get("imageBytes") != null || appearanceArgs?.get("resetImage") == true) {
+                        val args = call.arguments as? Map<*, *> ?: emptyMap<Any?, Any?>()
+                        if (args["imageBytes"] != null || args["resetImage"] == true) {
                             pendingPackResult = result
                             runPackOperation(refresh = true) {
-                                val args = appearanceArgs!!
-                                require(args["imageBytes"] == null || args["imageBytes"] is ByteArray) { "imageBytes must be bytes" }
                                 val previous = PetAppearanceStore.state(applicationContext, FloatingPetService.isRunning)
-                                val rawRate = args["frameRate"]
-                                require(rawRate == null || (rawRate is Number && rawRate.toDouble().isFinite() && rawRate.toDouble() % 1.0 == 0.0))
-                                PetAppearanceStore.saveAppearance(applicationContext, args["imageBytes"] as? ByteArray,
-                                    args["resetImage"] as? Boolean ?: false, (args["size"] as? Number)?.toInt() ?: 80,
-                                    args["fit"] as? String ?: "contain", args["longPressMenu"] as? Boolean ?: (previous["longPressMenu"] as? Boolean ?: false),
-                                    args["freeMovement"] as? Boolean ?: (previous["freeMovement"] as? Boolean ?: true),
-                                    if (rawRate is Number) rawRate.toDouble().coerceIn(15.0, 120.0).toInt() else previous["frameRate"] as? Int ?: 60)
+                                saveAppearance(args)
                                 committedPackState(previous)
                             }
                             return@setMethodCallHandler
                         }
                         try {
-                            val args = call.arguments as? Map<*, *> ?: emptyMap<Any?, Any?>()
-                            if (args["imageBytes"] != null && args["imageBytes"] !is ByteArray) {
-                                throw IllegalArgumentException("imageBytes must be bytes")
-                            }
-                            val imageBytes = args["imageBytes"] as? ByteArray
-                            val resetImage = args["resetImage"] as? Boolean ?: false
-                            val size = (args["size"] as? Number)?.toInt() ?: 80
-                            val fit = args["fit"] as? String ?: "contain"
-                            val state = PetAppearanceStore.state(this, FloatingPetService.isRunning)
-                            val longPressMenu = args["longPressMenu"] as? Boolean ?: (state["longPressMenu"] as? Boolean ?: false)
-                            val freeMovement = args["freeMovement"] as? Boolean ?: (state["freeMovement"] as? Boolean ?: true)
-                            val rawFrameRate = args["frameRate"]
-                            require(rawFrameRate == null || (rawFrameRate is Number &&
-                                rawFrameRate.toDouble().isFinite() && rawFrameRate.toDouble() % 1.0 == 0.0)) {
-                                "frameRate must be an integer"
-                            }
-                            val frameRate = if (rawFrameRate is Number) rawFrameRate.toDouble().coerceIn(15.0, 120.0).toInt()
-                                else state["frameRate"] as? Int ?: 60
-                            PetAppearanceStore.saveAppearance(this, imageBytes, resetImage, size, fit, longPressMenu, freeMovement, frameRate)
+                            saveAppearance(args)
                             FloatingPetService.refreshAppearanceIfRunning()
                             result.success(PetAppearanceStore.state(this, FloatingPetService.isRunning))
                         } catch (error: IllegalArgumentException) {
@@ -331,9 +282,9 @@ class MainActivity : FlutterActivity() {
                         try {
                             val action = (call.arguments as? Map<*, *>)?.get("action") as? String
                             if (action != "pet" && action != "feed" && action != "play") throw IllegalArgumentException("Unknown pet action")
-                            val state = PetAppearanceStore.interact(this, action)
-                            FloatingPetService.showInteraction(action)
-                            result.success(state)
+                            val message = PetAppearanceStore.interact(this, action)
+                            FloatingPetService.showInteraction(action, message)
+                            result.success(PetAppearanceStore.state(this, FloatingPetService.isRunning))
                         } catch (error: IllegalArgumentException) {
                             result.error("invalid_action", error.message, null)
                         } catch (error: RuntimeException) {
@@ -383,6 +334,21 @@ class MainActivity : FlutterActivity() {
             // The pending marker is deliberately retained until Flutter consumes it.
             petChannel?.invokeMethod("openChat", null)
         }
+    }
+
+    private fun saveAppearance(args: Map<*, *>) {
+        val bytes = args["imageBytes"]
+        require(bytes == null || bytes is ByteArray) { "imageBytes must be bytes" }
+        val rate = args["frameRate"]
+        require(rate == null || (rate is Number && rate.toDouble().isFinite() && rate.toDouble() % 1.0 == 0.0)) {
+            "frameRate must be an integer"
+        }
+        PetAppearanceStore.saveAppearance(
+            applicationContext, bytes, args["resetImage"] == true,
+            (args["size"] as? Number)?.toInt() ?: 80, args["fit"] as? String ?: "contain",
+            args["longPressMenu"] as? Boolean, args["freeMovement"] as? Boolean,
+            rate?.toDouble()?.coerceIn(15.0, 120.0)?.toInt()
+        )
     }
 
     private fun rememberPetAction(intent: Intent?) {
@@ -446,8 +412,8 @@ class MainActivity : FlutterActivity() {
     private fun committedPackState(previous: Map<String, Any?>): Map<String, Any?> = try {
         PetAppearanceStore.state(applicationContext, FloatingPetService.isRunning)
     } catch (_: Exception) {
-        previous + mapOf("petPack" to PetPackStore.active(applicationContext)?.metadata(),
-            "imageBytes" to PetPackStore.previewBytes(applicationContext))
+        val pack = PetPackStore.active(applicationContext)
+        previous + mapOf("petPack" to pack?.metadata(), "imageBytes" to PetPackStore.previewBytes(pack))
     }
 
     override fun onStop() {

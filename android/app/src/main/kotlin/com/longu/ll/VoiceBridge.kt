@@ -7,7 +7,6 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognizerIntent
@@ -30,7 +29,6 @@ internal class VoiceBridge(private val activity: Activity, messenger: BinaryMess
     private var tts: TextToSpeech? = null
     private val audio by lazy { activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     private var previousMode: Int? = null
-    private var previousSpeaker = false
     private var initState = InitState.NEW
     private var pendingSpeech: PendingSpeech? = null
     private var utterance: Utterance? = null
@@ -85,27 +83,18 @@ internal class VoiceBridge(private val activity: Activity, messenger: BinaryMess
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun setCallOutput(speaker: Boolean): Boolean {
         try {
             val mode = audio.mode
             if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE ||
                 (previousMode == null && mode != AudioManager.MODE_NORMAL)) return false
             val type = if (speaker) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-            val outputs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-                audio.availableCommunicationDevices else audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
-            val target = outputs.firstOrNull { it.type == type } ?: return false
+            val target = audio.availableCommunicationDevices.firstOrNull { it.type == type } ?: return false
             if (previousMode == null) {
                 previousMode = mode
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) previousSpeaker = audio.isSpeakerphoneOn
                 audio.mode = AudioManager.MODE_IN_COMMUNICATION
             }
-            val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                audio.setCommunicationDevice(target)
-            } else {
-                audio.isSpeakerphoneOn = speaker
-                audio.isSpeakerphoneOn == speaker
-            }
+            val ok = audio.setCommunicationDevice(target)
             if (!ok) releaseCallOutput()
             return ok
         } catch (_: RuntimeException) {
@@ -114,16 +103,12 @@ internal class VoiceBridge(private val activity: Activity, messenger: BinaryMess
         }
     }
 
-    @Suppress("DEPRECATION")
     fun releaseCallOutput() {
         val mode = previousMode ?: return
         previousMode = null
         try {
             // A cellular call may have taken ownership after our route was set.
-            if (audio.mode == AudioManager.MODE_IN_COMMUNICATION) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audio.clearCommunicationDevice()
-                else audio.isSpeakerphoneOn = previousSpeaker
-            }
+            if (audio.mode == AudioManager.MODE_IN_COMMUNICATION) audio.clearCommunicationDevice()
         } catch (_: RuntimeException) { }
         try {
             if (audio.mode == AudioManager.MODE_IN_COMMUNICATION) audio.mode = mode

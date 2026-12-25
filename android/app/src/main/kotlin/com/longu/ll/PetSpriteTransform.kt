@@ -11,6 +11,19 @@ internal object PetSpriteTransform {
         scaleY = 1f - (if (squash.isFinite()) squash.coerceIn(0f, 0.5f) else 0f),
     )
 
+    /** Resolve overrides shared by both renderers before the task/locomotion fallback. */
+    fun priorityAction(
+        dragging: Boolean, interaction: String?, paused: Boolean, attachment: String?, falling: Boolean,
+    ): String? = when {
+        dragging -> "drag"
+        interaction != null -> interaction
+        // Physics retains the velocity and attachment needed to resume, not a live action.
+        paused -> "idle"
+        attachment != null -> attachment
+        falling -> "fall"
+        else -> null
+    }
+
     fun attachmentAction(mode: String, hasWallClimb: Boolean, ascending: Boolean, pulling: Boolean): String? =
         when {
             mode == "ceiling" -> "climb"

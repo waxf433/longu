@@ -14,13 +14,20 @@ if [[ -z "${KOTLIN_COMPILER_LIB:-}" ]]; then
 fi
 stdlibs=("$KOTLIN_COMPILER_LIB"/kotlin-stdlib-[0-9]*.jar)
 classpath="${stdlibs[0]}:${JUNIT_JAR:-/usr/share/java/junit4.jar}:${HAMCREST_JAR:-/usr/share/java/hamcrest-core.jar}"
+compiler_args=(-classpath "$classpath")
+# Match the Android test compile classpath when public stubs are available.
+# Do not put Android's non-executable stubs on the host JVM runtime path.
+android_jar="${ANDROID_36_JAR:-${ANDROID_35_JAR:-}}"
+if [[ -n "$android_jar" ]]; then
+  compiler_args=(-no-jdk -classpath "$android_jar:$classpath")
+fi
 output="$(mktemp -d /tmp/dragonbone-pet-jvm.XXXXXXXX)"
 # mktemp is checked before removal; never remove a caller-supplied or computed project path.
 trap 'case "$output" in /tmp/dragonbone-pet-jvm.????????) rm -rf -- "$output" ;; esac' EXIT
 sources=android/app/src/main/kotlin/com/longu/ll
 tests=android/app/src/test/kotlin/com/longu/ll
 java -cp "$KOTLIN_COMPILER_LIB/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
-  -no-stdlib -no-reflect -jvm-target 17 -classpath "$classpath" -d "$output" \
+  -no-stdlib -no-reflect -jvm-target 17 "${compiler_args[@]}" -d "$output" \
   "$sources/PetPackRules.kt" "$sources/PetPackArchive.kt" "$sources/PetPackShimeji.kt" "$sources/PetPackPreviewPlan.kt" "$sources/PetPackLibrary.kt" \
   "$sources/PetPackDafeiyu.kt" "$sources/PetPackCodex.kt" "$sources/PetSpriteTransform.kt" \
   "$sources/PetAnimationClock.kt" "$sources/PetMotionEngine.kt" "$sources/PetFramePacer.kt" "$sources/PetFrameLayout.kt" "$sources/PetDirectionalFrames.kt" \
