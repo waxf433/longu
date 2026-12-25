@@ -32,6 +32,8 @@ object PetAppearanceStore {
             "imageBytes" to loadImageBytes(context),
             "petPack" to PetPackStore.active(context)?.metadata(),
             "builtinMotion" to BuiltinPetStore.hasMotion(context),
+            "supports3d" to true,
+            "builtin3d" to prefs.getBoolean("builtin3d", true),
             "size" to prefs.getInt("size", DEFAULT_SIZE).coerceIn(48, 128),
             "fit" to normalizeFit(prefs.getString("fit", "contain")),
             "longPressMenu" to prefs.getBoolean("longPressMenu", false),
@@ -48,6 +50,12 @@ object PetAppearanceStore {
     fun setManuallyClosed(context: Context, value: Boolean) = synchronized(lock) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean("manuallyClosed", value).apply()
+    }
+
+    // Independent of the selected pack, custom picture, size and saved overlay position.
+    fun setBuiltin3D(context: Context, enabled: Boolean) = synchronized(lock) {
+        check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("builtin3d", enabled).commit()) { "Could not save 3D pet setting" }
     }
 
     fun isManuallyClosed(context: Context): Boolean = synchronized(lock) {

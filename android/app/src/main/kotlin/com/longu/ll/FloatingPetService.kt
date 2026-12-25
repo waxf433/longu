@@ -42,7 +42,8 @@ class FloatingPetService : Service() {
     private lateinit var windowManager: WindowManager
     private val handler = Handler(Looper.getMainLooper())
     private var petWindow: FrameLayout? = null
-    private var petView: ImageView? = null
+    private var petView: Pet3DView? = null
+    private var meshFailed = false
     private var petParams: WindowManager.LayoutParams? = null
     private var menuView: View? = null
     private var freeMovement = true
@@ -73,6 +74,7 @@ class FloatingPetService : Service() {
     private var interactionAction = ""
     private var interactionUntil = 0L
     private var activeAnimations: Map<String, List<PetPackStore.Frame>> = emptyMap()
+    private var builtinGait = false
     private var hasBuiltinWallClimb = false
     private var taskAction = ""
     private var taskActionUntil = 0L
@@ -198,7 +200,7 @@ class FloatingPetService : Service() {
         longPressMenu = state["longPressMenu"] == true
         frameRate = (state["frameRate"] as? Int ?: 60).coerceIn(15, 120)
         val size = dp(state["size"] as? Int ?: 80)
-        val view = ImageView(this).apply {
+        val view = Pet3DView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
         }
         // Keep the real status ring and touch target still while the artwork reacts inside it.
@@ -234,12 +236,41 @@ class FloatingPetService : Service() {
         motion.place((positionX - displayLeft) / density(), positionY / density())
     }
 
-    private fun applyImage(view: ImageView, state: Map<String, Any?>) {
+    private fun applyImage(view: Pet3DView, state: Map<String, Any?>) {
+        val imported = PetPackStore.active(this)
+        val useMesh = imported == null && state["usingDefaultImage"] == true && state["builtin3d"] == true
+        if (!useMesh) meshFailed = false
+        if (useMesh && !meshFailed) {
+            if (!view.showing3D) {
+                // No dormant 2D timer, decode or cache while the mesh owns this ImageView.
+                packPlayer?.close()
+                packPlayer = null
+                imageInitialized = false
+                imageToken = null
+                imageBytes = null
+                activeAnimations = emptyMap()
+                builtinGait = true
+                hasBuiltinWallClimb = true
+                spriteFacing = 1f
+                view.scaleType = ImageView.ScaleType.FIT_CENTER
+                view.setImageDrawable(null)
+                view.pause3D(destroyed || !screenOn)
+                view.start3D(smoothTurns = true) {
+                    // Latch the fallback until the user switches mode/character. Never loop on failure.
+                    meshFailed = true
+                    if (!destroyed && petView === view) refreshAppearance()
+                }
+            }
+            return
+        }
+        if (view.showing3D || !imageInitialized) {
+            view.stop3D()
+            view.setImageDrawable(null)
+        }
         val player = packPlayer ?: PetPackPlayer(view).also { packPlayer = it }
         // Initialize pause before load: a service created while screen-off must not start decoding.
         player.setPaused(destroyed || !screenOn)
         player.setFacing(spriteFacing)
-        val imported = PetPackStore.active(this)
         val pack = imported ?: if (state["usingDefaultImage"] == true) {
             try { BuiltinPetStore.pack(this) } catch (_: Exception) { null }
         } else null
@@ -247,6 +278,7 @@ class FloatingPetService : Service() {
         val changed = !imageInitialized || pack?.token != imageToken ||
             (pack == null && !(bytes?.contentEquals(imageBytes) ?: (imageBytes == null)))
         activeAnimations = pack?.animations.orEmpty()
+        builtinGait = imported == null && activeAnimations["walk"].orEmpty().size > 1
         hasBuiltinWallClimb = imported == null && activeAnimations.containsKey("wallclimb")
         if (changed) {
             if (view.drawable == null && pack != null) {
@@ -294,7 +326,9 @@ class FloatingPetService : Service() {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     touching = true
-                    if (hasBuiltinWallClimb && mode == "climb") updateAnimation(SystemClock.uptimeMillis())
+                    if (petView?.showing3D == true || (hasBuiltinWallClimb && mode == "climb")) {
+                        updateAnimation(SystemClock.uptimeMillis())
+                    }
                     syncFrames()
                     downRawX = event.rawX
                     downRawY = event.rawY
@@ -390,6 +424,7 @@ class FloatingPetService : Service() {
     private fun syncFrames() {
         // Sprite playback is independent of movement, touch, menus and the free-movement setting.
         packPlayer?.setPaused(destroyed || !screenOn)
+        petView?.pause3D(destroyed || !screenOn)
         if (destroyed) return
         if (updateSpritePose(SystemClock.uptimeMillis())) renderSprite()
         scheduleFrames()
@@ -421,7 +456,10 @@ class FloatingPetService : Service() {
 
     private fun updateBounds() {
         displayArea = displaySize()
-        petParams?.let { motion.setBounds((maxX(it.width) - displayLeft) / density(), maxY(it.height) / density()) }
+        petParams?.let {
+            val scale = density()
+            motion.setBounds((maxX(it.width) - displayLeft) / scale, maxY(it.height) / scale, it.width / scale)
+        }
     }
 
     private fun copyMotion() {
@@ -598,7 +636,7 @@ class FloatingPetService : Service() {
             motion.play()
             copyMotion()
         }
-        updateAnimation(now)
+        updateAnimation(now, restart = true)
         // Existing tap/feed pulse rendered alongside squash rather than competing for scale.
         interactionPulseAt = if (!canMove() || motion.resting) now else -1L
         syncFrames()
@@ -654,7 +692,7 @@ class FloatingPetService : Service() {
             else "龙骨宠物：$label，单击摸摸，双击玩耍"
     }
 
-    private fun updateAnimation(now: Long) {
+    private fun updateAnimation(now: Long, restart: Boolean = false) {
         if (draggingPet || touching || !freeMovement) {
             taskAction = ""
             taskActionUntil = 0L
@@ -672,7 +710,15 @@ class FloatingPetService : Service() {
             now < taskActionUntil && taskAction.isNotEmpty() -> taskAction
             taskStatus == "running" && canMove() && motion.resting && pendingTap == null &&
                 now >= interactionUntil && now >= taskActionUntil -> "working"
+            builtinGait && motion.walkingStride -> "walk"
             else -> mode
+        }
+        val gait = PetSpriteTransform.gaitForAction(action, builtinGait, motion)
+        val meshView = petView
+        if (meshView != null && meshView.showing3D) {
+            // The 3D camera owns left/right orientation; never mirror its pixels a second time.
+            meshView.pose3D(action, PetSpriteTransform.meshYaw(action, motion), gait, restart)
+            return
         }
         val nextFacing = PetSpriteTransform.facingForAction(facing, action)
         if (nextFacing != spriteFacing) {
@@ -680,10 +726,11 @@ class FloatingPetService : Service() {
             packPlayer?.setFacing(spriteFacing)
             renderSprite()
         }
-        packPlayer?.select(action)
+        packPlayer?.select(action, now, gait)
     }
 
     private fun richDuration(action: String, fallback: Long): Long {
+        if (petView?.showing3D == true) return if (action == "celebrate") 1200L else 1500L
         val frames = activeAnimations[action] ?: return fallback
         if (frames.size < 2) return fallback
         val total = frames.sumOf { it.durationMs.toLong() }
@@ -733,6 +780,7 @@ class FloatingPetService : Service() {
         handler.removeCallbacksAndMessages(null)
         velocityTracker?.recycle()
         velocityTracker = null
+        petView?.stop3D()
         packPlayer?.close()
         packPlayer = null
         if (petParams != null) savePosition()

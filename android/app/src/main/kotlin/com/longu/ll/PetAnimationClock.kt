@@ -6,6 +6,8 @@ internal class PetAnimationClock {
     private var generation = 0L
     private var pendingGeneration: Long? = null
     private var deadline = 0L
+    // Only populated for built-in locomotion. Other animations keep their authored timer.
+    private var strideEnds: IntArray? = null
     private var paused = false
     private var closed = false
     var action = ""
@@ -16,24 +18,54 @@ internal class PetAnimationClock {
         private set
     private val durations get() = animations[action].orEmpty()
     val active get() = !closed && !paused && durations.isNotEmpty()
+    val distanceDriven get() = strideEnds != null
 
     fun load(value: Map<String, List<Int>>, now: Long) {
         if (closed) return
         generation++
         animations = value
+        strideEnds = null
         action = ""
         index = 0
         select("idle", now)
     }
 
-    fun select(requested: String, now: Long): Boolean {
+    fun select(requested: String, now: Long, phase: Double = -1.0): Boolean {
         if (closed) return false
-        val selected = if (animations.containsKey(requested)) requested else "idle"
-        if (selected == action || animations[selected].isNullOrEmpty()) return false
-        generation++
-        action = selected
-        index = 0
-        restartDuration(now)
+        val hasPhase = phase >= 0.0 && phase < 1.0
+        // A grip freezes the current pull, not the first frame of a new action.
+        // Stay on the same track so the timer stays off and an in-flight decode survives.
+        val selected = when {
+            requested == "wallgrip" && hasPhase && animations.containsKey("wallclimb") -> "wallclimb"
+            animations.containsKey(requested) -> requested
+            else -> "idle"
+        }
+        val track = animations[selected] ?: return false
+        if (track.isEmpty()) return false
+        val byDistance = (selected == "walk" || selected == "wallclimb") &&
+            track.size > 1 && hasPhase
+        val changed = selected != action || byDistance != (strideEnds != null)
+        if (changed) {
+            generation++
+            action = selected
+            index = 0
+            strideEnds = if (byDistance) {
+                var total = 0
+                IntArray(track.size) { i ->
+                    total += track[i]
+                    total
+                }
+            } else null
+            if (!byDistance) restartDuration(now)
+        }
+        val ends = strideEnds ?: return changed
+        if (paused && !changed) return false
+        // The frame durations are relative weights. Skip directly to the current
+        // pose after a stall; normal stride progress must not invalidate a slow decode.
+        val hit = ends.binarySearch((phase * ends.last()).toInt() + 1)
+        val next = if (hit >= 0) hit else hit.inv()
+        if (!changed && next == index) return false
+        index = next
         return true
     }
 
@@ -42,7 +74,7 @@ internal class PetAnimationClock {
         paused = value
         // A result from before screen-off must never update the view, even after resume.
         generation++
-        if (!paused) restartDuration(now)
+        if (!paused && strideEnds == null) restartDuration(now)
         return true
     }
 
@@ -55,14 +87,14 @@ internal class PetAnimationClock {
     }
 
     fun tick(now: Long): Boolean {
-        if (!active || now < deadline) return false
+        if (strideEnds != null || !active || now < deadline) return false
         index = (index + 1) % durations.size
         // Advance once after a stall; neither paused time nor missed frames are replayed.
         restartDuration(now)
         return true
     }
 
-    fun delay(now: Long): Long? = if (active) (deadline - now).coerceAtLeast(1L) else null
+    fun delay(now: Long): Long? = if (strideEnds == null && active) (deadline - now).coerceAtLeast(1L) else null
 
     /** Keep the slot occupied across pause/load/select until the actual decode returns. */
     fun beginDecode(): Long? {
@@ -80,6 +112,7 @@ internal class PetAnimationClock {
         closed = true
         generation++
         animations = emptyMap()
+        strideEnds = null
         action = ""
         index = 0
     }

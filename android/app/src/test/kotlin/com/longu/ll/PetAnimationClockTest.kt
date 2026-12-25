@@ -23,6 +23,50 @@ class PetAnimationClockTest {
         assertEquals(100L, clock.delay(1300))
     }
 
+    @Test fun distanceDrivenFramesRespectRelativeDurationsWithoutRunningATimer() {
+        val clock = PetAnimationClock()
+        clock.load(animations + ("walk" to listOf(100, 200, 100)), 0)
+        assertTrue(clock.select("walk", 0, 0.0))
+        assertNull(clock.delay(0))
+        assertFalse(clock.tick(9999))
+        assertFalse(clock.select("walk", 9999, 0.24))
+        val decode = clock.beginDecode()!!
+        assertTrue(clock.select("walk", 10000, 0.25))
+        assertEquals(1, clock.index)
+        assertFalse(clock.select("walk", 10010, 0.74))
+        assertTrue(clock.select("walk", 10020, 0.75))
+        assertEquals(2, clock.index)
+        assertTrue(clock.finishDecode(decode))
+        assertTrue(clock.select("walk", 10030, 0.01))
+        assertEquals(0, clock.index)
+        assertTrue(clock.select("walk", 10040))
+        assertEquals(100L, clock.delay(10040))
+        assertTrue(clock.tick(10140))
+    }
+
+    @Test fun gripInteractionsAndImportedAnimationsKeepTheirOwnClock() {
+        val clock = PetAnimationClock()
+        clock.load(animations + ("wallclimb" to List(6) { 115 }), 0)
+        assertTrue(clock.select("wallclimb", 10, 0.55))
+        assertEquals(3, clock.index)
+        clock.setFacing(true)
+        clock.setPaused(true, 20)
+        assertFalse(clock.select("wallclimb", 100, 0.9))
+        clock.setPaused(false, 1000)
+        assertEquals(3, clock.index)
+        assertNull(clock.delay(1000))
+        assertTrue(clock.select("pet", 1000, 0.8))
+        assertEquals(400L, clock.delay(1000))
+        assertTrue(clock.select("walk", 1010, 0.8)) // Missing track falls back to timed idle.
+        assertEquals("idle", clock.action)
+        assertEquals(100L, clock.delay(1010))
+        clock.load(animations + ("walk" to listOf(90, 130)), 2000)
+        assertTrue(clock.select("walk", 2000))
+        assertEquals(90L, clock.delay(2000))
+        assertTrue(clock.tick(2090))
+        assertEquals(130L, clock.delay(2090))
+    }
+
     @Test fun pauseRetainsCurrentFrameAndResumeRestartsItsFullDuration() {
         val clock = PetAnimationClock()
         clock.load(animations, 0)

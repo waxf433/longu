@@ -1,9 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'pet_3d_preview.dart';
 import 'pet_builtin_preview.dart';
 import 'pet_learning_card.dart';
 import 'pet_pack_animation.dart';
@@ -29,6 +31,8 @@ class PetState {
     this.petPack,
     this.usingDefaultImage = true,
     this.builtinMotion = false,
+    this.supports3d = false,
+    this.builtin3d = false,
   }) : frameRate = frameRate < 15 ? 15 : (frameRate > 120 ? 120 : frameRate);
 
   final bool enabled;
@@ -44,6 +48,8 @@ class PetState {
   final Map<String, Object?>? petPack;
   final bool usingDefaultImage;
   final bool builtinMotion;
+  final bool supports3d;
+  final bool builtin3d;
 
   PetState copyWith({
     bool? enabled,
@@ -61,6 +67,8 @@ class PetState {
     bool clearPetPack = false,
     bool? usingDefaultImage,
     bool? builtinMotion,
+    bool? supports3d,
+    bool? builtin3d,
   }) {
     return PetState(
       enabled: enabled ?? this.enabled,
@@ -76,6 +84,8 @@ class PetState {
       petPack: clearPetPack ? null : (petPack ?? this.petPack),
       usingDefaultImage: usingDefaultImage ?? this.usingDefaultImage,
       builtinMotion: builtinMotion ?? this.builtinMotion,
+      supports3d: supports3d ?? this.supports3d,
+      builtin3d: builtin3d ?? this.builtin3d,
     );
   }
 
@@ -93,6 +103,8 @@ class PetState {
     'petPack': petPack,
     'usingDefaultImage': usingDefaultImage,
     'builtinMotion': builtinMotion,
+    'supports3d': supports3d,
+    'builtin3d': builtin3d,
   };
 
   factory PetState.fromMap(Object? value) {
@@ -132,6 +144,8 @@ class PetState {
           ? _packMetadata(value['petPack'] as Map)
           : null,
       builtinMotion: value['builtinMotion'] == true,
+      supports3d: value['supports3d'] == true,
+      builtin3d: value['builtin3d'] == true,
     );
   }
 
@@ -403,9 +417,15 @@ abstract class PetController {
   Future<void> stopFloatingPet();
 }
 
+/// Optional: controllers predating the built-in renderer stay 2D-only.
+abstract interface class Pet3DController {
+  Future<PetState> setPet3D(bool enabled);
+}
+
 /// The production controller for the native channel. It deliberately does not
 /// install a method-call handler: native callbacks are owned by the app shell.
-class MethodChannelPetController extends PetController {
+class MethodChannelPetController extends PetController
+    implements Pet3DController {
   const MethodChannelPetController({
     this.channel = const MethodChannel(_petChannelName),
   });
@@ -415,6 +435,19 @@ class MethodChannelPetController extends PetController {
   @override
   Future<PetState> getPetState() async {
     return PetState.fromMap(await channel.invokeMethod<Object?>('getPetState'));
+  }
+
+  @override
+  Future<PetState> setPet3D(bool enabled) async {
+    final result = await channel.invokeMethod<Object?>('setPet3D', {
+      'enabled': enabled,
+    });
+    if (result is! Map ||
+        result['builtin3d'] is! bool ||
+        result['supports3d'] != true) {
+      throw const FormatException('Missing 3D renderer state');
+    }
+    return PetState.fromMap(result);
   }
 
   @override
@@ -504,6 +537,8 @@ class PetSettingsScreen extends StatefulWidget {
 class _PetSettingsScreenState extends State<PetSettingsScreen> {
   final _roomKey = GlobalKey();
   final _previewKey = GlobalKey<PetPreviewStageState>();
+  final _yaw = ValueNotifier<double>(0);
+  bool _preview3DFailed = false;
   final _libraryKey = GlobalKey();
   final _activityKey = GlobalKey();
   final _learningKey = GlobalKey();
@@ -535,6 +570,7 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
   @override
   void dispose() {
     _packDialogOpen = false;
+    _yaw.dispose();
     unawaited(_cancelStagedPack());
     super.dispose();
   }
@@ -1046,6 +1082,54 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
     });
   }
 
+  bool get _defaultRole =>
+      _pendingImage == null &&
+      _state.usingDefaultImage &&
+      _state.petPack == null;
+
+  bool get _canSwitch3D =>
+      _defaultRole &&
+      _state.supports3d &&
+      _controller is Pet3DController &&
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android;
+
+  bool get _show3D => _canSwitch3D && _state.builtin3d;
+
+  // Both interactions and renderer changes persist independently of the
+  // appearance form. Only a real appearance save may commit those edits.
+  void _mergePetState(PetState saved) {
+    _savedState = saved;
+    _state = saved.copyWith(
+      size: _state.size,
+      fit: _state.fit,
+      longPressMenu: _state.longPressMenu,
+      freeMovement: _state.freeMovement,
+      frameRate: _state.frameRate,
+    );
+  }
+
+  Future<void> _setPet3D(bool enabled) async {
+    if (_busy || !_canSwitch3D || enabled == _state.builtin3d) return;
+    setState(() {
+      _busy = true;
+      _notice = null;
+    });
+    try {
+      final saved = await (_controller as Pet3DController).setPet3D(enabled);
+      if (!mounted) return;
+      _yaw.value = 0;
+      setState(() {
+        _mergePetState(saved);
+        _preview3DFailed = false;
+        _busy = false;
+        if (_show3D != enabled) _notice = '未能切换显示模式，已保留当前角色。';
+      });
+    } catch (_) {
+      _saveFailed('未能确认显示模式，请重新进入宠物小窝查看。');
+    }
+  }
+
   Future<void> _interact(String action) async {
     if (_busy || _pendingImage != null) return;
     setState(() => _busy = true);
@@ -1053,14 +1137,7 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
       final state = await _controller.interactWithPet(action);
       if (!mounted) return;
       setState(() {
-        // Recording an interaction is independent of unsaved appearance edits.
-        _state = state.copyWith(
-          size: _state.size,
-          fit: _state.fit,
-          longPressMenu: _state.longPressMenu,
-          freeMovement: _state.freeMovement,
-        );
-        _savedState = state;
+        _mergePetState(state);
         _busy = false;
       });
     } on MissingPluginException {
@@ -1152,10 +1229,19 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
         title: '角色预览',
         icon: Icons.pets_outlined,
         children: [
+          if (_canSwitch3D) ...[
+            _buildModeControl(pageContext),
+            const SizedBox(height: 10),
+          ],
           _buildPreview(pageContext, previewBytes),
+          if (_show3D && !_preview3DFailed) _buildRotation(pageContext),
+          if (_show3D && _preview3DFailed)
+            const Text('3D 预览暂不可用，已显示 2D 预览。', textAlign: TextAlign.center),
           const SizedBox(height: 12),
           Text(
-            _pendingImage != null
+            _show3D
+                ? '大肥鱼 · 3D 测试'
+                : _pendingImage != null
                 ? '待确认的新外观'
                 : _state.petPack?['name'] as String? ??
                       (_state.usingDefaultImage
@@ -1176,7 +1262,9 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
               Chip(
                 visualDensity: VisualDensity.compact,
                 label: Text(
-                  _pendingImage != null
+                  _show3D && !_preview3DFailed
+                      ? '立体模型'
+                      : _pendingImage != null
                       ? '待确认图片'
                       : _state.petPack == null
                       ? (_state.usingDefaultImage
@@ -1191,10 +1279,9 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
               ),
             ],
           ),
-          if (_pendingImage == null &&
+          if (_defaultRole &&
               _state.builtinMotion &&
-              _state.usingDefaultImage &&
-              _state.petPack == null) ...[
+              (!_show3D || _preview3DFailed)) ...[
             const SizedBox(height: 4),
             Text(
               '社区二创动作素材：PC2005-cloud/dsh-pet · CC BY-NC-SA 4.0（非商业使用）',
@@ -1266,7 +1353,9 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
         icon: Icons.animation_outlined,
         children: [
           Text(
-            _state.petPack == null
+            _show3D
+                ? '当前使用内置大肥鱼 · 3D 测试'
+                : _state.petPack == null
                 ? (_state.usingDefaultImage
                       ? (_state.builtinMotion
                             ? '当前使用内置 DeepSeek 大肥鱼 · 灵动版'
@@ -1723,13 +1812,74 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
     );
   }
 
+  Widget _buildModeControl(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final compact =
+          constraints.maxWidth < 240 ||
+          MediaQuery.textScalerOf(context).scale(14) > 18;
+      return SegmentedButton<bool>(
+        key: const ValueKey('pet-render-mode'),
+        expandedInsets: EdgeInsets.zero,
+        showSelectedIcon: false,
+        segments: [
+          ButtonSegment(
+            value: false,
+            icon: compact ? null : const Icon(Icons.photo_outlined),
+            label: const Text('2D'),
+          ),
+          ButtonSegment(
+            value: true,
+            icon: compact ? null : const Icon(Icons.view_in_ar_rounded),
+            label: const Text('3D 测试'),
+          ),
+        ],
+        selected: {_show3D},
+        onSelectionChanged: _busy ? null : (values) => _setPet3D(values.single),
+      );
+    },
+  );
+
+  Widget _buildRotation(BuildContext context) => ValueListenableBuilder<double>(
+    valueListenable: _yaw,
+    builder: (context, yaw, _) => Column(
+      children: [
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Icon(
+              Icons.rotate_90_degrees_ccw_rounded,
+              size: 18,
+              color: Theme.of(context).colorScheme.primary,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                '预览角度  ${yaw.round()}°',
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
+            ),
+            TextButton(
+              onPressed: yaw == 0 ? null : () => _yaw.value = 0,
+              child: const Text('回正'),
+            ),
+          ],
+        ),
+        Slider(
+          key: const ValueKey('pet-3d-yaw'),
+          min: -180,
+          max: 180,
+          value: yaw,
+          semanticFormatterCallback: (value) => '预览角度 ${value.round()} 度',
+          onChanged: (value) => _yaw.value = value,
+        ),
+      ],
+    ),
+  );
+
   Widget _buildPreview(BuildContext context, Uint8List? bytes) {
     final colors = Theme.of(context).colorScheme;
     // Android includes fallback bytes even when the selected role is built-in.
-    final defaultRole =
-        _pendingImage == null &&
-        _state.usingDefaultImage &&
-        _state.petPack == null;
+    final defaultRole = _defaultRole;
     final builtin = defaultRole && _state.builtinMotion;
     final image = bytes == null || defaultRole
         ? Image.asset(
@@ -1775,20 +1925,35 @@ class _PetSettingsScreenState extends State<PetSettingsScreen> {
               _state.petPack?['token'],
               _state.usingDefaultImage,
               _state.builtinMotion,
+              _show3D,
             ),
-            height: 176,
-            spriteSize: _state.size.toDouble() + 32,
+            height: _show3D ? 220 : 176,
+            spriteSize: _state.size.toDouble() + (_show3D ? 76 : 32),
             onAction: _busy
                 ? null
                 : (action) {
                     if (_pendingImage == null) unawaited(_interact(action));
                   },
-            sprite: (context, cue) => ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: builtin
+            sprite: (context, cue) {
+              final fallback = builtin
                   ? PetBuiltinPreview(cue: cue, fit: _imageFit, fallback: image)
-                  : image,
-            ),
+                  : image;
+              return ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: _show3D && !_preview3DFailed
+                    ? ValueListenableBuilder<double>(
+                        valueListenable: _yaw,
+                        builder: (_, yaw, _) => Pet3DPreview(
+                          yaw: yaw,
+                          cue: cue,
+                          fallback: image,
+                          onUnavailable: () =>
+                              setState(() => _preview3DFailed = true),
+                        ),
+                      )
+                    : fallback,
+              );
+            },
           ),
         ),
       ),

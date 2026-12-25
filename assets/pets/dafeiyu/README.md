@@ -19,6 +19,10 @@ to a right-facing baseline. The still silhouette and foot line match the scale
 of the motion poster. No PySide6 code,
 AI chat credentials, remote services, or source-project executable behavior is included.
 
+The Android 3D experiment also uses the three original PNGs as texture panels
+on a locally authored articulated mesh. It does not use the separate 2D
+motion pack as texture or animation data. The original files remain unchanged.
+
 SHA-256:
 front.png 662e1e5b31500604d0f30ca18e8eeea8f9713b11f73a1f5a14c3da34f21ef92d
 side.png b4d1189b2f24496e17606ff9137b1b6de56f2398a3a8f147f013a6b26a963848

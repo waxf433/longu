@@ -24,4 +24,19 @@ internal object PetSpriteTransform {
     // reaching artwork must point outward, at the actual attached edge instead.
     fun facingForAction(facing: Float, action: String): Float =
         if (action == "wallclimb" || action == "wallgrip") -facing else facing
+
+    // Both renderers consume the same frozen phase on a grip. Imported tracks
+    // and actions that override locomotion must keep their authored time base.
+    fun gaitForAction(action: String, builtin: Boolean, motion: PetMotionEngine): Double =
+        if (builtin && (action == "walk" || action == "wallclimb" || action == "wallgrip"))
+            motion.gaitPhase else -1.0
+
+    fun meshYaw(action: String, motion: PetMotionEngine): Double = when (action) {
+        "walk", "fly" -> motion.facing * 56.0
+        "wallclimb", "wallgrip" -> facingForAction(motion.facing, action) * 85.0
+        "climb" -> if (motion.mode == "ceiling") 180.0 else -motion.facing * 85.0
+        "jump", "fall" -> motion.vx.toDouble().coerceIn(-48.0, 48.0)
+        "drag" -> motion.facing * 18.0
+        else -> 0.0
+    }
 }

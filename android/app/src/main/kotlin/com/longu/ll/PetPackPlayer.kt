@@ -53,8 +53,10 @@ internal class PetPackPlayer(private val view: ImageView) {
         }
     }
 
-    fun select(action: String) {
-        if (playback.select(action, SystemClock.uptimeMillis())) startClock()
+    fun select(action: String, now: Long, phase: Double = -1.0) {
+        val hadNoTimer = playback.distanceDriven
+        if (!playback.select(action, now, phase)) return
+        if (hadNoTimer && playback.distanceDriven) displayFrame() else startClock()
     }
 
     fun setPaused(paused: Boolean) {

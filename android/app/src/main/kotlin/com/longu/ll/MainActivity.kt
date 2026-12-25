@@ -68,6 +68,9 @@ class MainActivity : FlutterActivity() {
         suiBridge = SuiBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         runtimeChannel?.setMethodCallHandler(null)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            Pet3DViewFactory.TYPE, Pet3DViewFactory(messenger)
+        )
         harnessChannel?.setMethodCallHandler(null)
         harnessChannel = MethodChannel(messenger, "com.longu.ll/harness").apply {
             setMethodCallHandler { call, result ->
@@ -182,6 +185,20 @@ class MainActivity : FlutterActivity() {
                             result.success(PetAppearanceStore.state(this, FloatingPetService.isRunning))
                         } catch (error: RuntimeException) {
                             result.error("state_failed", error.message, null)
+                        }
+                    }
+                    "setPet3D" -> {
+                        val enabled = (call.arguments as? Map<*, *>)?.get("enabled") as? Boolean
+                        if (enabled == null) {
+                            result.error("invalid_pet_3d", "enabled must be a boolean", null)
+                        } else if (pendingPackResult != null) {
+                            result.error("pack_busy", "Finish the pet pack operation first", null)
+                        } else {
+                            pendingPackResult = result
+                            runPackOperation(refresh = true) {
+                                PetAppearanceStore.setBuiltin3D(applicationContext, enabled)
+                                PetAppearanceStore.state(applicationContext, FloatingPetService.isRunning)
+                            }
                         }
                     }
                     "pickPetPack" -> {

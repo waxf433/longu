@@ -36,6 +36,10 @@ internal class PetMotionEngine(
     var mode = "idle"; private set
     var squash = 0f; private set
     var grounded = false; private set
+    /** Fraction of the current stride. Physics owns it so skipped display frames lose no travel. */
+    var gaitPhase = 0.0; private set
+    private var bodySize = 80f
+    private var brakingWalk = false
     private var right = 0f
     private var floor = 0f
     private var elapsed = 0.0
@@ -61,7 +65,9 @@ internal class PetMotionEngine(
     val resting: Boolean get() = grounded && mode == "idle" && abs(vx) < 0.5f && squash < 0.001f
     val secondsUntilDecision: Double get() = (decisionAt - elapsed).coerceAtLeast(0.0)
     val ascendingWall: Boolean get() = mode == "climb" && climbDirection < 0f
-    val pullingUpWall: Boolean get() = ascendingWall && !attachmentPaused
+    // A decision to rest comes before the body has actually finished braking.
+    val walkingStride: Boolean get() = grounded && (mode == "walk" || (mode == "idle" && brakingWalk && abs(vx) >= 0.5f))
+    val pullingUpWall: Boolean get() = ascendingWall && (!attachmentPaused || vy < -1f)
 
     /** Set a small bias for future autonomous ground choices, without changing current motion. */
     fun setPlayAffinity(affinity: Int) {
@@ -69,7 +75,8 @@ internal class PetMotionEngine(
         playAffinity = affinity.coerceIn(-max, max)
     }
 
-    fun setBounds(maxX: Float, maxY: Float) {
+    fun setBounds(maxX: Float, maxY: Float, sizeDp: Float = bodySize) {
+        if (sizeDp.isFinite() && sizeDp >= 1f) bodySize = sizeDp
         val oldRight = right
         right = finite(maxX).coerceAtLeast(0f)
         floor = finite(maxY).coerceAtLeast(0f)
@@ -93,9 +100,13 @@ internal class PetMotionEngine(
             mode = "idle"
             schedule(0.65, 2.0)
         }
+        if (!walkingStride && !ascendingWall) gaitPhase = 0.0
+        if (!grounded) brakingWalk = false
     }
 
     fun place(newX: Float, newY: Float) {
+        brakingWalk = false
+        gaitPhase = 0.0
         x = finite(newX).coerceIn(0f, right)
         y = finite(newY).coerceIn(0f, floor)
         vx = 0f; vy = 0f
@@ -112,6 +123,8 @@ internal class PetMotionEngine(
     fun pause() { remainder = 0.0 }
 
     fun release(rawVx: Float, rawVy: Float, cancelled: Boolean = false) {
+        brakingWalk = false
+        gaitPhase = 0.0
         vx = if (cancelled) 0f else (finite(rawVx) * 0.28f).coerceIn(-260f, 260f)
         vy = if (cancelled) 0f else (finite(rawVy) * 0.28f).coerceIn(-360f, 360f)
         grounded = y >= floor && vy >= 0f
@@ -148,6 +161,8 @@ internal class PetMotionEngine(
 
     /** Explicit play may launch; autonomous jumps are only ever chosen on the ground. */
     fun play() {
+        brakingWalk = false
+        gaitPhase = 0.0
         mode = "jump"
         vy = -340f
         vx = (vx + facing * 65f).coerceIn(-260f, 260f)
@@ -222,6 +237,7 @@ internal class PetMotionEngine(
         val walkEnd = idleEnd + config.walkWeight
         val jumpEnd = walkEnd + (config.jumpWeight + adjustment)
         val climbEnd = jumpEnd + config.climbWeight
+        val wasWalking = walkingStride
         mode = when {
             pick < idleEnd -> "idle"
             pick < walkEnd -> "walk"
@@ -229,6 +245,7 @@ internal class PetMotionEngine(
             pick < climbEnd -> "climb"
             else -> "fly"
         }
+        brakingWalk = wasWalking && mode == "idle"
         walkSpeed = speed(24.0, 64.0)
         schedule(1.2, 4.8)
         when (mode) {
@@ -262,6 +279,7 @@ internal class PetMotionEngine(
     }
 
     private fun beginClimb(verticalDirection: Float) {
+        gaitPhase = 0.0
         mode = "climb"
         approachingWall = false
         climbDirection = verticalDirection
@@ -274,6 +292,7 @@ internal class PetMotionEngine(
     }
 
     private fun beginCeiling() {
+        gaitPhase = 0.0
         mode = "ceiling"
         approachingWall = false
         direction = if (attachedLeft) 1f else -1f
@@ -297,6 +316,9 @@ internal class PetMotionEngine(
     private fun integrate(dt: Float) {
         elapsed += STEP
         if (elapsed >= decisionAt) decide()
+        val startX = x
+        val startY = y
+        val startMode = mode
         val attached = mode == "climb" || mode == "ceiling"
         when {
             mode == "climb" -> {
@@ -370,6 +392,15 @@ internal class PetMotionEngine(
                 }
             } else if (floor == 0f || mode != "fly") { vy = 0f; grounded = true }
         } else grounded = false
+        // Count only travel along the active surface, never a snap, throw or resize.
+        // At 80 dp these distances reproduce the bundled cadence near 42 dp/s.
+        gaitPhase = when {
+            startMode != mode -> 0.0
+            walkingStride -> (gaitPhase + abs(x - startX) / (bodySize * 0.84)) % 1.0
+            pullingUpWall -> (gaitPhase + maxOf(0f, startY - y) / (bodySize * 0.35)) % 1.0
+            ascendingWall -> gaitPhase // Hold the stride through a deliberate grip.
+            else -> 0.0
+        }
         squash *= exp(-11f * dt)
         if (squash < 0.001f) squash = 0f
         // Require sustained, visible travel before turning, avoiding a one-frame wall flicker.

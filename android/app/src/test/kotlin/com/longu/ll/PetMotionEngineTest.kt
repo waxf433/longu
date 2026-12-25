@@ -45,6 +45,129 @@ class PetMotionEngineTest {
         assertEquals(high.mode, low.mode)
     }
 
+    @Test fun walkCycleUsesTravelNotFrameCountAndRespectsBodySize() {
+        fun walking(hz: Int, size: Float) = PetMotionEngine(Random(3), only("walk")).apply {
+            setBounds(1000f, 400f, size); place(500f, 400f)
+            repeat(3) { wakeResting(0.5) }
+            repeat(hz) { advance(1.0 / hz) }
+        }
+        for (size in listOf(48f, 80f, 128f)) {
+            val reference = walking(120, size)
+            assertEquals("walk", reference.mode)
+            val expected = (abs(reference.x - 500f) / (size * 0.84)) % 1.0
+            assertEquals(expected, reference.gaitPhase, 0.00001)
+            for (hz in listOf(15, 30, 60, 90)) {
+                val pet = walking(hz, size)
+                assertEquals(reference.gaitPhase, pet.gaitPhase, 0.00001)
+                assertEquals(reference.x, pet.x, 0.001f)
+            }
+        }
+    }
+
+    @Test fun wallCycleTracksOnlyUphillTravelAndNeverCountsRelocation() {
+        for (left in listOf(true, false)) {
+            val pet = PetMotionEngine(Random(8)).apply {
+                setBounds(300f, 600f, 80f)
+                place(if (left) 4f else 296f, 320f); release(0f, 0f)
+                assertTrue(attachToNearbyEdge())
+            }
+            assertEquals(0.0, pet.gaitPhase, 0.0)
+            repeat(120) { pet.advance(1.0 / 120) }
+            assertTrue(pet.pullingUpWall)
+            assertEquals(((320f - pet.y) / 28.0) % 1.0, pet.gaitPhase, 0.00001)
+            val phase = pet.gaitPhase
+            pet.pause(); pet.setBounds(600f, 600f, 100f)
+            assertEquals(phase, pet.gaitPhase, 0.0)
+            val startY = pet.y
+            pet.advance(0.05)
+            assertEquals((phase + (startY - pet.y) / 35.0) % 1.0, pet.gaitPhase, 0.00001)
+            pet.play()
+            assertEquals(0.0, pet.gaitPhase, 0.0)
+            pet.advance(0.1)
+            assertEquals(0.0, pet.gaitPhase, 0.0)
+            pet.place(100f, 200f); pet.release(800f, -200f); pet.advance(0.1)
+            assertEquals(0.0, pet.gaitPhase, 0.0)
+        }
+    }
+
+    @Test fun strideResetsAtWallAndCeilingWithoutChangingTheMotionPath() {
+        fun pet(size: Float) = PetMotionEngine(Random(7), only("climb", dwell = 10.0)).apply {
+            setBounds(100f, 90f, size); place(50f, 90f)
+            repeat(15) { wakeResting(1.0) }
+        }
+        val a = pet(48f); val b = pet(128f)
+        var reachedWall = false
+        repeat(240 * 10) {
+            val previous = a.mode
+            a.advance(1.0 / 240); b.advance(1.0 / 240)
+            assertEquals(a.x, b.x, 0f); assertEquals(a.y, b.y, 0f)
+            assertEquals(a.mode, b.mode)
+            assertTrue(a.gaitPhase >= 0.0 && a.gaitPhase < 1.0)
+            if (previous == "walk" && a.mode == "climb") {
+                reachedWall = true
+                assertEquals(0.0, a.gaitPhase, 0.0)
+            }
+            if (a.mode == "ceiling") {
+                assertTrue(reachedWall)
+                assertEquals(0.0, a.gaitPhase, 0.0)
+                return
+            }
+        }
+        fail("Expected a continuous walk, climb and ceiling transition")
+    }
+
+    @Test fun brakingCompletesTheWalkButDraggingAndGroundThrowsDoNotStep() {
+        val pet = PetMotionEngine(Random(31), PetMotionEngine.Config(
+            idleWeight = 1, walkWeight = 1, jumpWeight = 0, climbWeight = 0, flyWeight = 0,
+        )).apply { setBounds(20000f, 800f); place(10000f, 800f) }
+        var braking = false
+        repeat(240 * 120) {
+            val phase = pet.gaitPhase
+            val x = pet.x
+            pet.advance(1.0 / 240)
+            if (pet.mode == "idle" && abs(pet.vx) >= 0.5f) {
+                assertTrue(pet.walkingStride)
+                assertEquals((phase + abs(pet.x - x) / 67.2) % 1.0, pet.gaitPhase, 0.00001)
+                braking = true
+            } else if (braking && pet.resting) {
+                assertFalse(pet.walkingStride)
+                assertEquals(0.0, pet.gaitPhase, 0.0)
+                pet.place(300f, 800f); pet.release(800f, 0f); pet.advance(0.1)
+                assertTrue(pet.x > 300f)
+                assertFalse(pet.walkingStride)
+                assertEquals(0.0, pet.gaitPhase, 0.0)
+                return
+            }
+        }
+        fail("Expected to see a walk decelerate to rest")
+    }
+
+    @Test fun wallGripHoldsPhaseOnlyAfterDecelerationAndResumesWithoutReplay() {
+        for (seed in 0..20) {
+            val pet = PetMotionEngine(Random(seed)).apply {
+                setBounds(300f, 2000f); place(0f, 1800f); release(0f, 0f)
+                assertTrue(attachToNearbyEdge())
+            }
+            var held = false
+            repeat(240 * 15) {
+                val phase = pet.gaitPhase
+                val y = pet.y
+                pet.advance(1.0 / 240)
+                if (pet.ascendingWall) {
+                    if (!pet.pullingUpWall) {
+                        assertTrue(abs(pet.vy) <= 1f)
+                        assertEquals(phase, pet.gaitPhase, 0.0)
+                        held = true
+                    } else {
+                        assertEquals((phase + (y - pet.y) / 28.0) % 1.0, pet.gaitPhase, 0.00001)
+                        if (held) return
+                    }
+                }
+            }
+        }
+        fail("Expected to see a grip followed by a new pull")
+    }
+
     @Test fun rawThrowIsGentleAndAirDragDissipatesSpeed() {
         val pet = falling()
         assertEquals(196f, pet.vx, 0.001f)
@@ -463,6 +586,7 @@ class PetMotionEngineTest {
             for (rate in listOf(15, 30, 60, 90)) {
                 val actual = simulate(rate)
                 assertEquals("mode seed=$seed rate=$rate", expected.mode, actual.mode)
+                assertEquals(expected.gaitPhase, actual.gaitPhase, 0.00001)
                 assertEquals(expected.x, actual.x, 0.001f)
                 assertEquals(expected.y, actual.y, 0.001f)
                 assertEquals(expected.vx, actual.vx, 0.001f)
