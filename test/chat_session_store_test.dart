@@ -1,7 +1,7 @@
 import 'dart:convert';
 
-import 'package:dragonbone/chat_history_store.dart';
-import 'package:dragonbone/chat_session_store.dart';
+import 'package:dragonbone/chat/chat_history_store.dart';
+import 'package:dragonbone/chat/chat_session_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 

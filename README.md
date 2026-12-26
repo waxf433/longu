@@ -6,10 +6,10 @@
 
 ## 架构
 
-- Flutter：桌宠首页、在线模型设置与对话、人格和记忆设置、权限管理内的 Root/Sui（含 Sui/Shizuku 授权申请）、内置 Ubuntu Linux 环境、左侧抽屉 chroot 状态卡和权限界面。
+- Flutter：聊天首页、左侧本机会话搜索、右侧会话信息与状态卡片、桌宠、在线模型设置、人格和记忆、权限管理内的 Root/Sui（含 Sui/Shizuku 授权申请）、内置 Ubuntu Linux 环境。
 - Kotlin：Android 悬浮窗入口和生命周期；阶段 C 的最小 Root broker；阶段 D 的 Linux bridge（rootfs 解压安装、最小挂载 chroot 启动与降权命令执行）；阶段 F 起步的 SuiBridge（Shizuku API 授权申请/状态，不执行系统操作）；后续承接前台麦克风服务及更多 Sui 工具。
 - API Key 使用 Android Keystore 支持的安全存储；模型地址、型号和人格资料保存在本机偏好中。独立会话的文字保存在本机，可切换、恢复和清空；图片附件只在页面内存中保留。
-- 已接入 OpenAI Chat Completions 兼容、Anthropic Messages、Google Gemini generateContent 和 Ollama 原生 `/api/chat` 协议，并支持多渠道保存和切换。OpenAI 兼容协议可用于实现兼容 API 的 DeepSeek、Qwen 等服务；具体参数支持仍由服务商决定。
+- 已接入 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Gemini generateContent 和 Ollama `/api/chat`，支持多个 Agent 复用渠道与独立的子会话。OpenAI 兼容协议可用于 DeepSeek、Qwen 等服务；具体型号与参数支持由服务商决定。
 - 聊天可附带图片；支持的视觉模型由服务端型号决定。图片只在当前会话内存中保留，并随请求发送至用户配置的服务端。
 - 尚未实现语音唤醒、任意 Root shell 和 Android 用户目录挂载。Root 检测、chroot 环境与模型工具调用已接入，边界见下文。
 - Android 悬浮窗在设置 → 权限管理中打开系统授权页。桌宠默认开启：已有授权时打开 App 自动显示，首次授权返回后自动显示；手动关闭会记住选择，不在恢复前台时强制重开。未授权时首页仅提示前往设置；网页预览不提供该能力。
@@ -19,7 +19,7 @@
 1. **A · 已完成**：独立 Android 工程、龙骨首页、悬浮桌宠基础入口。
 2. **B · 部分完成**：多协议模型、流式输出、手动语音输入/朗读、人格与记忆、独立会话已接入；后台语音唤醒尚未实现。
 3. **C · 已完成**：KernelSU/Root 管理器检测、Root 权限界面和最小受控 Root broker（仅固定只读检查）；任意 Root shell 与系统操作未开放。
-4. **D · 当前**：ARM64 Ubuntu Base rootfs 内置自动准备/校验/安装/更新/卸载、最小挂载 chroot、降权终端任务与 Git 工具；左侧抽屉 chroot 状态卡和完整终端卡片已接入；模型工具调用（linux_run）已接入。
+4. **D · 当前**：ARM64 Ubuntu Base rootfs 内置自动准备/校验/安装/更新/卸载、最小挂载 chroot、降权终端任务与 Git 工具；右栏「状态卡片」页提供 chroot 和终端卡片；模型工具调用（linux_run）已接入。
 5. **E–G**：手动挂载边界、可选 Sui/Shizuku 手机工具（已接入授权申请与状态，系统操作未开放）、角色包导入。
 6. **H**：真机验证、诊断、性能优化和清理。
 
@@ -34,6 +34,13 @@ flutter build apk --release
 
 桌面/网页预览可用于检查 Flutter 首页；它不等于 Android 悬浮窗或 Root 功能已验证。
 
+## 模型渠道与子代理
+
+1. **设置 → 模型 → 模型渠道**。点一个 Agent，选择已有渠道和型号，或新建一个 API 渠道。Key 只存一份，解除关联不删除渠道。Codex 可预填 OpenAI Responses，Gemini CLI 可预填 Google Gemini，Claude Agent 可预填 Anthropic。API 方式由龙骨直接发请求，不表示安装了同名程序；Antigravity、Pi、OpenCode、Qwen Code 为 API 路由。DSH 只跳转到 DSH Go 自己的渠道页。
+2. **可选的官方 CLI 方式**：在同机终端登录后按[本机桥说明](docs/agent-bridge.md)配对，回到渠道页选择「使用本机 CLI · 官方登录」。只支持文字，终端每轮确认；目录检查不验证登录或额度。可运行 `dart run tools/check_agent_bridge.dart` 离线检查安装发现，`node --test tools/agent_bridge.test.mjs` 使用模拟程序回归。桥本身同时只接受一轮，忙时不会自动重发。
+3. **聊天顶部模型胶囊右端 → 子代理**，或打开右侧抽屉点「子代理」。选择跟随主模型或已关联的成员，填写独立任务，在确认框中滚动核对全文再委派。也可以在文字聊天中要求主模型分工；模型返回合法提议后展示接收方和完整任务，由你确认。每个提议只派一项，子代理不自动递归或执行龙骨工具。可继续派单、查看进度、停止、追问，或勾选多个已完成的回复追加到主聊天草稿，不自动发送。追问后如需带回新回复，请重新勾选。每次模型请求都可能产生费用。
+4. 每个主会话最多 24 个分支、3 项并行，其余排队；每分支最近 6 轮文字，每项输入 4096、输出 16384 UTF-16 单元。分支文字存在本机偏好，每主会话单独限 512 KiB，超限提示未能保存。主会话上下文、人格和附件不会自动带入；检查任务本身是否含敏感内容。切换主会话停止原任务，重启后不重放未完成请求。清空主会话同时清除分支；更换原模型或地址后不可向新渠道续发已有分支历史。
+
 ## 数据、权限与恢复
 
 模型渠道地址、型号和名称、人格名字/性格/称呼/长期记忆保存在本机偏好。每个渠道的 API Key 独立保存在 Android 安全存储；Android 备份已关闭，避免恢复加密偏好后缺少原 Keystore 密钥。独立会话保存在 `chat.sessions.v2` 偏好：最多 50 个会话、总量 2 MiB，每个会话最多 200 条消息；超限按更新时间保留并报告保存失败，不静默丢弃当前会话。首次升级从旧的 `chat.history.v1` 无损迁移，旧键只在新记录写入成功后移除。会话记录包含消息文字、图片数量、中断状态、会话标题及当前会话的渠道/模型绑定；聊天附件的原图和 base64 不落盘，恢复时明确提示未保存，不作为图片重新发送。清除当前会话与清除长期记忆分开操作，保留草稿、模型、人格与记忆。自定义图片和动画存放于私有角色库，旧版 `pet_custom.png` 保留迁移；外观、位置和互动计数保存在独立的 `pet_appearance` 偏好，更换图片或恢复默认不删除人格、渠道与长期记忆。Root 检查结果在当前进程共享复用，不写入偏好、日志或模型上下文；应用不新增危险权限，manifest 增加对四个 Root 管理器包名的可见性查询与 ShizukuProvider（用于 Sui/Shizuku 授权；不申请危险权限）。Sui/Shizuku 授权状态由服务实时读取，不写入偏好。Linux 环境数据位于应用私有 `files/linux/`：`rootfs/`（解压后的 Ubuntu Base）、`projects/`（项目目录，更新 rootfs 保留）、`downloads/`（归档准备缓存）；元数据在 `rootfs/etc/dragonbone-rootfs.properties`。默认发行版将官方 Ubuntu Base ARM64 归档随 APK 提供，完成引导后的首次主界面启动时自动解包并校验安装，无需手动下载或联网；卸载后记住选择，之后可手动重装。任务记录在独立偏好 `linux.tasks.v1`（最多 20 条，输出截断，URL 用户信息脱敏，可清空），不写入人格、对话或长期记忆。关闭 App 服务会移除悬浮窗。系统授权页由 Android 管理，可在系统“特殊应用权限”中撤销。尚未实现 Android 挂载项和数据导出。
@@ -46,7 +53,9 @@ flutter build apk --release
 
 小窝和悬浮窗共用本地 Kotlin 软件渲染器，以三视图为贴图，用 2,424 个三角形构成有厚度的头、头发、身体和四肢；通过关节转动、透视投影与深度遮挡呈现动作。运动仍在屏幕平面上，未接入外部 glTF/VRM 或通用骨骼蒙皮。画面出错时回退到 2D，不覆盖角色。小窝离屏时暂停，系统启用减少动画时只按需更新静态角度。模型渲染与窗口移动分别限频，实际流畅度和耗电需真机验证。
 
-主页就是聊天页。新对话可直接进入最近会话、任务、指令库或会话面板。右滑打开左侧状态详情，可切换最近三个其他会话、查看全部本机会话、管理状态卡片和桌宠。左滑打开右侧会话信息，查看本机统计、切换模型和会话、管理工具与插件。两侧面板跟手拖动，松手后按距离和速度展开或收回。新对话不覆盖其他会话，每个会话可绑定模型。
+主页就是聊天页。右滑打开左侧「本机对话」，按标题搜索全部已保存会话，清空搜索回到原列表位置。点标题按会话 ID 切换，同名对话也各自保留本次运行中未发送的文字和已选图片。右上角新建对话，不覆盖原会话。
+
+左滑打开右侧「会话信息」，可查看统计、管理当前模型和会话、进入桌宠、Linux 环境、任务、工具与设置。点「状态卡片」进入独立页面，在「添加或管理卡片」中选择运行状态、模型连接、chroot、终端和桌宠。仅打开抽屉不启动运行指标采样。
 
 - **任务与工具记录**：本机 Linux 终端、Git 和模型工具共享记录，不按会话区分。运行中可查看命令、耗时和输出，确认后请求停止；未知结果不自动重试。历史最多 20 条，持久化输出有截断，URL 用户信息会遮蔽，其他内容可能敏感。可在 Linux 环境页清空。
 - **检查本机项目**：在任务页输入工作区下的项目相对路径，预览完整 Git 检查命令和 chroot 挂载后确认。需要在 Ubuntu 中自行准备 Git，仅检查可信仓库中有普通 `.git` 目录的根目录，拒绝 Git filter 配置，不查子模块、不构建、不提交、不推送，结果不会发送给模型。
@@ -120,7 +129,7 @@ Root/Sui授权与Linux环境在当前进程复用真实结果，切页不重复�
 
 聊天生成时，可展开查看本次调用状态和用时。服务显式返回的思考详情或摘要与正文分开，默认折叠，只在当前窗口内保留有限长度，不参与朗读、历史保存或后续模型请求。未收到相关字段时只展示调用信息，不推测模型的内部过程。
 
-首页“检查连接”只检查模型目录；“测试对话”经确认后向当前模型发送一条固定短消息，不包含聊天记录、图片或人格资料，可能产生模型调用费用。只有收到文字回复才显示对话已接通。聊天和目录读取共用接口地址规则，可识别四种协议的标准完整路径以避免重复拼接。兼容部分网关在请求流式输出时返回的普通 JSON 回复，不重复发送请求。
+右栏「状态卡片 → 模型连接」按当前会话的渠道和型号检查，绑定失效时不会改用其他渠道。“检查连接”只检查模型目录；“测试对话”经确认后向当前模型发送一条固定短消息，不包含聊天记录、图片或人格资料，可能产生模型调用费用。只有收到文字回复才显示对话已接通。聊天和目录读取共用接口地址规则，可识别四种协议的标准完整路径以避免重复拼接。兼容部分网关在请求流式输出时返回的普通 JSON 回复，不重复发送请求。
 
 添加/编辑页将渠道名称放在最上方，使用圆角描边输入框、卡片和按钮。读取模型后可多选或全选本次返回的列表，再统一添加到同一渠道；取消选择不会改动已有模型。已添加模型去重保存，可选择当前模型并移除不需要的条目，手动输入的型号也会在保存时加入。一个渠道共用一份地址、协议和密钥，聊天只使用其当前模型。模型列表保存在 `model.profiles` 的 `models` 字段；旧版单个 `model` 自动兼容，无需重新填写密钥。部分服务端提供分页，当前全选仅针对本次读取返回的型号，不保证遍历服务商的全部分页。
 
@@ -135,7 +144,7 @@ Root/Sui授权与Linux环境在当前进程复用真实结果，切页不重复�
 
 ## Root 检测与最小 Root broker（阶段 C）
 
-设置 → Root / Sui 先读取不需要 Root 的环境信息：Android 版本/API、ABI、内核版本、应用 UID，以及 KernelSU、KernelSU Next、APatch、Magisk 管理器包是否安装。该检测只说明应用可见的安装状态：Root 管理器可能隐藏或更名，检测到管理器不等于已获得 Root，未检测到也不证明设备没有 Root。
+设置 → 权限管理 → 管理 Root / Sui 先读取不需要 Root 的环境信息：Android 版本/API、ABI、内核版本、应用 UID，以及 KernelSU、KernelSU Next、APatch、Magisk 管理器包是否安装。该检测只说明应用可见的安装状态：Root 管理器可能隐藏或更名，检测到管理器不等于已获得 Root，未检测到也不证明设备没有 Root。
 
 点击“检查 Root 授权”会先显示确认对话框，列出将运行的固定只读命令 `su -c 'id -u; uname -m'`、最长等待约 60 秒、Root 管理器可能弹出授权请求，以及不读写文件/系统设置、不联网、不发送给模型的影响说明；确认后才会启动 `su`。每次检查都重新请求，结果分为已获得 Root（退出码 0 且 UID 0）、未获得 Root、被拒绝或失败、su 不可用、结果未知（超时）和检查失败；超时或结果未知时不会自动重试，需要先查看 Root 管理器再手动发起。输出会去除控制字符并截断到 400 字符，仅用于本页显示。
 
@@ -145,7 +154,7 @@ Root broker 是 Kotlin 侧独立通道 `com.longu.ll/root`，Flutter 只能调�
 
 ## Sui / Shizuku 授权（阶段 F 起步）
 
-设置 → Root / Sui 的 Sui/Shizuku 区块提供“申请 Sui 授权”按钮。应用通过 Shizuku API 13.1.5 与 Sui/Shizuku 服务通信，显示服务是否可用、是否已授权、服务 UID/版本以及当前是 Sui 还是 Shizuku；点击申请会调用 Shizuku 运行时权限弹窗，结果通过监听器实时更新。Sui 由 ShizukuProvider 自动初始化（不再重复调用 `Sui.init`）；设备需安装并启动 Sui 或 Shizuku。
+设置 → 权限管理 → 管理 Root / Sui 的 Sui/Shizuku 区块提供“申请 Sui 授权”按钮。应用通过 Shizuku API 13.1.5 与 Sui/Shizuku 服务通信，显示服务是否可用、是否已授权、服务 UID/版本以及当前是 Sui 还是 Shizuku；点击申请会调用 Shizuku 运行时权限弹窗，结果通过监听器实时更新。Sui 由 ShizukuProvider 自动初始化（不再重复调用 `Sui.init`）；设备需安装并启动 Sui 或 Shizuku。
 
 Sui/Shizuku 与 Root 严格分开：Root 已授权不会自动启用 Sui/Shizuku，Sui/Shizuku 授权也不会被当作 Root；服务 UID 只表示该通道服务端身份（可能是 0 或 2000 等），不代表本应用获得 Root 检查或任意 Root shell。当前只接入授权申请与状态查询，尚未调用任何 Sui/Shizuku 系统操作；后续操作仍需逐次确认。Shizuku API 以 MIT 许可引入，版权与许可文本见 [Shizuku-API-LICENSE.txt](docs/licenses/Shizuku-API-LICENSE.txt)。真机需验证 Sui/Shizuku 安装与启动、权限弹窗允许/拒绝、服务 UID 显示和 binder 断线恢复；模拟器/测试不能替代。详细说明见 [Sui / Shizuku](docs/sui-shizuku.md)。
 
@@ -159,15 +168,15 @@ chroot 检查会通过 `su` 运行固定只读命令，检查 Root、ARM64 以�
 
 终端任务会显示工作目录、完整命令、运行中/成功/失败/已取消/结果未知状态、输出、退出码、是否经过 Root 与挂载项；可取消任务。取消后如果无法确认进程结束，会显示结果未知且不会自动重试；超时/取消/失败都不会自动重放命令。命令风险检查会提示删除/覆盖、递归权限修改、包安装、系统配置、Git 写操作、网络访问和提权/挂载尝试，但这些只是提示，本地确认和执行器才是强制边界。Git 工具提供状态、差异、暂存差异、日志、分支、远程查看、新建/切换分支、提交、推送和新建项目；分支/提交/推送等写操作先确认，提交会暂存当前项目全部改动（`git add -A`），推送前必须先“查看远程”并在确认框中显示目标远程。输出中的 URL 用户信息会脱敏为 `***` 后显示和保存；不要把令牌放进命令或远程 URL。任务记录保存在独立偏好 `linux.tasks.v1`（最多 20 条，输出截断），不写入人格/对话/长期记忆，也不会自动发给模型；页面可清空。
 
-rootfs 安装时会在 rootfs 内写入 `dragon` 用户（UID/GID 为应用 UID）和 `/etc/resolv.conf`（优先读取 Android `net.dns1-4`，取不到时使用 `1.1.1.1` / `8.8.8.8`），chroot 共享手机网络。rootfs 内的包管理器（如 `apt-get install`）只影响该 rootfs；Ubuntu Base 自带 bash、apt 等基础组件，Git、Python、Node 和编译工具可在 rootfs 内按需安装（真实设备上的包管理器权限需验证）。模型工具调用已接入：系统提示要求模型在需要时输出 `[[DRAGONBONE_TOOL]]` JSON（`tool: linux_run`）工具块；本地解析后先向用户展示命令、工作目录、挂载和风险，允许后通过共享 `LinuxTaskController` 在 Ubuntu chroot 中执行。执行结果会完整展示接收方和待发送内容，必须另行逐次确认后才以 `[[DRAGONBONE_TOOL_RESULT]]` 返回模型；保留在本机或关闭确认框都会停止工具循环、不发送结果。拒绝执行时不运行命令并返回固定 denied 状态。取消/结果未知不自动重试，最多 4 轮；无效工具块报错而不执行。终端和 Git 仍可在 Linux 环境页或左侧终端卡片手动使用。详细架构、挂载表与真机清单见 [Linux 环境与 chroot](docs/root-chroot.md)。
+rootfs 安装时会在 rootfs 内写入 `dragon` 用户（UID/GID 为应用 UID）和 `/etc/resolv.conf`（优先读取 Android `net.dns1-4`，取不到时使用 `1.1.1.1` / `8.8.8.8`），chroot 共享手机网络。Ubuntu Base 自带 bash、apt 等基础组件，Git、Python、Node 和编译工具可在 rootfs 内按需安装（真实设备上的包管理器权限需验证）。终端和 Git 工具在 Linux 环境页，终端也可从右栏「状态卡片」进入。详细架构、手动 PTY 额外挂载与真机清单见 [Linux 环境与 chroot](docs/root-chroot.md)。
 
-主页左侧状态详情的 chroot 卡片读取同一接口，显示 Ubuntu rootfs/终端任务状态，可刷新并打开本页。测试：Dart `test/linux_environment_test.dart`（目录元数据、下载暂停/续传/大小不符/HTTP 错误/不完整、存储与 ABI 检查、安装失败保留环境、卸载）、`test/linux_tasks_test.dart`（流式输出、工作目录/命令校验、取消与结果未知、不自动重试、输出上限与持久化、风险识别、Git 命令构造与凭据脱敏）、`test/linux_settings_test.dart`（下载确认与暂停/继续、卸载确认、chroot 检查、终端确认/取消、Git 远程与推送确认、大字号窄屏）。另有 `test/chroot_status_card_test.dart`、`test/terminal_card_test.dart`、`test/linux_agent_tools_test.dart`、`test/chat_tool_test.dart` 与 `test/root_settings_test.dart` 的抽屉/终端/工具循环/Sui 授权测试。原生 `RootfsTarTest` 覆盖 tar/PAX/GNU 长路径、路径穿越与 symlink 穿越拒绝、设备节点跳过、校验和、截断与大小限制；`ChrootRulesTest` 覆盖引号转义、工作目录限制、setpriv/env 最小挂载包装脚本、注入尝试、支持检查解析与清理脚本。合并主分支后全量 Flutter 测试 242 项通过，原生 `RootfsTarTest`+`ChrootRulesTest` 共 20 项通过；真实 Ubuntu Base 24.04.5 arm64 归档已用 `RootfsTar` 解压并在宿主机 chroot 验证 `setpriv`/`env`/`sh` 可用。
+右栏「状态卡片」中的 chroot 卡片读取同一环境接口，显示 Ubuntu rootfs 与任务快照，可刷新并打开 Linux 环境页。路由验证见 `test/status_cards_screen_test.dart`，其余用例见[测试目录](test/)。原生 `RootfsTarTest` 覆盖 tar/PAX/GNU 长路径、路径穿越与 symlink 穿越拒绝、设备节点跳过、校验和、截断与大小限制；`ChrootRulesTest` 覆盖引号转义、工作目录限制、setpriv/env 最小挂载包装脚本、注入尝试、支持检查解析与清理脚本。历史验证见 [Linux 环境与 chroot](docs/root-chroot.md#验证记录)。
 
-## 模型工具调用与左侧终端卡片
+## 模型工具调用与终端卡片
 
 模型可通过跨协议文本工具块请求运行 Linux 命令：系统提示要求模型在需要时输出 `[[DRAGONBONE_TOOL]]` 包裹的 JSON（`tool: "linux_run"`、`command`、`working_directory`）；本地解析后先展示命令、工作目录、Root 仅用于挂载/chroot、挂载清单与风险，用户允许后通过共享 `LinuxTaskController` 在 Ubuntu chroot 中执行。执行后另弹确认框，显示接收模型服务主机和完整 `[[DRAGONBONE_TOOL_RESULT]]` 内容；仅再次确认时才发送结果并继续模型回复，保留本机或关闭对话框均不发送且结束工具循环。拒绝执行则不运行命令并只返回固定 denied 状态。每次执行及结果外发分别逐次确认，取消/结果未知不自动重试，最多 4 轮工具调用；无效工具块会报错而不是执行。该协议不依赖各厂商原生 function calling 格式，因此 OpenAI/Anthropic/Gemini/Ollama/Responses 都可使用；模型实际是否遵循提示取决于模型能力。
 
-左侧状态详情新增完整“终端”卡片：显示 Ubuntu rootfs 状态，提供工作目录/命令输入、运行确认、取消任务、当前任务状态/退出码/输出与“打开 Linux 环境”。它与 Linux 环境页、模型工具调用共用 `LinuxTaskHub`（同一 `LinuxTaskController` 和原生事件流），因此模型触发或取消的任务会在抽屉中实时可见；`LinuxSettingsScreen` 在未注入 executor 时也使用同一 Hub。手动终端与模型工具调用的命令输出只发送给模型当次请求（模型工具调用时，截断后），不写入人格/长期记忆；任务记录在独立 `linux.tasks.v1`。
+右栏「状态卡片 → 终端」显示 Ubuntu rootfs 状态，提供工作目录/命令输入、运行确认、取消任务、当前任务状态/退出码/输出与“打开 Linux 环境”。它与 Linux 环境页、模型工具调用共用 `LinuxTaskHub`（同一 `LinuxTaskController` 和原生事件流）。手动终端输出不会自动发给模型；模型工具的结果经确认后只随紧接着的一次请求发送，不写入人格或长期记忆。任务记录保存在独立的 `linux.tasks.v1` 中。
 
 ## 构建环境
 

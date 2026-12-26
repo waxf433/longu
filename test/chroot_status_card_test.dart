@@ -1,6 +1,6 @@
-import 'package:dragonbone/chroot_status_card.dart';
-import 'package:dragonbone/linux_environment.dart';
-import 'package:dragonbone/runtime_dashboard.dart';
+import 'package:dragonbone/linux/chroot_status_card.dart';
+import 'package:dragonbone/linux/linux_environment.dart';
+import 'package:dragonbone/home/runtime_dashboard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';

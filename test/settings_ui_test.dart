@@ -1,5 +1,5 @@
 import 'package:dragonbone/main.dart';
-import 'package:dragonbone/settings_ui.dart';
+import 'package:dragonbone/settings/settings_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -278,7 +278,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(calls, isNot(contains('startFloatingPet')));
-      await tester.dragFrom(const Offset(400, 300), const Offset(300, 0));
+      await tester.dragFrom(const Offset(400, 300), const Offset(-300, 0));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('home-pet-settings')), findsOneWidget);
       expect(find.text('启用悬浮桌宠'), findsNothing);
@@ -333,7 +333,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(calls, contains('startFloatingPet'));
-      await tester.dragFrom(const Offset(400, 300), const Offset(300, 0));
+      await tester.dragFrom(const Offset(400, 300), const Offset(-300, 0));
       await tester.pumpAndSettle();
       expect(find.text('龙骨 · 桌面陪伴中'), findsOneWidget);
     },

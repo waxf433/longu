@@ -1,4 +1,4 @@
-import 'package:dragonbone/harness_hosts.dart';
+import 'package:dragonbone/extensions/harness_hosts.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';

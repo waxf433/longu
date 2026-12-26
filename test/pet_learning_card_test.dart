@@ -1,4 +1,4 @@
-import 'package:dragonbone/pet_learning_card.dart';
+import 'package:dragonbone/pet/pet_learning_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';

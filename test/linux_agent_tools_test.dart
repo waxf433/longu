@@ -1,5 +1,7 @@
-import 'package:dragonbone/linux_agent_tools.dart';
-import 'package:dragonbone/linux_tasks.dart';
+import 'dart:convert';
+
+import 'package:dragonbone/linux/linux_agent_tools.dart';
+import 'package:dragonbone/linux/linux_tasks.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -28,6 +30,19 @@ void main() {
       '[[DRAGONBONE_TOOL]]{"tool":"linux_run","command":""}[[/DRAGONBONE_TOOL]]',
       '[[DRAGONBONE_TOOL]]{"tool":"linux_run","command":"pwd","working_directory":".."}[[/DRAGONBONE_TOOL]]',
       '[[DRAGONBONE_TOOL]]{"tool":"linux_run","command":"pwd"}',
+      '说明 [[DRAGONBONE_TOOL_EXTRA]]\n[[DRAGONBONE_TOOL]]'
+          '{"tool":"linux_run","command":"pwd"}[[/DRAGONBONE_TOOL]]',
+      '[[DRAGONBONE_TOOL]]{"tool":"linux_run","command":"pwd","working_directory":7}[[/DRAGONBONE_TOOL]]',
+      '[[DRAGONBONE_TOOL]]{"tool":"linux_run","command":"pwd","working_directory":null}[[/DRAGONBONE_TOOL]]',
+      '[[DRAGONBONE_TOOL]]{"tool":"linux_run","command":"pwd","extra":true}[[/DRAGONBONE_TOOL]]',
+      '[[DRAGONBONE_TOOL]][{"tool":"linux_run","command":"pwd"}][[/DRAGONBONE_TOOL]]',
+      '[[DRAGONBONE_TOOL]]{"tool":"linux_run","command":"pwd"}[[/DRAGONBONE_TOOL]]\n'
+          '[[DRAGONBONE_TOOL]]{"tool":"linux_run","command":"id"}[[/DRAGONBONE_TOOL]]',
+      '[[DRAGONBONE_TOOL]]{"tool":"linux_run","command":"pwd"} '
+          '[[DRAGONBONE_TOOL_RESULT]]{"status":"succeeded"}[[/DRAGONBONE_TOOL_RESULT]]',
+      '[[DRAGONBONE_TOOL]]{"tool":"linux_run","command":"pwd","tool":7}[[/DRAGONBONE_TOOL]]',
+      '[[DRAGONBONE_TOOL]]{"tool":"linux_run","command":"pwd","command":"id"}[[/DRAGONBONE_TOOL]]',
+      '[[DRAGONBONE_TOOL]]{"tool":"linux_run","command":"pwd","\\u0063ommand":"id"}[[/DRAGONBONE_TOOL]]',
     ]) {
       expect(
         () => parseLinuxToolRequest(bad),
@@ -35,6 +50,37 @@ void main() {
         reason: bad,
       );
     }
+  });
+
+  test('allows ordinary preface but rejects nested and partial blocks', () {
+    const valid =
+        '我会先检查目录。\n[[DRAGONBONE_TOOL]]'
+        '{"tool":"linux_run","command":"pwd"}'
+        '[[/DRAGONBONE_TOOL]]';
+    expect(parseLinuxToolRequest(valid), isNotNull);
+    for (final bad in [
+      '[[DRAGONBONE_TOOL]]{"tool":"linux_run","command":"pwd"}',
+      '[[DRAGONBONE_TOOL]]{"tool":"linux_run","command":"pwd"}[[/DRAGONBONE_TOOL',
+      '[[DRAGONBONE_TOOL]][[DRAGONBONE_TOOL]]{"tool":"linux_run","command":"pwd"}'
+          '[[/DRAGONBONE_TOOL]][[/DRAGONBONE_TOOL]]',
+      '[[DRAGONBONE_TOOL]]{"tool":"linux_run","command":"[[DRAGONBONE_TOOL]]"}'
+          '[[/DRAGONBONE_TOOL]]',
+      '[[DRAGONBONE_TOOL_RESULT]]{"status":"succeeded"}[[/DRAGONBONE_TOOL_RESULT]]',
+    ]) {
+      expect(
+        () => parseLinuxToolRequest(bad),
+        throwsA(isA<FormatException>()),
+        reason: bad,
+      );
+    }
+  });
+
+  test('rejects command values beyond the controller bound', () {
+    final command = 'x' * 32769;
+    final raw =
+        '[[DRAGONBONE_TOOL]]${jsonEncode({'tool': 'linux_run', 'command': command})}'
+        '[[/DRAGONBONE_TOOL]]';
+    expect(() => parseLinuxToolRequest(raw), throwsA(isA<FormatException>()));
   });
 
   test('builds bounded tool result messages and truncates output', () {
@@ -73,6 +119,7 @@ void main() {
     );
     final result = buildLinuxToolResultFromTask(task);
     expect(result, contains('"status":"failed"'));
+    expect(result, contains('"task_id":"t1"'));
     expect(result, contains('"exit_code":2'));
     expect(result, contains('err'));
   });

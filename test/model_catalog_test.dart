@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:dragonbone/model_catalog.dart';
+import 'package:dragonbone/models/model_catalog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
 import 'package:http/http.dart' as http;

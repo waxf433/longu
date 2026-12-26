@@ -1,9 +1,10 @@
 import 'dart:async';
 
-import 'package:dragonbone/chat_history_store.dart';
-import 'package:dragonbone/chat_session_store.dart';
+import 'package:dragonbone/chat/chat_call_ui.dart' show CallDetails;
+import 'package:dragonbone/chat/chat_history_store.dart';
+import 'package:dragonbone/chat/chat_session_store.dart';
 import 'package:dragonbone/main.dart';
-import 'package:dragonbone/model_profile_store.dart';
+import 'package:dragonbone/models/model_profile_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -183,6 +184,55 @@ void main() {
       );
     },
   );
+
+  for (final partial in [false, true]) {
+    testWidgets('retry belongs to latest failure only (partial=$partial)', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(400, 960));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final client = _StreamClient();
+      await open(tester, client, _History());
+      await send(tester, '上个问题');
+      client.controllers.first
+        ..add('上次的部分回复')
+        ..addError(const ChatRequestException('上次失败'));
+      await tester.pumpAndSettle();
+      final retry = find.text('确认后重试');
+      expect(retry, findsOneWidget);
+      final oldRetry = tester
+          .widget<CallDetails>(find.byType(CallDetails))
+          .onRetry!;
+
+      await tester.drag(find.byType(SnackBar), const Offset(0, 100));
+      await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+      await send(tester, '本次问题');
+      expect(client.bodies, hasLength(2));
+      expect(retry, findsNothing);
+      if (partial) client.controllers.last.add('本次的部分回复');
+      client.controllers.last.addError(const ChatRequestException('本次失败'));
+      await tester.pumpAndSettle();
+      expect(find.text('上次的部分回复'), findsOneWidget);
+      expect(find.text('请求未完成'), partial ? findsNothing : findsOneWidget);
+      expect(retry, findsOneWidget);
+      final details = find.ancestor(
+        of: retry,
+        matching: find.byType(CallDetails),
+      );
+      expect(tester.widget<CallDetails>(details).error, '本次失败');
+      oldRetry();
+      await tester.pumpAndSettle();
+      expect(find.text('再次发送请求？'), findsNothing);
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('可能重复计费'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(client.bodies, hasLength(2));
+      expect(retry, findsOneWidget);
+    });
+  }
 
   testWidgets(
     'a burst followed by failure before vsync keeps every chunk once',

@@ -1,8 +1,9 @@
 import 'dart:async';
 
-import 'package:dragonbone/chat_history_store.dart';
+import 'package:dragonbone/chat/chat_bubbles.dart';
+import 'package:dragonbone/chat/chat_history_store.dart';
 import 'package:dragonbone/main.dart';
-import 'package:dragonbone/voice_controller.dart';
+import 'package:dragonbone/voice/voice_controller.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -220,6 +221,42 @@ void main() {
     },
   );
 
+  testWidgets('identical replies keep separate speech controls', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(400, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final voice = _Voice();
+    await open(tester, voice, _Client());
+    for (final question in ['第一问', '第二问']) {
+      await tester.enterText(find.byType(TextField), question);
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+    }
+    final replies = find.widgetWithText(ChatMessageBubble, '新的回复');
+    expect(replies, findsNWidgets(2));
+    Finder action(int index, String label) =>
+        find.descendant(of: replies.at(index), matching: find.text(label));
+    await tester.tap(action(0, '朗读'));
+    await tester.pumpAndSettle();
+    final firstId = voice.speechIds.single;
+    expect(action(0, '准备朗读 · 停止'), findsOneWidget);
+    await tester.tap(action(1, '朗读'));
+    await tester.pumpAndSettle();
+    expect(voice.speechIds, hasLength(2));
+    voice.stream.add(VoiceEvent(firstId, 'started'));
+    await tester.pumpAndSettle();
+    expect(action(0, '朗读'), findsOneWidget);
+    expect(action(1, '准备朗读 · 停止'), findsOneWidget);
+    voice.stream.add(VoiceEvent(voice.speechIds.last, 'started'));
+    await tester.pumpAndSettle();
+    await tester.tap(action(1, '正在朗读 · 停止'));
+    await tester.pumpAndSettle();
+    expect(voice.stops, 2);
+    expect(action(1, '朗读'), findsOneWidget);
+    expect(voice.speechIds, hasLength(2));
+  });
+
   testWidgets(
     'system recognizer pause keeps pending result while TTS stops on inactive',
     (tester) async {
@@ -303,8 +340,14 @@ void main() {
     (tester) async {
       const audio = MethodChannel('com.longu.ll/voice');
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(audio, (call) async => call.method == 'setCallOutput' ? false : null);
-      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(audio, null));
+          .setMockMethodCallHandler(
+            audio,
+            (call) async => call.method == 'setCallOutput' ? false : null,
+          );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(audio, null),
+      );
       final client = _Client();
       final voice = _Voice();
       await open(tester, voice, client, home: true);

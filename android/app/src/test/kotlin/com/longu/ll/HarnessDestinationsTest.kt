@@ -6,9 +6,10 @@ import org.junit.Test
 
 class HarnessDestinationsTest {
     @Test fun fixedPagesIgnoreUntrustedArguments() {
-        for (page in listOf("plugins", "remote", "engine")) {
+        for (page in listOf("plugins", "remote", "engine", "models")) {
             assertEquals("dshgo://open/$page", HarnessDestinations.resolve(page, "extra"))
         }
+        assertNull(HarnessDestinations.resolve("models?token=x", null))
         assertNull(HarnessDestinations.resolve("install", null))
     }
 

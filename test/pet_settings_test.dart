@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:ui' show SemanticsAction;
 
-import 'package:dragonbone/pet_pack_animation.dart';
-import 'package:dragonbone/pet_preview_stage.dart';
-import 'package:dragonbone/pet_settings.dart';
+import 'package:dragonbone/pet/pet_pack_animation.dart';
+import 'package:dragonbone/pet/pet_preview_stage.dart';
+import 'package:dragonbone/pet/pet_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';

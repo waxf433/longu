@@ -10,8 +10,8 @@ Root 与 Sui/Shizuku 是两个独立通道。Sui/Shizuku 在阶段 F 接入；Ro
 
 | 层 | 文件 | 职责 |
 | --- | --- | --- |
-| Flutter 模型/通道 | `lib/root_settings.dart` | 解析环境与检查结果、展示状态、显示确认对话框；只调用两个固定方法 |
-| Flutter 页面 | `RootSettingsScreen`（设置 → Root / Sui） | 设备/管理器信息、Root 检查入口与结果、Sui 与边界说明 |
+| Flutter 模型/通道 | `lib/settings/root_settings.dart` | 解析环境与检查结果、展示状态、显示确认对话框；Root 通道只调用两个固定方法 |
+| Flutter 页面 | `RootSettingsScreen`（设置 → 权限管理 → 管理 Root / Sui） | 设备/管理器信息、Root 检查入口与结果、Sui 与边界说明 |
 | Kotlin broker | `android/app/src/main/kotlin/com/longu/ll/RootBridge.kt` | MethodChannel `com.longu.ll/root`；无 Root 环境读取；单次固定只读 `su` 检查 |
 | Kotlin 规则 | `RootRules.kt` | 纯 Kotlin：固定命令、管理器列表、结果分类、输出清理与截断 |
 | 接入 | `MainActivity.kt`、`AndroidManifest.xml` | 创建/销毁 broker；声明管理器包可见性查询 |
@@ -25,7 +25,7 @@ Flutter 无法传入命令、路径、shell 参数或文件；聊天模型和在
 
 ## 检查流程与结果
 
-1. 打开设置 → Root / Sui，读取无 Root 环境信息；不会请求 `su`。
+1. 打开设置 → 权限管理 → 管理 Root / Sui，读取无 Root 环境信息；不会请求 `su`。
 2. 点击“检查 Root 授权”，先显示确认对话框，列出完整命令、最长等待时间、Root 管理器可能弹出的授权请求，以及不读写文件/系统设置、不联网、不发送给模型的影响说明。
 3. 用户确认后才调用 `probeRootIdentity`。一次只允许一个检查；正在运行时按钮禁用，并发调用返回 `probe_busy`。
 4. 结果分类：

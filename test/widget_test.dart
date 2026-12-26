@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:dragonbone/main.dart';
-import 'package:dragonbone/chat_history_store.dart';
-import 'package:dragonbone/model_profile_store.dart';
-import 'package:dragonbone/pet_settings.dart';
+import 'package:dragonbone/chat/chat_history_store.dart';
+import 'package:dragonbone/models/model_profile_store.dart';
+import 'package:dragonbone/pet/pet_settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -167,7 +167,7 @@ void main() {
       );
       await tester.pumpWidget(const DragonboneApp());
       await tester.pumpAndSettle();
-      await tester.dragFrom(const Offset(400, 300), const Offset(300, 0));
+      await tester.dragFrom(const Offset(400, 300), const Offset(-300, 0));
       await tester.pumpAndSettle();
       final bar = find.byKey(const ValueKey('home-pet-settings'));
       expect(bar.hitTestable(), findsOneWidget);
@@ -177,7 +177,7 @@ void main() {
       expect(find.text('喂食 1'), findsNothing);
       expect(find.text('摸摸收到啦'), findsNothing);
       expect(find.text('启用悬浮桌宠'), findsNothing);
-      expect(find.text('外观与互动'), findsNothing);
+      expect(find.text('外观与互动'), findsOneWidget);
       expect(calls, isNot(contains('interactWithPet')));
       await tester.tap(bar);
       await tester.pumpAndSettle();
@@ -187,7 +187,7 @@ void main() {
       enabled = true;
       await tester.pageBack();
       await tester.pumpAndSettle();
-      await tester.dragFrom(const Offset(400, 300), const Offset(300, 0));
+      await tester.dragFrom(const Offset(400, 300), const Offset(-300, 0));
       await tester.pumpAndSettle();
       expect(find.text('晨光小龙 · 桌面陪伴中'), findsOneWidget);
       expect(find.byType(ChatScreen), findsOneWidget);

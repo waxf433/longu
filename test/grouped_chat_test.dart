@@ -1,8 +1,8 @@
 import 'dart:convert';
 
 import 'package:dragonbone/main.dart';
-import 'package:dragonbone/model_profile_store.dart';
-import 'package:dragonbone/runtime_dashboard.dart';
+import 'package:dragonbone/models/model_profile_store.dart';
+import 'package:dragonbone/home/runtime_dashboard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;

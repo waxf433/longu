@@ -1,9 +1,9 @@
 import 'dart:convert';
 
-import 'package:dragonbone/linux_environment.dart';
-import 'package:dragonbone/linux_tasks.dart';
-import 'package:dragonbone/project_check_bookmarks.dart';
-import 'package:dragonbone/task_activity.dart';
+import 'package:dragonbone/linux/linux_environment.dart';
+import 'package:dragonbone/linux/linux_tasks.dart';
+import 'package:dragonbone/tasks/project_check_bookmarks.dart';
+import 'package:dragonbone/tasks/task_activity.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';

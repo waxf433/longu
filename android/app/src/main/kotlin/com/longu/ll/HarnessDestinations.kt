@@ -24,7 +24,7 @@ internal object HarnessDestinations {
     )
 
     fun resolve(page: String, root: String?): String? = when (page) {
-        "engine", "remote", "plugins" -> "dshgo://open/$page"
+        "engine", "remote", "plugins", "models" -> "dshgo://open/$page"
         "web" -> webRoot(root)
         "marketLink" -> root?.takeIf { it in marketLinks }
         else -> null

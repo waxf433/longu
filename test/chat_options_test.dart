@@ -1,12 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:dragonbone/call_options.dart';
-import 'package:dragonbone/chat_call_ui.dart' show CallDetails;
-import 'package:dragonbone/chat_history_store.dart';
-import 'package:dragonbone/chat_session_store.dart';
+import 'package:dragonbone/chat/call_options.dart';
+import 'package:dragonbone/chat/chat_call_ui.dart' show CallDetails;
+import 'package:dragonbone/chat/chat_history_store.dart';
+import 'package:dragonbone/chat/chat_session_store.dart';
 import 'package:dragonbone/main.dart';
-import 'package:dragonbone/model_profile_store.dart';
+import 'package:dragonbone/models/model_profile_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';

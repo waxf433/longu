@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:dragonbone/access_state.dart';
-import 'package:dragonbone/linux_environment.dart';
-import 'package:dragonbone/root_settings.dart';
+import 'package:dragonbone/settings/access_state.dart';
+import 'package:dragonbone/linux/linux_environment.dart';
+import 'package:dragonbone/settings/root_settings.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;

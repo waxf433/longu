@@ -1,4 +1,4 @@
-import 'package:dragonbone/model_request_payload.dart';
+import 'package:dragonbone/models/model_request_payload.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

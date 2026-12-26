@@ -1,7 +1,7 @@
-import 'package:dragonbone/access_state.dart';
-import 'package:dragonbone/linux_environment.dart';
-import 'package:dragonbone/linux_settings.dart';
-import 'package:dragonbone/linux_tasks.dart';
+import 'package:dragonbone/settings/access_state.dart';
+import 'package:dragonbone/linux/linux_environment.dart';
+import 'package:dragonbone/linux/linux_settings.dart';
+import 'package:dragonbone/linux/linux_tasks.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -489,6 +489,36 @@ void main() {
     expect(find.text('已取消'), findsWidgets);
     expect(executor.starts.length, 2);
   });
+
+  testWidgets(
+    'Linux page confirms the interactive mount list instead of both modes',
+    (tester) async {
+      final executor = _FakeExecutor();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LinuxSettingsScreen(
+            bridge: _FakeBridge(
+              _environment(installed: true, version: '1.0.0'),
+            ),
+            executor: executor,
+            release: _release,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _tapVisible(tester, find.text('手动 PTY 模式'));
+      await _tapVisible(
+        tester,
+        find.byKey(const ValueKey('terminal-command-node -i')),
+      );
+      await _tapVisible(tester, find.widgetWithText(FilledButton, '运行'));
+      expect(find.textContaining('挂载：/dev/pts'), findsOneWidget);
+      expect(find.textContaining('挂载：/dev（'), findsOneWidget);
+      expect(find.textContaining('挂载：/home/dragon/projects'), findsOneWidget);
+      await _tapVisible(tester, find.widgetWithText(TextButton, '取消'));
+      expect(executor.starts, isEmpty);
+    },
+  );
 
   testWidgets('uncertain cancel is reported as unknown without retry', (
     tester,

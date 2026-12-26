@@ -70,7 +70,7 @@ class MainActivity : FlutterActivity() {
                     return@setMethodCallHandler
                 }
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(destination))
-                if (call.method in setOf("plugins", "engine", "remote")) {
+                if (destination.startsWith("dshgo://")) {
                     intent.setPackage(HarnessDestinations.GO_PACKAGE)
                 } else {
                     intent.addCategory(Intent.CATEGORY_BROWSABLE)

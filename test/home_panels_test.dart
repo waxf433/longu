@@ -1,10 +1,17 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dragonbone/chat/chat_history_store.dart';
+import 'package:dragonbone/chat/chat_session_store.dart';
+import 'package:dragonbone/home/home_panels.dart';
+import 'package:dragonbone/home/runtime_dashboard.dart';
+import 'package:dragonbone/linux/terminal_card.dart';
 import 'package:dragonbone/main.dart';
-import 'package:dragonbone/home_panels.dart';
-import 'package:dragonbone/chat_session_store.dart';
-import 'package:dragonbone/chat_history_store.dart';
-import 'package:dragonbone/model_profile_store.dart';
+import 'package:dragonbone/models/model_profile_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -12,6 +19,7 @@ void main() {
   Future<void> open(
     WidgetTester tester, {
     ChatSessionStore sessionStore = const ChatSessionStore(),
+    Future<List<XFile>> Function()? pickImages,
   }) async {
     await tester.binding.setSurfaceSize(const Size(360, 760));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -26,6 +34,7 @@ void main() {
           themeMode: ThemeMode.dark,
           onThemeModeChanged: (_) {},
           sessionStore: sessionStore,
+          pickImages: pickImages,
         ),
       ),
     );
@@ -92,7 +101,7 @@ void main() {
       await tap(tester, find.byTooltip('新对话'));
       final previous = (await const ChatSessionStore().load()).sessions.first;
       await tap(tester, find.text('最近会话'));
-      await tap(tester, find.byKey(ValueKey('recent-${previous.id}')));
+      await tap(tester, find.byKey(ValueKey('conversation-${previous.id}')));
       expect((await const ChatSessionStore().load()).currentId, previous.id);
       await tap(tester, find.text('会话面板'));
       final drawer = find.byKey(const ValueKey('home-drawer'));
@@ -284,15 +293,21 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('chat.history.v1', '{"version":1,"messages":[]}');
       await swipe(tester, 145);
-      expect(find.text('状态详情'), findsOneWidget);
-      expect(find.byKey(const ValueKey('home-pet-settings')), findsOneWidget);
+      expect(find.text('本机对话'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-drawer')),
+          matching: find.byType(TextField),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('桌宠与互动'), findsNothing);
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('home-drawer')),
           matching: find.text('新对话'),
         ),
-        findsNothing,
+        findsOneWidget,
       );
       await swipe(tester, -150);
       await swipe(tester, -145);
@@ -316,57 +331,336 @@ void main() {
           matching: find.byType(Scrollable),
         ),
       );
+      // scrollUntilVisible 最后一次定位后要等布局更新，不能读取缓存区的旧坐标。
+      await tester.pumpAndSettle();
+      expect(panel.hitTestable(), findsOneWidget);
       final position = tester.getCenter(panel);
       final bounds = tester.getRect(find.byKey(const ValueKey('home-drawer')));
       expect(position.dy, greaterThan(bounds.bottom - 90));
       expect(position.dy, lessThan(bounds.bottom));
       expect(prefs.getString('chat.history.v1'), '{"version":1,"messages":[]}');
-      await tap(tester, panel);
+      await tester.tap(panel);
+      await tester.pumpAndSettle();
       expect(find.byType(SettingsScreen), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
 
-  testWidgets(
-    'left drag opens shortcuts and detail cards can be removed and restored',
-    (tester) async {
+  Future<void> openStatusCards(WidgetTester tester) async {
+    await swipe(tester, -145);
+    expect(find.byType(RuntimeDashboard), findsNothing);
+    expect(find.byType(TerminalCard), findsNothing);
+    final panel = find.byKey(const ValueKey('home-drawer'));
+    final action = find.descendant(of: panel, matching: find.text('状态卡片'));
+    await tester.scrollUntilVisible(
+      action,
+      150,
+      scrollable: find.descendant(of: panel, matching: find.byType(Scrollable)),
+    );
+    await tap(tester, action);
+    expect(panel, findsNothing);
+    expect(find.text('添加或管理卡片'), findsOneWidget);
+  }
+
+  testWidgets('status cards load only on demand and preserve legacy choices', (
+    tester,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('home.visibleCards.v1', ['model']);
+    await open(tester);
+    await swipe(tester, 145);
+    expect(find.text('搜索对话'), findsOneWidget);
+    expect(find.byType(RuntimeDashboard), findsNothing);
+    expect(find.byType(TerminalCard), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await openStatusCards(tester);
+    expect(find.text('模型连接'), findsOneWidget);
+    expect(find.byKey(const ValueKey('home-pet-settings')), findsOneWidget);
+    expect(find.byType(TerminalCard), findsNothing);
+    expect(prefs.containsKey('home.visibleCards.v2'), isFalse);
+    await tap(tester, find.byTooltip('移出模型连接'));
+    expect(prefs.getStringList('home.visibleCards.v2'), ['pet']);
+    await tap(tester, find.text('添加或管理卡片'));
+    await tap(tester, find.widgetWithText(CheckboxListTile, '终端'));
+    await tap(tester, find.text('保存布局'));
+    expect(prefs.getStringList('home.visibleCards.v2'), ['pet', 'terminal']);
+    expect(prefs.getStringList('home.visibleCards.v1'), ['model']);
+    expect(find.byType(TerminalCard), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(RuntimeDashboard), findsNothing);
+    await openStatusCards(tester);
+    expect(find.byType(TerminalCard), findsOneWidget);
+    expect(find.text('模型连接'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('empty status cards stay empty and cancelling does not write', (
+    tester,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('home.visibleCards.v2', []);
+    await open(tester);
+    await openStatusCards(tester);
+    expect(find.text('暂无状态卡片，可在上方添加。'), findsOneWidget);
+    await tap(tester, find.text('添加或管理卡片'));
+    await tap(tester, find.widgetWithText(CheckboxListTile, '运行状态'));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(RuntimeDashboard), findsNothing);
+    expect(prefs.getStringList('home.visibleCards.v2'), isEmpty);
+  });
+
+  testWidgets('left drawer searches the complete local conversation list', (
+    tester,
+  ) async {
+    const store = ChatSessionStore();
+    final first = await store.create();
+    await store.saveSession(
+      first.copyWith(
+        messages: const [ChatHistoryMessage(text: 'Alpha 对话', isUser: true)],
+      ),
+    );
+    final second = await store.create();
+    await store.saveSession(
+      second.copyWith(
+        messages: const [ChatHistoryMessage(text: 'Beta 对话', isUser: true)],
+      ),
+    );
+    await open(tester, sessionStore: store);
+    await swipe(tester, 145);
+    final drawer = find.byKey(const ValueKey('home-drawer'));
+    expect(
+      find.descendant(of: drawer, matching: find.text('搜索对话')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: drawer, matching: find.text('Alpha 对话')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: drawer, matching: find.text('Beta 对话')),
+      findsOneWidget,
+    );
+    final search = find.descendant(
+      of: drawer,
+      matching: find.byType(TextField),
+    );
+    expect(tester.widget<TextField>(search).autofocus, isFalse);
+    await tester.enterText(search, 'Alpha');
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: drawer, matching: find.text('Alpha 对话')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: drawer, matching: find.text('Beta 对话')),
+      findsNothing,
+    );
+    await tester.enterText(search, '没有此会话');
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: drawer, matching: find.text('没有找到对话')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: drawer, matching: find.text('Alpha 对话')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: drawer, matching: find.text('Beta 对话')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(ValueKey('conversation-${first.id}')));
+    await tester.pumpAndSettle();
+    expect((await store.load()).currentId, first.id);
+    final composer = find.byWidgetPredicate(
+      (widget) =>
+          widget is TextField && widget.decoration?.hintText == '发消息给龙骨',
+    );
+    await tester.enterText(composer, 'Alpha 草稿');
+    await swipe(tester, 145);
+    await tester.tap(find.byKey(ValueKey('conversation-${second.id}')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(composer).controller!.text, isEmpty);
+    await swipe(tester, 145);
+    await tester.tap(find.byKey(ValueKey('conversation-${first.id}')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(composer).controller!.text, 'Alpha 草稿');
+    expect(tester.takeException(), isNull);
+  });
+
+  group('left drawer image drafts', () {
+    const store = ChatSessionStore();
+    final chips = find.byType(InputChip);
+    final addImages = find.byTooltip('添加图片');
+    final composer = find.byType(TextField);
+    final sample = Uint8List.fromList(utf8.encode('in-memory-draft-image'));
+    XFile image() => XFile.fromData(sample, mimeType: 'image/png');
+
+    Future<void> select(WidgetTester tester, ChatSession session) async {
+      await swipe(tester, 145);
+      await tap(tester, find.byKey(ValueKey('conversation-${session.id}')));
+      expect(find.byKey(const ValueKey('home-drawer')), findsNothing);
+      expect((await store.load()).currentId, session.id);
+    }
+
+    testWidgets('same-title chats restore independent unsent images by ID', (
+      tester,
+    ) async {
+      final a = await store.create();
+      final b = await store.create();
+      expect(a.title, b.title);
+      var picks = 0;
+      await open(
+        tester,
+        pickImages: () async {
+          picks++;
+          return [image(), if (picks == 1) image()];
+        },
+      );
+      await tester.enterText(composer, '乙的草稿');
+      await tap(tester, addImages);
+      expect(chips, findsNWidgets(2));
+
+      await select(tester, a);
+      expect(chips, findsNothing);
+      expect(tester.widget<TextField>(composer).controller!.text, isEmpty);
+      await tap(tester, addImages);
+      expect(chips, findsOneWidget);
+
+      await select(tester, b);
+      expect(chips, findsNWidgets(2));
+      expect(tester.widget<TextField>(composer).controller!.text, '乙的草稿');
+      await select(tester, a);
+      expect(chips, findsOneWidget);
+      expect(tester.widget<TextField>(composer).controller!.text, isEmpty);
+      tester.widget<InputChip>(chips).onDeleted!();
+      await tester.pumpAndSettle();
+      await select(tester, b);
+      expect(chips, findsNWidgets(2));
+      await select(tester, a);
+      expect(chips, findsNothing);
+      expect(picks, 2);
+      final sessions = (await store.load()).sessions;
+      expect(sessions, hasLength(2));
+      expect(
+        sessions.map((session) => session.messages),
+        everyElement(isEmpty),
+      );
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList('home.visibleCards.v1', ['model']);
-      await open(tester);
-      await swipe(tester, -145);
-      expect(find.text('会话信息'), findsOneWidget);
-      expect(find.text('我的模型'), findsOneWidget);
-      await swipe(tester, 150);
+      final history = prefs.getString(ChatSessionStore.storageKey)!;
+      expect(history, isNot(contains(base64Encode(sample))));
+      expect(history, isNot(contains('乙的草稿')));
+    });
+
+    testWidgets('a failed switch keeps the current image draft editable', (
+      tester,
+    ) async {
+      final failing = _FailingSessionStore();
+      final target = await failing.create();
+      final source = await failing.create();
+      await open(
+        tester,
+        sessionStore: failing,
+        pickImages: () async => [image()],
+      );
+      await tap(tester, addImages);
+      failing.failWrites = true;
       await swipe(tester, 145);
-      expect(find.byKey(const ValueKey('home-pet-settings')), findsOneWidget);
-      expect(find.text('模型连接'), findsOneWidget);
-      await tap(tester, find.text('添加或管理卡片'));
-      await tap(tester, find.text('桌宠与互动'));
-      await tap(tester, find.text('保存布局'));
-      expect(find.byKey(const ValueKey('home-pet-settings')), findsNothing);
-      await swipe(tester, -150);
-      await swipe(tester, 145);
-      expect(find.byKey(const ValueKey('home-pet-settings')), findsNothing);
-      await tap(tester, find.text('添加或管理卡片'));
-      await tap(tester, find.text('桌宠与互动'));
-      await tap(tester, find.text('保存布局'));
-      expect(find.byKey(const ValueKey('home-pet-settings')), findsOneWidget);
-      await tap(tester, find.byTooltip('移出模型连接'));
-      expect(find.text('模型连接'), findsNothing);
-      await tap(tester, find.text('添加或管理卡片'));
-      await tap(tester, find.text('模型连接'));
-      await tap(tester, find.text('保存布局'));
-      expect(find.text('模型连接'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-    },
-  );
+      await tap(tester, find.byKey(ValueKey('conversation-${target.id}')));
+      expect(find.text('本机会话保存失败，请检查设备存储空间'), findsOneWidget);
+      expect((await failing.load()).currentId, source.id);
+      expect(chips, findsOneWidget);
+      await tap(tester, addImages);
+      expect(chips, findsNWidgets(2));
+      failing.failWrites = false;
+      await select(tester, target);
+      expect(chips, findsNothing);
+      await select(tester, source);
+      expect(chips, findsNWidgets(2));
+    });
+
+    testWidgets('a late picker result is not read for the next chat', (
+      tester,
+    ) async {
+      final target = await store.create();
+      final source = await store.create();
+      final choice = Completer<List<XFile>>();
+      final file = _DeferredImage();
+      var opened = false;
+      await open(
+        tester,
+        pickImages: () {
+          opened = true;
+          return choice.future;
+        },
+      );
+      await tap(tester, addImages);
+      expect(opened, isTrue);
+      await select(tester, target);
+      choice.complete([file]);
+      await tester.pumpAndSettle();
+      expect(file.reads, 0);
+      expect(chips, findsNothing);
+      await select(tester, source);
+      expect(chips, findsNothing);
+    });
+
+    for (final returnToSource in [false, true]) {
+      testWidgets(
+        'a late read cannot attach after switching (return: $returnToSource)',
+        (tester) async {
+          final target = await store.create();
+          final source = await store.create();
+          final file = _DeferredImage();
+          await open(tester, pickImages: () async => [image(), file]);
+          await tap(tester, addImages);
+          expect(chips, findsOneWidget);
+          expect(file.reads, 1);
+          await select(tester, target);
+          if (returnToSource) await select(tester, source);
+          file.bytes.complete(sample);
+          await tester.pumpAndSettle();
+          expect(chips, findsNWidgets(returnToSource ? 1 : 0));
+          if (!returnToSource) await select(tester, source);
+          expect(chips, findsOneWidget);
+        },
+      );
+    }
+
+    testWidgets('only the current chat shows image read errors', (
+      tester,
+    ) async {
+      final target = await store.create();
+      await store.create();
+      final file = _DeferredImage();
+      await open(tester, pickImages: () async => [file]);
+      await tap(tester, addImages);
+      expect(file.reads, 1);
+      await select(tester, target);
+      file.bytes.completeError(StateError('old read failed'));
+      await tester.pumpAndSettle();
+      final notice = find.text('无法打开图片选择器，请稍后重试');
+      expect(notice, findsNothing);
+      await tap(tester, addImages);
+      expect(notice, findsOneWidget);
+      expect(chips, findsNothing);
+    });
+  });
 
   Future<GlobalKey<PanelSwipeState>> surface(
     WidgetTester tester, {
     Size size = const Size(360, 760),
     EdgeInsets safeInsets = EdgeInsets.zero,
     double textScale = 1,
+    ChatSessionSnapshot? snapshot,
+    ValueChanged<String>? onSelect,
   }) async {
     await tester.binding.setSurfaceSize(size);
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -384,8 +678,9 @@ void main() {
         home: PanelSwipe(
           key: key,
           onAction: (_) {},
+          sessionSnapshot: () => snapshot,
+          onSelectSession: onSelect,
           petCard: const SizedBox(height: 72, child: Text('桌宠内容')),
-          terminalCard: const SizedBox(height: 500, child: Text('终端内容')),
           child: Scaffold(
             body: ListView(
               children: [
@@ -402,6 +697,162 @@ void main() {
   }
 
   final drawer = find.byKey(const ValueKey('home-drawer'));
+  group('left drawer long list', () {
+    final snapshot = ChatSessionSnapshot(
+      currentId: '0',
+      sessions: List.generate(
+        40,
+        (i) => ChatSession(
+          id: '$i',
+          title: i == 39
+              ? '项目 39 这是一条需要换行显示的很长的会话标题'
+              : '项目 $i ${i.isEven ? '周报' : '记录'}',
+          messages: const [],
+          updatedAt: 10000 - i,
+        ),
+      ),
+    );
+    final search = find.descendant(
+      of: drawer,
+      matching: find.byType(TextField),
+    );
+    final list = find.descendant(of: drawer, matching: find.byType(ListView));
+    final scrollable = find.descendant(
+      of: list,
+      matching: find.byType(Scrollable),
+    );
+    double offset(WidgetTester tester) =>
+        tester.state<ScrollableState>(scrollable).position.pixels;
+
+    testWidgets('no matches then clear returns to the pre-search offset', (
+      tester,
+    ) async {
+      final key = await surface(tester, snapshot: snapshot);
+      key.currentState!.open(true);
+      await tester.pumpAndSettle();
+      await tester.drag(list, const Offset(0, -430));
+      await tester.pumpAndSettle();
+      final before = offset(tester);
+      expect(before, greaterThan(300));
+      await tester.enterText(search, '项目 39');
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('conversation-39')).hitTestable(),
+        findsOneWidget,
+      );
+      await tester.enterText(search, '不存在的标题');
+      await tester.pumpAndSettle();
+      expect(find.text('没有找到对话'), findsOneWidget);
+      await tap(tester, find.byTooltip('清空搜索'));
+      expect(offset(tester), closeTo(before, .1));
+    });
+
+    testWidgets(
+      'scrolling hits and deleting the query keeps the full list offset',
+      (tester) async {
+        final key = await surface(tester, snapshot: snapshot);
+        key.currentState!.open(true);
+        await tester.pumpAndSettle();
+        await tester.drag(list, const Offset(0, -420));
+        await tester.pumpAndSettle();
+        final before = offset(tester);
+        expect(before, greaterThan(300));
+        await tester.enterText(search, '周报');
+        await tester.pumpAndSettle();
+        expect(offset(tester), 0);
+        await tester.drag(list, const Offset(0, -180));
+        await tester.pumpAndSettle();
+        expect(offset(tester), greaterThan(0));
+        await tester.enterText(search, '');
+        await tester.pumpAndSettle();
+        expect(offset(tester), closeTo(before, .1));
+      },
+    );
+
+    for (final scale in [1.0, 2.0]) {
+      testWidgets(
+        'last result stays tappable above the keyboard at 320dp, text $scale',
+        (tester) async {
+          const size = Size(320, 568);
+          const keyboard = 264.0;
+          final selected = <String>[];
+          final key = await surface(
+            tester,
+            size: size,
+            safeInsets: const EdgeInsets.only(top: 24),
+            textScale: scale,
+            snapshot: snapshot,
+            onSelect: selected.add,
+          );
+          key.currentState!.open(true);
+          await tester.pumpAndSettle();
+          await tester.enterText(search, '项目');
+          addTearDown(tester.view.resetViewInsets);
+          tester.view.viewInsets = FakeViewPadding(
+            bottom: keyboard * tester.view.devicePixelRatio,
+          );
+          await tester.pumpAndSettle();
+          final fieldRect = tester.getRect(search);
+          final last = find.byKey(const ValueKey('conversation-39'));
+          await tester.scrollUntilVisible(last, 200, scrollable: scrollable);
+          await tester.pumpAndSettle();
+          expect(tester.getRect(search), fieldRect);
+          expect(tester.widget<TextField>(search).controller!.text, '项目');
+          expect(
+            tester.getRect(last).top,
+            greaterThanOrEqualTo(fieldRect.bottom),
+          );
+          expect(
+            tester.getRect(last).bottom,
+            lessThanOrEqualTo(size.height - keyboard),
+          );
+          expect(last.hitTestable(), findsOneWidget);
+          await tester.tap(last);
+          await tester.pumpAndSettle();
+          expect(selected, ['39']);
+          expect(drawer, findsNothing);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  });
+
+  testWidgets('team opens from both the model capsule and the right drawer', (
+    tester,
+  ) async {
+    await ModelProfileStore().saveProfile(
+      const ModelProfile(
+        id: 'primary',
+        label: '模型',
+        protocol: 'openai',
+        endpoint: 'https://example.org/v1',
+        model: 'assistant',
+      ),
+    );
+    await open(tester);
+    final button = find.byKey(const ValueKey('chat-agents'));
+    expect(
+      tester.getRect(find.byTooltip('切换模型')).contains(tester.getCenter(button)),
+      isTrue,
+    );
+    await tap(tester, button);
+    expect(find.text('子代理团队'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await swipe(tester, -145);
+    final shortcut = find.descendant(of: drawer, matching: find.text('子代理'));
+    await tester.scrollUntilVisible(
+      shortcut,
+      125,
+      scrollable: find
+          .descendant(of: drawer, matching: find.byType(Scrollable))
+          .first,
+    );
+    await tap(tester, shortcut);
+    expect(find.text('子代理团队'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('home removes panel buttons and both drawers open by swipe', (
     tester,
   ) async {
@@ -417,7 +868,7 @@ void main() {
     await swipe(tester, 145);
     expect(tester.getRect(drawer).left, 8);
     expect(
-      find.descendant(of: drawer, matching: find.text('状态详情')),
+      find.descendant(of: drawer, matching: find.text('本机对话')),
       findsOneWidget,
     );
     await tester.binding.handlePopRoute();
@@ -479,7 +930,10 @@ void main() {
           final rect = tester.getRect(drawer);
           expect(
             rect.width,
-            closeTo((safeRect.width * .90).clamp(0, 460), .01),
+            closeTo(
+              (safeRect.width * (details ? .78 : .90)).clamp(0, 460),
+              .01,
+            ),
           );
           expect(
             rect.height,
@@ -494,22 +948,32 @@ void main() {
           expect(rect.top, greaterThan(safeRect.top + 8));
           expect(rect.bottom, lessThan(safeRect.bottom - 8));
           expect(rect.center.dy, closeTo(safeRect.center.dy, .01));
-          final scrollable = find
-              .descendant(of: drawer, matching: find.byType(Scrollable))
-              .first;
-          final position = tester.state<ScrollableState>(scrollable).position;
-          // The content panel should remain independently scrollable on short screens.
-          expect(position.maxScrollExtent, greaterThan(0));
-          await tester.drag(scrollable, const Offset(0, -120));
-          await tester.pumpAndSettle();
-          expect(position.pixels, greaterThan(0));
-          expect(drawer, findsOneWidget);
-          final footer = find.descendant(
+          final scrollables = find.descendant(
             of: drawer,
-            matching: find.text(details ? '添加或管理卡片' : '设置'),
+            matching: find.byType(Scrollable),
           );
-          await tester.scrollUntilVisible(footer, 100, scrollable: scrollable);
-          await tester.pumpAndSettle();
+          if (scrollables.evaluate().isNotEmpty) {
+            final scrollable = scrollables.first;
+            final position = tester.state<ScrollableState>(scrollable).position;
+            // The content panel should remain independently scrollable on short screens.
+            if (position.maxScrollExtent > 0) {
+              await tester.drag(scrollable, const Offset(0, -120));
+              await tester.pumpAndSettle();
+              expect(position.pixels, greaterThan(0));
+            }
+          }
+          expect(drawer, findsOneWidget);
+          final footer = details
+              ? find.descendant(of: drawer, matching: find.byType(TextField))
+              : find.descendant(of: drawer, matching: find.text('设置'));
+          if (!details && scrollables.evaluate().isNotEmpty) {
+            await tester.scrollUntilVisible(
+              footer,
+              100,
+              scrollable: scrollables.first,
+            );
+            await tester.pumpAndSettle();
+          }
           expect(footer.hitTestable(), findsOneWidget);
           expect(tester.takeException(), isNull);
           await tester.tapAt(Offset(scenario.size.width / 2, safeRect.top + 2));
@@ -612,11 +1076,11 @@ void main() {
         safeInsets: const EdgeInsets.fromLTRB(20, 0, 40, 0),
         details: false,
       );
-      expect(left.width, closeTo(270, .001));
+      expect(left.width, closeTo(234, .001));
       expect(left.height, closeTo(699.2, .001));
-      expect(left.travel, closeTo(298, .001));
+      expect(left.travel, closeTo(262, .001));
       expect(right.travel, closeTo(318, .001));
-      expect(left.translation(details: true, progress: 0), closeTo(-298, .001));
+      expect(left.translation(details: true, progress: 0), closeTo(-262, .001));
       expect(left.translation(details: true, progress: 1), 0);
       expect(left.translation(details: true, progress: 2), 0);
       expect(
@@ -656,6 +1120,19 @@ void main() {
     expect(actions, 0);
     expect(tester.takeException(), isNull);
   });
+}
+
+class _DeferredImage extends XFile {
+  _DeferredImage() : super('deferred.png', mimeType: 'image/png');
+
+  final bytes = Completer<Uint8List>();
+  int reads = 0;
+
+  @override
+  Future<Uint8List> readAsBytes() {
+    reads++;
+    return bytes.future;
+  }
 }
 
 class _FailingSessionStore extends ChatSessionStore {

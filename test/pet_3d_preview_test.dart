@@ -1,7 +1,7 @@
 import 'dart:convert';
 
-import 'package:dragonbone/pet_3d_preview.dart';
-import 'package:dragonbone/pet_settings.dart';
+import 'package:dragonbone/pet/pet_3d_preview.dart';
+import 'package:dragonbone/pet/pet_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';

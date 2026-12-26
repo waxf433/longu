@@ -1,6 +1,6 @@
-import 'package:dragonbone/builtin_island.dart';
-import 'package:dragonbone/chat_call_ui.dart';
-import 'package:dragonbone/chat_client.dart';
+import 'package:dragonbone/chat/builtin_island.dart';
+import 'package:dragonbone/chat/chat_call_ui.dart';
+import 'package:dragonbone/chat/chat_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 

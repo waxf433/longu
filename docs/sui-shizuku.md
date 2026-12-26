@@ -17,7 +17,7 @@
   - `getStatus`：返回服务是否可用、是否已授权、`Sui.isSui()`、服务 UID、服务版本、是否 pre-v11、是否显示 rationale、说明文字。
   - `requestPermission`：服务可用且未授权时调用 `Shizuku.requestPermission(4201)`；权限结果由 `OnRequestPermissionResultListener` 通过 `suiStatus` 事件推给 Dart。binder 收到/断开事件也会推送状态。
   - 不捕获或保存任何凭据；状态实时读取，不写入偏好。
-- Dart：`SuiBridge`/`SuiStatus`（`lib/root_settings.dart`）。Root / Sui 页的 Sui/Shizuku 区块显示状态 Chip、服务 UID/版本/通道类型，并提供“申请 Sui 授权”按钮；点击后调用申请，显示等待弹窗/已授权/被拒绝等真实状态。按钮不依赖 Root 页的 Root probe，测试确认申请 Sui 不会触发 Root 检查。
+- Dart：`SuiBridge`/`SuiStatus`（`lib/settings/root_settings.dart`）。从“设置 → 权限管理 → 管理 Root / Sui”进入。Sui/Shizuku 区块显示授权状态、服务 UID/版本/通道类型，并提供“申请 Sui 授权”按钮；点击后调用申请，显示等待弹窗/已授权/被拒绝等真实状态。按钮不依赖 Root 页的 Root probe，测试确认申请 Sui 不会触发 Root 检查。
 - 身份说明：服务 UID 只表示 Sui/Shizuku 服务端身份（可能是 0、2000 等），UI 明确标注“不等于 Root 授权”。Sui 是 Magisk 模块，Shizuku 是独立 App；两者都通过 Shizuku API 通信。
 
 ## 许可

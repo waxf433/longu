@@ -1,6 +1,6 @@
-import 'package:dragonbone/linux_environment.dart';
-import 'package:dragonbone/linux_tasks.dart';
-import 'package:dragonbone/terminal_card.dart';
+import 'package:dragonbone/linux/linux_environment.dart';
+import 'package:dragonbone/linux/linux_tasks.dart';
+import 'package:dragonbone/linux/terminal_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -155,5 +155,74 @@ void main() {
       find.widgetWithText(FilledButton, '运行'),
     );
     expect(run.onPressed, isNull);
+  });
+
+  testWidgets('drawer command shortcuts only fill the draft', (tester) async {
+    final executor = _FakeExecutor();
+    final controller = LinuxTaskController(executor: executor);
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: TerminalCard(
+              controller: controller,
+              bridge: _FakeBridge(_environment()),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('终端'));
+    await tester.pumpAndSettle();
+
+    final shortcut = find.byKey(const ValueKey('terminal-command-pwd'));
+    await tester.ensureVisible(shortcut);
+    await tester.tap(shortcut);
+    await tester.pump();
+
+    final commandField = find.byWidgetPredicate(
+      (widget) => widget is TextField && widget.decoration?.labelText == '命令',
+    );
+    expect(tester.widget<TextField>(commandField).controller?.text, 'pwd');
+    expect(executor.starts, isEmpty);
+  });
+
+  testWidgets('drawer previews only PTY mounts and cancelling starts nothing', (
+    tester,
+  ) async {
+    final executor = _FakeExecutor();
+    final controller = LinuxTaskController(executor: executor);
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: TerminalCard(
+              controller: controller,
+              bridge: _FakeBridge(_environment()),
+            ),
+          ),
+        ),
+      ),
+    );
+    for (final target in [
+      find.text('终端'),
+      find.text('手动 PTY 模式'),
+      find.byKey(const ValueKey('terminal-command-node -i')),
+      find.widgetWithText(FilledButton, '运行'),
+    ]) {
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    expect(find.textContaining('挂载：/dev/pts'), findsOneWidget);
+    expect(find.textContaining('挂载：/dev（'), findsOneWidget);
+    expect(find.textContaining('挂载：/home/dragon/projects'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, '取消'));
+    await tester.pumpAndSettle();
+    expect(controller.current, isNull);
+    expect(executor.starts, isEmpty);
   });
 }

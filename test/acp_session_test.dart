@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:dragonbone/acp_session.dart';
+import 'package:dragonbone/agents/acp_session.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 typedef _Frame = Map<String, Object?>;

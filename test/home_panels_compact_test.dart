@@ -1,5 +1,5 @@
 import 'package:dragonbone/main.dart';
-import 'package:dragonbone/pet_settings.dart';
+import 'package:dragonbone/pet/pet_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -23,13 +23,13 @@ void main() {
               if (call.method == 'consumePendingPetAction') return null;
               return <String, Object>{
                 'enabled': false,
-                'petPack': <String, Object>{
-                  'name': '一只名字很长很长的月光小龙',
-                },
+                'petPack': <String, Object>{'name': '一只名字很长很长的月光小龙'},
               };
             });
         addTearDown(
-          () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          () => TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
               .setMockMethodCallHandler(channel, null),
         );
         await tester.binding.setSurfaceSize(scenario.size);
@@ -37,9 +37,8 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             builder: (context, child) => MediaQuery(
-              data: MediaQuery.of(context).copyWith(
-                textScaler: TextScaler.linear(scenario.scale),
-              ),
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(scenario.scale)),
               child: child!,
             ),
             home: HomeScreen(
@@ -51,7 +50,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.dragFrom(
           Offset(scenario.size.width / 2, scenario.size.height / 2),
-          const Offset(150, 0),
+          const Offset(-150, 0),
         );
         await tester.pumpAndSettle();
 

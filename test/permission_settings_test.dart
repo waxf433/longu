@@ -1,5 +1,5 @@
-import 'package:dragonbone/permission_settings.dart';
-import 'package:dragonbone/root_settings.dart';
+import 'package:dragonbone/settings/permission_settings.dart';
+import 'package:dragonbone/settings/root_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';

@@ -1,8 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dragonbone/chat_client.dart';
-import 'package:dragonbone/model_routes.dart';
+import 'package:dragonbone/chat/chat_client.dart';
+import 'package:dragonbone/models/model_routes.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -38,6 +38,7 @@ void main() {
         ('ollama', '/local/api/chat', '/local/api/chat', '/local/api/tags'),
         ('ollama', '/api', '/api/chat', '/api/tags'),
         ('responses', '/v1/responses', '/v1/responses', '/v1/models'),
+        ('responses', '/v1/models', '/v1/responses', '/v1/models'),
         (
           'gemini',
           '/v1beta/models/old:streamGenerateContent',

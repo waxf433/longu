@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:dragonbone/voice_controller.dart';
+import 'package:dragonbone/voice/voice_controller.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
